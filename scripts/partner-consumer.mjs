@@ -192,6 +192,17 @@ export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === s.slice(0, 19);
   };
   const opaque = s => typeof s === "string" && s.trim().length && s.length <= 200 && !s.includes("\0");
+  function commissionMinor({ type, amount, unit }, paid) {
+    require(type === "cash" && Number.isFinite(amount) && amount > 0);
+    const [whole, fraction = ""] = String(amount).split(".");
+    if (unit === "fixed") {
+      require(amount >= 0.01 && amount < 100_000_000 && fraction.length <= 2);
+      return String(BigInt(whole + fraction.padEnd(2, "0")));
+    }
+    require(unit === "percent" && amount <= 100 && fraction.length <= 6 && amount >= 0.000001);
+    const rate = BigInt(whole + fraction.padEnd(6, "0"));
+    return String((BigInt(paid) * rate + 50_000_000n) / 100_000_000n);
+  }
   require(exact(scope, "productId programId customerExternalId") && Object.values(scope).every(opaque) && guid(scope.customerExternalId));
   let index = 0;
   function take(action, fields, responseKeys) {
@@ -212,19 +223,25 @@ export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
     terms.usage === "oncePerTenantCode" && typeof terms.firstPaidOnly === "boolean" &&
     ["allow", "exclude"].includes(terms.combine) && (terms.minMinor === null || minor(terms.minMinor)) &&
     (terms.eligiblePlans === null || (Array.isArray(terms.eligiblePlans) && terms.eligiblePlans.includes(preview.planVersion))) &&
-    (terms.validFrom === null || (instant(terms.validFrom) && Date.parse(terms.validFrom) <= Date.parse(preview.applyAt))) &&
-    (terms.validUntil === null || (instant(terms.validUntil) && Date.parse(terms.validUntil) >= Date.parse(preview.applyAt))) &&
+    [preview.applyAt, preview.periodStart].every(value =>
+      (terms.validFrom === null || (instant(terms.validFrom) && Date.parse(terms.validFrom) <= Date.parse(value))) &&
+      (terms.validUntil === null || (instant(terms.validUntil) && Date.parse(value) < Date.parse(terms.validUntil)))) &&
     (meteroidOfferCode === null || opaque(meteroidOfferCode)) &&
-    (accessGrant === null || (meteroidOfferCode === null && exact(accessGrant, "closedPlanRef benefitTerm") && Object.values(accessGrant).every(opaque))));
+    (accessGrant === null || (meteroidOfferCode === null && terms.commission === null && terms.minMinor === null &&
+      exact(accessGrant, "closedPlanRef benefitTerm") && Object.values(accessGrant).every(opaque) &&
+      /^P[1-9]\d{0,3}[DMY]$/.test(accessGrant.benefitTerm))));
   const [intent, reservation] = take("reserve", "checkoutId codeId termsId applyAt planVersion periodStart consentId paidHistory historyEvidenceId", "reservationId state termsId");
   const { reservationId } = reservation;
   require(opaque(reservationId) && reservation.state === "reserved" && reservation.termsId === termsId && intent.termsId === termsId &&
     intent.codeId === codeId && ["applyAt", "planVersion", "periodStart"].every(k => intent[k] === preview[k]) &&
     ["none", "paid", "unknown"].includes(intent.paidHistory) && (!terms.firstPaidOnly || intent.paidHistory === "none"));
+  // Compare both forms of closed benefit with the independently agreed calendar.
+  const agreedPeriod = periodEnd => same(expectedGrant, { ...accessGrant, periodStart: intent.periodStart, periodEnd });
   let bind;
   if (steps[index]?.action === "bind") {
     const [input, result] = take("bind", "reservationId invoiceId periodStart periodEnd currency agreedMinor", "reservationId invoiceId state");
-    require(!accessGrant && input.reservationId === reservationId && input.invoiceId !== intent.checkoutId &&
+    require((!accessGrant || (input.agreedMinor === "0" && agreedPeriod(input.periodEnd))) &&
+      input.reservationId === reservationId && input.invoiceId !== intent.checkoutId &&
       input.currency === "RUB" && minor(input.agreedMinor) && input.periodStart === intent.periodStart &&
       Date.parse(input.periodStart) < Date.parse(input.periodEnd) && same(result, { reservationId, invoiceId: input.invoiceId, state: "bound" }));
     bind = input;
@@ -235,14 +252,11 @@ export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
     require(input.reservationId === reservationId && ["unpaid", "noLiveLink", "noLiveBenefit", "noPayableInvoice"].every(k => input[k] === true) &&
       same(result, { reservationId, state: "released" }));
     ack = result;
-  } else if (accessGrant) {
+  } else if (accessGrant && !bind) {
     const [input, result] = take("grant", "reservationId assignmentId closedPlanRef startsAt endsAt evidenceId", "reservationId applicationId assignmentId kind duplicate purchase");
-    // The independently captured agreement supplies the calendar end for
-    // this benefitTerm. Do not infer a number of days from an opaque term.
     require(input.reservationId === reservationId && input.closedPlanRef === accessGrant.closedPlanRef &&
-      input.startsAt === intent.periodStart && same(expectedGrant, {
-        ...accessGrant, periodStart: intent.periodStart, periodEnd: input.endsAt,
-      }) && Date.parse(input.startsAt) < Date.parse(input.endsAt) && opaque(result.applicationId) &&
+      input.startsAt === intent.periodStart && agreedPeriod(input.endsAt) &&
+      Date.parse(input.startsAt) < Date.parse(input.endsAt) && opaque(result.applicationId) &&
       same(result, { reservationId, applicationId: result.applicationId, assignmentId: input.assignmentId, kind: "grant", duplicate: false, purchase: null }));
     ack = result;
   } else {
@@ -253,10 +267,18 @@ export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
       input.paidMinor === bind.agreedMinor && kind === (input.paidMinor === "0" ? "zero" : "paid") && opaque(result.applicationId));
     if (kind === "paid") {
       const purchase = expectedPurchase;
-      require(opaque(purchase?.eventId) && opaque(purchase.referralId) && purchase.referrerParticipantId === terms.referrerParticipantId &&
-        Array.isArray(purchase.rewards) && purchase.rewards.every(r => opaque(r.id) && r.participantId === terms.referrerParticipantId && minor(r.amountMinor) && r.currency === "RUB") &&
-        new Set(purchase.rewards.map(r => r.id)).size === purchase.rewards.length &&
-        same(purchase.rewards.map(r => r.ruleId).sort(), (terms.commission?.rules ?? []).map(r => r.ruleId).sort()));
+      const rules = terms.commission?.rules ?? [];
+      require((terms.commission === null || (terms.commission?.basis === "payable_amount" && Array.isArray(rules) &&
+        rules.length > 0 && rules.length <= 32 && new Set(rules.map(r => r.ruleId)).size === rules.length)) &&
+        exact(purchase, "eventId referralId participantId referrerParticipantId currency paidMinor rewards") &&
+        [purchase.eventId, purchase.referralId, purchase.participantId].every(opaque) && purchase.paidMinor === input.paidMinor &&
+        purchase.currency === input.currency && purchase.participantId !== terms.referrerParticipantId &&
+        purchase.referrerParticipantId === terms.referrerParticipantId && Array.isArray(purchase.rewards) &&
+        purchase.rewards.length === rules.length && new Set(purchase.rewards.map(r => r.id)).size === rules.length &&
+        purchase.rewards.every((r, i) => exact(r, "id ruleId participantId type amountMinor currency config") &&
+          opaque(r.id) && opaque(r.ruleId) && r.ruleId === rules[i].ruleId && r.participantId === terms.referrerParticipantId &&
+          r.type === "cash" && r.config?.reward?.currency === input.currency && same(r.config, rules[i].config) &&
+          r.amountMinor === commissionMinor(rules[i].config.reward, input.paidMinor) && r.currency === input.currency));
     } else require(expectedPurchase === null);
     require(same(result, { reservationId, orderId, codeId, termsId, applicationId: result.applicationId, kind, duplicate: false, purchase: expectedPurchase }));
     const [again, replay] = settle();
@@ -414,20 +436,33 @@ export async function offerReplays(f, target) {
   check(target === admitted || local(target), "Offer target must be loopback");
   const origin = target === admitted ? "http://127.0.0.1:3001" : target;
   const receipts = [];
-  const kinds = ["paid", "zero", "grant", "release"];
+  const kinds = ["paid", "zero", "closedZero", "grant", "release"];
+  const { credentials } = f;
+  check(!Object.hasOwn(f, "key") && Array.isArray(credentials) && credentials.every(c =>
+    exact(c, "projectId programId actions key") && typeof c.key === "string" && /^[!-~]+$/.test(c.key) &&
+    Array.isArray(c.actions) && c.actions.length && new Set(c.actions).size === c.actions.length &&
+    c.actions.every(a => a === "settle" || a === "release" || (a === "adjust" && c.actions.length === 1))) &&
+    new Set(credentials.map(c => c.key)).size === credentials.length, "invalid Offer credentials");
+  const commands = [];
   for (const kind of kinds) {
     const scenario = f[kind];
     const ack = verifyOffer(scenario);
-    check((kind === "release" ? ack.state === "released" : ack.kind === kind) &&
+    check((kind === "release" ? ack.state === "released" : ack.kind === (kind === "closedZero" ? "zero" : kind)) &&
+      (ack.kind !== "zero" || Boolean(scenario.steps[0].response.accessGrant) === (kind === "closedZero")) &&
       (kind !== "paid" || scenario.steps.filter(s => s.action === "adjust").length === 2), "missing Offer scenario");
-  }
-  for (const kind of kinds) {
-    for (const { action, request: input, response } of f[kind].steps) {
+    for (const { action, request: input, response } of scenario.steps) {
       if (!["settle", "adjust", "grant", "release"].includes(action) || response.duplicate) continue;
-      const result = await request(`${origin}/tracking/v1/offer/${action}`, { "x-api-key": f.key }, input);
-      check(same(result, action === "release" ? response : { ...response, duplicate: true }), "Offer replay drift");
-      receipts.push(result.adjustmentId ?? result.applicationId ?? result.reservationId);
+      const permission = action === "grant" ? "settle" : action;
+      const matches = credentials.filter(c => c.projectId === input.productId && c.programId === input.programId &&
+        c.actions.includes(permission));
+      check(matches.length === 1, "missing or ambiguous Offer credential");
+      commands.push({ action, input, response, key: matches[0].key });
     }
+  }
+  for (const { action, input, response, key } of commands) {
+    const result = await request(`${origin}/tracking/v1/offer/${action}`, { "x-api-key": key }, input);
+    check(same(result, action === "release" ? response : { ...response, duplicate: true }), "Offer replay drift");
+    receipts.push(result.adjustmentId ?? result.applicationId ?? result.reservationId);
   }
   return receipts;
 }

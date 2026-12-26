@@ -285,6 +285,50 @@ if (profile !== undefined) {
     }
   });
 
+  test("local post-G: a matching ledger and replay are not evidence of different terms or a payment by the referrer", () => {
+    for (const change of [p => { p.paidMinor = "999"; }, p => { p.participantId = p.referrerParticipantId; },
+      p => { p.rewards[0].config.reward.amount = 99; }, p => { p.rewards.push(structuredClone(p.rewards[0])); },
+      p => { p.customer = { email: "unrequested@example.test" }; }]) {
+      const f = offerFixture("paid");
+      change(f.expectedPurchase);
+      for (const s of f.steps.filter(s => s.action === "settle")) s.response.purchase = structuredClone(f.expectedPurchase);
+      assert.throws(() => verifyOffer(f), /offer/i);
+    }
+    const expired = offerFixture("zero");
+    expired.steps[0].response.validUntil = expired.steps[0].request.periodStart;
+    assert.throws(() => verifyOffer(expired), /offer/i);
+  });
+
+  test("local post-G: derive fixed and half-up percentage even when ledger and both ACKs agree", () => {
+    for (const [unit, amount, expected] of [["fixed", 1.23, "123"], ["percent", 10.05, "101"]]) {
+      const f = offerFixture("paid");
+      const purchases = [f.expectedPurchase, ...f.steps.slice(3, 5).map(s => s.response.purchase)];
+      Object.assign(f.steps[0].response.commission.rules[0].config.reward, { unit, amount });
+      for (const { rewards: [row] } of purchases) {
+        Object.assign(row.config.reward, { unit, amount });
+        row.amountMinor = expected;
+      }
+      assert.equal(verifyOffer(f).kind, "paid");
+      for (const p of purchases) p.rewards[0].amountMinor = "100";
+      assert.throws(() => verifyOffer(f), /offer/i);
+    }
+  });
+
+  test("local post-G: closed benefit invoice must cover the agreed period with zero effect", () => {
+    const f = offerFixture("closedZero");
+    assert.equal(verifyOffer(f).kind, "zero");
+    for (const change of [
+      x => { x.steps[2].request.agreedMinor = "1"; },
+      x => { x.steps[2].request.periodEnd = "2026-02-04T00:00:00.000Z"; },
+      x => { x.expectedGrant = null; },
+      x => { x.steps.push(offerFixture("grant").steps[2]); },
+    ]) {
+      const altered = structuredClone(f);
+      change(altered);
+      assert.throws(() => verifyOffer(altered), /offer/i);
+    }
+  });
+
   test("local proof: a grant uses the independently agreed term and calendar, not just positive duration", () => {
     const f = offerFixture("grant");
     const grant = f.steps.at(-1).request;
@@ -323,34 +367,51 @@ if (profile !== undefined) {
 
   test("local post-G: replay only terminal commands and refuse a second new application", async (t) => {
     const input = {
-      key: id(), paid: offerFixture("paid"), zero: offerFixture("zero"),
+      paid: offerFixture("paid"), zero: offerFixture("zero"), closedZero: offerFixture("closedZero"),
       grant: offerFixture("grant"), release: offerFixture("release"),
     };
     const [paid, refundA, refundB] = [3, 5, 6].map(i => input.paid.steps[i]);
-    const cases = [paid, refundA, refundB, input.zero.steps[3], input.grant.steps[2], input.release.steps[2]];
-    const { origin, requests } = await listen(t, (_, n) => {
+    const cases = [paid, refundA, refundB, input.zero.steps[3], input.closedZero.steps[3], input.grant.steps[2], input.release.steps[2]];
+    const credential = ({ scope: { productId, programId } }, action) =>
+      ({ projectId: productId, programId, actions: [action], key: id() });
+    input.credentials = [credential(input.paid, "settle"), credential(input.paid, "adjust"), credential(input.zero, "settle"),
+      credential(input.closedZero, "settle"), credential(input.grant, "settle"), credential(input.release, "release")];
+    const { origin, requests } = await listen(t, (req, n) => {
+      const grant = input.credentials.find(g => g.key === req.headers["x-api-key"]);
+      const action = req.path.split("/").at(-1);
+      if (!grant || grant.projectId !== req.body.productId || grant.programId !== req.body.programId ||
+        !grant.actions.includes(action === "grant" ? "settle" : action)) return [403, {}];
       if (n > cases.length) return [200, paid.response];
-      const { action, response } = cases[n - 1];
+      const { response } = cases[n - 1];
       return [200, action === "release" ? response : { ...response, duplicate: true }];
     });
+    for (const change of [
+      c => { c[1].key = c[0].key; }, c => { c[1].actions.push("settle"); },
+      c => { c[1].programId = id(); }, c => { c.at(-1).projectId = id(); }, c => { c.pop(); },
+    ]) {
+      const credentials = structuredClone(input.credentials);
+      change(credentials);
+      await assert.rejects(offerReplays({ ...input, credentials }, origin), /Offer credential/);
+    }
+    assert.equal(requests.length, 0);
     const receipts = await offerReplays(input, origin);
     assert.deepEqual(receipts, [
       paid.response.applicationId, refundA.response.adjustmentId, refundB.response.adjustmentId,
-      input.zero.steps[3].response.applicationId, input.grant.steps[2].response.applicationId, input.release.steps[2].response.reservationId,
+      input.zero.steps[3].response.applicationId, input.closedZero.steps[3].response.applicationId,
+      input.grant.steps[2].response.applicationId, input.release.steps[2].response.reservationId,
     ]);
-    assert.deepEqual(requests.map(r => r.path), ["settle", "adjust", "adjust", "settle", "grant", "release"].map(a => `/tracking/v1/offer/${a}`));
+    assert.deepEqual(requests.map(r => r.path), ["settle", "adjust", "adjust", "settle", "settle", "grant", "release"].map(a => `/tracking/v1/offer/${a}`));
     for (const [i, r] of requests.entries()) {
       assert.equal(r.method, "POST");
-      assert.equal(r.headers["x-api-key"], input.key);
       assert.equal(r.headers.cookie, undefined);
       assert.deepEqual(r.body, cases[i].request);
     }
     await assert.rejects(offerReplays(input, origin), /replay drift/);
-    assert.equal(requests.length, 7);
+    assert.equal(requests.length, cases.length + 1);
   });
 
   test("local post-G: zero is not a payment or grant, and release requires definitive closure", () => {
-    for (const kind of ["grant", "zero", "release"]) {
+    for (const kind of ["grant", "zero", "closedZero", "release"]) {
       const f = offerFixture(kind);
       assert.equal(verifyOffer(f).reservationId, f.steps[1].response.reservationId);
       const last = f.steps.at(-1);
@@ -362,14 +423,19 @@ if (profile !== undefined) {
 }
 
 function offerFixture(kind) {
+  const closed = kind === "grant" || kind === "closedZero";
+  if (kind === "closedZero") kind = "zero";
   const seller = { ...scope(), customerExternalId: id() };
   const termsId = id(), codeId = id(), reservationId = id(), applicationId = id(), assignmentId = id(), orderId = `inv_${id()}`;
   const period = { applyAt: acceptedAt, planVersion: "standard-v1", periodStart: timestamp };
   const terms = {
     codeId, termsId, canonicalCode: code, referrerParticipantId: id(), validFrom: acceptedAt, validUntil: null,
     eligiblePlans: ["standard-v1"], minMinor: null, combine: "allow", usage: "oncePerTenantCode", firstPaidOnly: false,
-    meteroidOfferCode: kind === "grant" ? null : id(), accessGrant: kind === "grant" ? { closedPlanRef: id(), benefitTerm: "P1M" } : null,
-    commission: kind === "paid" ? { basis: "payable_amount", rules: [{ ruleId: id() }] } : null,
+    meteroidOfferCode: closed ? null : id(), accessGrant: closed ? { closedPlanRef: id(), benefitTerm: "P1M" } : null,
+    commission: kind === "paid" ? { basis: "payable_amount", rules: [{ ruleId: id(), priority: 1, config: {
+      schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer",
+      reward: { type: "cash", unit: "percent", amount: 10.1, currency: "RUB" },
+    } }] } : null,
   };
   const steps = [];
   const add = (action, input, response) => steps.push({ action, request: { ...seller, ...input }, response });
@@ -385,8 +451,10 @@ function offerFixture(kind) {
     const paidMinor = kind === "paid" ? "1000" : "0";
     add("bind", { reservationId, invoiceId: orderId, periodStart: timestamp, periodEnd: end, currency: "RUB", agreedMinor: paidMinor }, { reservationId, invoiceId: orderId, state: "bound" });
     if (kind === "paid") expectedPurchase = {
-      eventId: id(), referralId: id(), referrerParticipantId: terms.referrerParticipantId,
-      rewards: [{ id: id(), ruleId: terms.commission.rules[0].ruleId, participantId: terms.referrerParticipantId, amountMinor: "101", currency: "RUB" }],
+      eventId: id(), referralId: id(), participantId: id(), referrerParticipantId: terms.referrerParticipantId,
+      paidMinor, currency: "RUB", rewards: [{ id: id(), ruleId: terms.commission.rules[0].ruleId,
+        type: "cash", config: structuredClone(terms.commission.rules[0].config),
+        participantId: terms.referrerParticipantId, amountMinor: "101", currency: "RUB" }],
     };
     const settle = { reservationId, orderId, kind, currency: "RUB", paidMinor, confirmedAt: timestamp, evidenceId: id() };
     const ack = { reservationId, orderId, codeId, termsId, applicationId, kind, duplicate: false, purchase: structuredClone(expectedPurchase) };
@@ -397,7 +465,7 @@ function offerFixture(kind) {
       add("adjust", { resourceType: "invoice", orderId, externalOperationId, kind: "refund", currency: "RUB", amountMinor, occurredAt: timestamp, evidenceId: id() }, { adjustmentId: id(), orderId, externalOperationId, state: "applied", duplicate: false });
     }
   }
-  const expectedGrant = kind === "grant" ? {
+  const expectedGrant = closed ? {
     closedPlanRef: terms.accessGrant.closedPlanRef, benefitTerm: "P1M",
     periodStart: "2026-01-03T00:00:00.000Z", periodEnd: "2026-02-03T00:00:00.000Z",
   } : null;
