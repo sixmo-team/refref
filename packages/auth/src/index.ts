@@ -228,6 +228,8 @@ export interface AuthConfig {
    * skips these checks. Default: `false`, the Better Auth behavior.
    */
   alwaysCheckOrigin?: boolean;
+  /** Maximum currently pending, unexpired invitations per Workspace. */
+  invitationLimit?: number;
 }
 
 /** An environment flag: `true` or `false`. */
@@ -416,6 +418,7 @@ export type Auth = BetterAuthInstance<RefRefAuthOptions> & {
   /** Finish outstanding account mail before closing the database. */
   drainMail(): Promise<void>;
   enablePersonalWorkspace(userId: string): Promise<void>;
+  ensureDefaultOrganization(userId: string): Promise<void>;
   editWorkspaceMember(userId: string, workspaceId: string, memberId: string,
     role: "member" | "admin" | "owner" | null): Promise<"changed" | "forbidden" | "not_member" | "last_owner">;
   /**
@@ -462,9 +465,12 @@ export function getAuth(config: AuthConfig): Auth {
     logger,
     trustedOrigins,
     alwaysCheckOrigin = false,
+    invitationLimit = 100,
   } = config;
 
   const returns = { trustedOrigins, appURL: config.appURL ?? "" };
+  if (!Number.isSafeInteger(invitationLimit) || invitationLimit <= 0)
+    throw new Error("Invalid invitation limit");
   const hasMembership = async (
     database: Pick<DBType, "select">,
     userId: string,
@@ -842,10 +848,22 @@ export function getAuth(config: AuthConfig): Auth {
         // Sign-up verifies the email, so the invited address is proven
         // before it joins.
         requireEmailVerificationOnInvitation: true,
+        invitationLimit,
         invitationExpiresIn: 48 * 60 * 60,
         // The slug names the Workspace in no URL, and it does not change
         // after creation.
         organizationHooks: {
+          async beforeCreateInvitation({ organization }) {
+            // BA filters expiry after its bounded read. Resends update the
+            // existing invitation before this hook; they consume no new seat.
+            const { invitation } = schema;
+            const pending = await db.$count(invitation, and(
+              eq(invitation.organizationId, organization.id), eq(invitation.status, "pending"),
+              sql`${invitation.expiresAt} > now()`,
+            ));
+            if (pending >= invitationLimit)
+              throw new APIError("FORBIDDEN", { code: "INVITATION_LIMIT_REACHED", message: "Workspace invitation limit reached." });
+          },
           beforeCreateOrganization: async ({ organization }) => {
             const { slug } = organization;
             if (slug !== undefined && !isValidWorkspaceSlug(slug))
@@ -1060,6 +1078,7 @@ export function getAuth(config: AuthConfig): Auth {
   const auth: Auth = Object.assign(instance, {
     drainMail,
     enablePersonalWorkspace,
+    ensureDefaultOrganization,
     editWorkspaceMember,
     leaveWorkspace,
   });

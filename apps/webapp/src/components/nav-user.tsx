@@ -1,5 +1,5 @@
 import { Check, Settings, UserPlus, UserRound } from "lucide-react";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouteContext } from "@tanstack/react-router";
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -26,7 +26,9 @@ import { useSignOut } from "../lib/sign-out";
 export function NavUser() {
   const signOut = useSignOut();
   const { data: session } = authClient.useSession();
-  const { data: workspaces } = authClient.useListOrganizations();
+  const workspaces = useRouteContext({
+    from: "/_app", select: context => context.workspaces,
+  });
 
   // The Workspace of the URL, or the last-used one on an account page.
   const activeId = useWorkspaceId();

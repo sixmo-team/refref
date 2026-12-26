@@ -29,6 +29,17 @@ export const Route = createFileRoute("/_app/$workspaceId")({
         )?.workspaces ?? [],
       );
     if (!workspace) throw notFound();
+    // Even the current Workspace can have been removed since bootstrap.
+    const { error: refused } = await authClient.organization.getActiveMemberRole({
+      query: { organizationId: workspace.id },
+    });
+    if (refused) {
+      queryClient.removeQueries({ queryKey: activeWorkspaceQuery.queryKey });
+      queryClient.removeQueries({ queryKey: ["console", workspace.id] });
+      queryClient.removeQueries({ queryKey: ["workspace-role", workspace.id] });
+      if (refused.status === 403 || refused.status === 404) throw notFound();
+      throw new Error("Workspace access could not be verified.");
+    }
     if (context.workspaceId !== workspace.id) {
       // Last used only: no Console request reads the active Workspace, and
       // the better-auth-ui settings cards use the Workspace of the URL.
@@ -40,6 +51,7 @@ export const Route = createFileRoute("/_app/$workspaceId")({
         // its membership changed. Load it again on the next page.
         queryClient.removeQueries({ queryKey: activeWorkspaceQuery.queryKey });
         if (error.status >= 400 && error.status < 500) throw notFound();
+        throw new Error("Workspace activation failed.");
       } else
         queryClient.setQueryData(activeWorkspaceQuery.queryKey, (active) =>
           active ? { ...active, workspaceId: workspace.id } : active,

@@ -930,6 +930,58 @@ const workspaceRequests: Partial<Record<ConsoleOperation, () => Request>> = {
 
 // The path names the Workspace, the guard checks the user's membership in it, and the session's active Workspace plays no part.
 describe("Console Workspace scope on PostgreSQL", () => {
+  it("resolves every membership and invitation after an expiry-heavy first page", async () => {
+    const user = await consoleSession("directory", world.workspaceA, "admin");
+    const created = await db.insert(schema.workspace).values(
+      Array.from({ length: 201 }, (_, n) => ({ name: `Directory ${n}`, slug: `directory-${n}` })),
+    ).returning({ id: schema.workspace.id });
+    await db.insert(schema.workspaceMember).values(created.map(({ id }) => ({
+      workspaceId: id, userId: user.userId, role: "member",
+    })));
+    const read = (suffix: string, who = user) => app.inject({
+      method: "GET", url: `/api/auth/refref/${suffix}`,
+      headers: { origin: appOrigin, cookie: who.cookie },
+    });
+    const page = async (after?: string) => {
+      const response = await read("workspaces?limit=100" + (after ? `&after=${encodeURIComponent(after)}` : ""));
+      expect(response.statusCode).toBe(200);
+      return response.json<{ items: { id: string }[]; nextCursor?: string }>();
+    };
+    const first = await page();
+    const seen = first.items.map(item => item.id);
+    const reference = await sql`SELECT workspace_id FROM workspace_member WHERE user_id = ${user.userId} ORDER BY workspace_id`;
+    const omitted = reference.find(row => !seen.includes(row.workspace_id))!.workspace_id as string;
+    expect(first.nextCursor).toBeDefined();
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const response = await page(cursor);
+      seen.push(...response.items.map(item => item.id));
+      cursor = response.nextCursor;
+    }
+    expect(seen).toEqual(reference.map(row => row.workspace_id));
+    expect(seen).not.toContain(world.workspaceB);
+    await setActive(user, omitted);
+    const organizationId = created[0]!.id;
+    await db.insert(schema.invitation).values(Array.from({ length: 205 }, (_, i) => ({
+      organizationId, inviterId: user.userId, email: `invite${i}@directory.test`, role: "member",
+      status: i < 203 ? ["pending", "canceled", "accepted"][i % 3]! : "pending",
+      expiresAt: new Date(Date.now() + (i < 203 && i % 3 === 0 ? -86_400_000 : 86_400_000)),
+    })));
+    const pending = `invitations?organizationId=${organizationId}&status=pending&limit=1`;
+    expect((await read(pending)).statusCode).toBe(403);
+    await sql`UPDATE workspace_member SET role = 'admin' WHERE workspace_id = ${organizationId} AND user_id = ${user.userId}`;
+    const one = (await read(pending)).json();
+    expect(one.items).toHaveLength(1);
+    expect(one.nextCursor).toBeDefined();
+    const last = (await read(`${pending}&after=${encodeURIComponent(one.nextCursor)}`)).json();
+    expect([...one.items, ...last.items].map(({ email }) => email).sort()).toEqual([
+      "invite203@directory.test", "invite204@directory.test",
+    ]);
+    expect(last.nextCursor).toBeUndefined();
+    expect((await read(pending, users.ownerB)).statusCode).toBe(403);
+    await sql`DELETE FROM workspace_member WHERE workspace_id = ${organizationId} AND user_id = ${user.userId}`;
+    expect((await read(`${pending}&after=${encodeURIComponent(one.nextCursor)}`)).statusCode).toBe(403);
+  });
   it("lists every Console route in the Project or Workspace table", () => {
     expect(
       [

@@ -1,5 +1,5 @@
 import { pruneRequestLimits, schema, verifiedPerson, type DBType } from "@refref/coredb";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "@refref/auth";
@@ -98,6 +98,61 @@ export default async function authRoutes(
       throw error;
     }
   });
+  // Better Auth list() has no continuation token. Page by the table key,
+  // never by a position in the adapter's (bounded) first result.
+  const pageQuery = z.strictObject({
+    limit: z.coerce.number().int().min(1).max(100).default(100),
+    after: z.string().min(1).max(128).optional(),
+  });
+  const invitations = pageQuery.extend({
+    organizationId: z.string().min(1).max(128),
+    status: z.literal("pending").optional(),
+  });
+  const page = <Row extends { id: string }>(userId: string, items: Row[], limit: number) => {
+    if (items.length <= limit) return { userId, items };
+    items.pop();
+    return { userId, items, nextCursor: items[limit - 1]!.id };
+  };
+  for (const resource of ["workspaces", "invitations"] as const) {
+    fastify.get(`/api/auth/refref/${resource}`, async (request, reply) => {
+      reply.header("cache-control", privateNoStore);
+      if (request.headers.origin && !consoleOrigins.includes(request.headers.origin))
+        return reply.code(403).send({ message: "Origin not allowed." });
+      const session = await sessionOf(request.headers.cookie);
+      if (!session) return reply.code(401).send({ message: "Sign in again." });
+      const userId = session.user.id;
+      if (!(await verifiedPerson(fastify.db, userId)))
+        return reply.code(403).send({ message: "Verified person required." });
+      const query = (resource === "workspaces" ? pageQuery : invitations).safeParse(request.query);
+      if (!query.success) return reply.code(400).send({ message: "Invalid page." });
+      const { limit, after } = query.data;
+      const { workspace, workspaceMember: member, invitation } = schema;
+      if (!("organizationId" in query.data)) {
+        if (!after) await auth.ensureDefaultOrganization(userId);
+        const items = await fastify.db.select({ id: workspace.id, name: workspace.name,
+          slug: workspace.slug, createdAt: workspace.createdAt, logo: workspace.logo })
+          .from(member).innerJoin(workspace, eq(member.workspaceId, workspace.id))
+          .where(and(eq(member.userId, userId), after ? gt(workspace.id, after) : undefined))
+          .orderBy(workspace.id).limit(limit + 1);
+        return page(userId, items, limit);
+      }
+      const { organizationId, status } = query.data;
+      return fastify.db.transaction(async tx => {
+        const [actor] = await tx.select({ role: member.role }).from(member)
+          .where(and(eq(member.userId, userId), eq(member.workspaceId, organizationId))).for("share");
+        if (actor?.role !== "admin" && actor?.role !== "owner")
+          return reply.code(403).send({ message: "Workspace owner or admin required." });
+        const items = await tx.select({ id: invitation.id, email: invitation.email, role: invitation.role,
+          status: invitation.status, inviterId: invitation.inviterId, organizationId: invitation.organizationId,
+          expiresAt: invitation.expiresAt, createdAt: invitation.createdAt })
+          .from(invitation).where(and(eq(invitation.organizationId, organizationId),
+            after ? gt(invitation.id, after) : undefined,
+            status ? and(eq(invitation.status, status), sql`${invitation.expiresAt} > now()`) : undefined))
+          .orderBy(invitation.id).limit(limit + 1);
+        return page(userId, items, limit);
+      });
+    });
+  }
   // BA slices after reading a bounded set. Read only the fields of the
   // management view and check membership again for every page.
   const inventoryQuery = z.strictObject({

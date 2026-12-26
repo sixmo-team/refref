@@ -12,7 +12,7 @@ import {
   REAUTHENTICATION_QUERY_PARAM,
 } from "@refref/ui/lib/auth-ui";
 import { organizationPlugin } from "@refref/ui/lib/auth/organization-plugin";
-import { authClient } from "./auth-client";
+import { authClient, listWorkspaceInvitations } from "./auth-client";
 import { config, signInURL } from "./config";
 import { consoleClient, useUrlWorkspaceId } from "./console";
 import { openAfterLeave, queryClient } from "./query-client";
@@ -131,6 +131,9 @@ function authUIClient(expectedId: string, open: (workspaceId: string | null) => 
   const organization = new Proxy(authClient.organization, {
     get(target, key, receiver) {
       if (key === "leave") return leave;
+      if (key === "listInvitations") return (input: {
+        query: { organizationId: string }; fetchOptions?: { signal?: AbortSignal; throw?: boolean };
+      }) => listWorkspaceInvitations(scope(input.query.organizationId), input);
       if (key === "removeMember") return removeMember;
       if (key === "updateMemberRole") return updateMemberRole;
       return Reflect.get(target, key, receiver) as unknown;

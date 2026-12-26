@@ -1,5 +1,6 @@
 /** A Better Auth client response: the data, or an error. */
 interface AuthResult<Data> {
+  userId?: string;
   data: Data | null;
   error: { message?: string } | null;
 }
@@ -22,6 +23,29 @@ export interface BootstrapAuthClient {
   };
 }
 
+/** Better Auth uses both a plain response and throw:true for its UI hooks. */
+export async function collectDirectory<T extends { id: string }>(
+  read: (after?: string) => Promise<{ userId: string; items: T[]; nextCursor?: string }>,
+) {
+  const data: T[] = [];
+  let after: string | undefined;
+  let userId: string | undefined;
+  const seen = new Set<string>();
+  do {
+    const page = await read(after);
+    userId ??= page.userId;
+    if (page.userId !== userId) throw new Error("Account changed during listing");
+    for (const item of page.items) {
+      if (seen.has(item.id)) throw new Error("Overlapping directory pages");
+      seen.add(item.id);
+      data.push(item);
+    }
+    after = page.nextCursor;
+    if (after !== undefined && after !== page.items.at(-1)?.id)
+      throw new Error("Invalid directory cursor");
+  } while (after !== undefined);
+  return { data, userId, error: null };
+}
 /** A Workspace of the signed-in user. */
 interface WorkspaceMembership {
   id: string;
@@ -59,6 +83,8 @@ export async function bootstrapActiveWorkspace(
   if (!session.data) return undefined;
   if (organizations.error) throw new Error(organizations.error.message);
   const { user, session: current } = session.data;
+  if (organizations.userId !== undefined && organizations.userId !== user.id)
+    throw new Error("Account changed during listing");
   const memberships = (organizations.data ?? []).map(({ id, slug, name }) => ({
     id,
     slug,

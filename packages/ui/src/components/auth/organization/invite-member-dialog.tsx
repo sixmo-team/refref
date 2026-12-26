@@ -132,8 +132,8 @@ export function InviteMemberDialog({
 
   const atInvitationLimit =
     invitationLimit !== undefined &&
-    (invitations.data?.filter((invitation) => invitation.status === "pending")
-      .length ?? 0) >= invitationLimit;
+    (invitations.data?.filter((invitation) => invitation.status === "pending" &&
+      new Date(invitation.expiresAt).getTime() > Date.now()).length ?? 0) >= invitationLimit;
 
   const form = useAuthForm({
     defaultValues: {

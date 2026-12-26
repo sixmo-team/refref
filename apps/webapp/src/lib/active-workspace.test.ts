@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bootstrapActiveWorkspace,
+  collectDirectory,
   type BootstrapAuthClient,
 } from "./active-workspace";
 
@@ -27,6 +28,31 @@ const auth = {
 };
 
 describe("Workspace bootstrap", () => {
+  it.each([99, 100, 101, 201])("does not switch away from the last of %i memberships", async total => {
+    const items = Array.from({ length: total }, (_, n) => ({ id: `w${n}`, name: `Name ${n}`, slug: `slug-${n}` }));
+    const result = await collectDirectory(async after => {
+      const start = after ? items.findIndex(row => row.id === after) + 1 : 0;
+      const batch = items.slice(start, start + 100);
+      return { userId: "user-a", items: batch, nextCursor: start + 100 < total ? batch.at(-1)?.id : undefined };
+    });
+    auth.organization.list.mockResolvedValue(result);
+    auth.getSession.mockResolvedValue(session(items.at(-1)!.id));
+    await expect(bootstrapActiveWorkspace(auth)).resolves.toEqual({
+      userId: "user-a", workspaceId: items.at(-1)!.id, workspaces: items,
+    });
+    expect(auth.organization.setActive).not.toHaveBeenCalled();
+  });
+
+  it("refuses a partial directory after an account switch or a repeated page", async () => {
+    const first = { items: [workspaceA], userId: "user-a", nextCursor: workspaceA.id };
+    await expect(collectDirectory(async after => after ? { items: [workspaceB], userId: "user-b" } : first))
+      .rejects.toThrow("Account changed");
+    await expect(collectDirectory(async () => first)).rejects.toThrow("Overlapping");
+    auth.getSession.mockResolvedValue(session(null));
+    auth.organization.list.mockResolvedValue({ ...ok(workspaces), userId: "user-b" });
+    await expect(bootstrapActiveWorkspace(auth)).rejects.toThrow("Account changed");
+    expect(auth.organization.setActive).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     auth.organization.list.mockResolvedValue(ok(workspaces));
