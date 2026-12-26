@@ -125,7 +125,10 @@ const rewardAdjustment = z.object({
 });
 
 export const rewardContracts = {
-  "rewards.getAll": { request: page, response: z.array(reward) },
+  "rewards.getAll": {
+    request: page.extend({ referralId: id.optional(), beforeId: id.optional() }),
+    response: z.array(reward),
+  },
   "rewards.getById": { request: byId, response: reward },
   "rewards.void": {
     request: voidRewardSchema.omit({ projectId: true }),

@@ -1,3 +1,5 @@
+/// <reference lib="es2023.intl" />
+
 /**
  * An amount in minor units as money, for example 24000n USD (2) → "$240.00"
  * in en-US. The symbol tells currencies apart: a bare "$" is only the
@@ -9,7 +11,8 @@ export function formatMinor(
   currency: string,
   exponent: number,
 ): string {
-  const value = Number(amount) / 10 ** exponent;
+  // Intl accepts exact decimal strings; Number would round large minor units.
+  const value = `${amount}e-${exponent}` as `${number}`;
   return new Intl.NumberFormat(undefined, {
     style: "currency",
     currency,
@@ -48,8 +51,9 @@ export interface Money {
 export function sumByCurrency(items: Money[]): Money[] {
   const totals = new Map<string, Money>();
   for (const item of items) {
-    const total = totals.get(item.currency);
-    totals.set(item.currency, {
+    const key = `${item.currency}:${item.exponent}`;
+    const total = totals.get(key);
+    totals.set(key, {
       currency: item.currency,
       exponent: item.exponent,
       amount: (total?.amount ?? 0n) + item.amount,

@@ -16,6 +16,7 @@ import {
 import * as consoleModule from "../src/console.js";
 import {
   defaultProject,
+  getAnalyticsPeriod,
   getEvent,
   getParticipant,
   getProject,
@@ -38,6 +39,7 @@ import {
   listRewardTerms,
   listRewards,
   workspaceProject,
+  workspaceTeam,
   searchProject,
   updateProject,
   updateQualifyingEventTypes,
@@ -397,6 +399,18 @@ const rows: Row[] = [
     projectIds: () => [],
   },
   {
+    name: "analytics.period",
+    run: getAnalyticsPeriod,
+    input: (own, other) => ({
+      projectId: own.projectId, programId: other.programId,
+      start: "2024-01-02T00:00:00Z", end: "2024-01-06T00:00:00Z",
+      previousStart: "2023-12-29T00:00:00Z", previousEnd: "2024-01-02T00:00:00Z",
+      grain: "day", timeZone: "UTC",
+    }),
+    foreign: "not_found",
+    projectIds: () => [],
+  },
+  {
     name: "analytics.summary",
     run: getProgramSummary,
     input: (own, other) => ({
@@ -454,11 +468,13 @@ const foreignIds = [
 
 describe("Workspace and Project isolation of Console services", () => {
   it("covers every Console service of console.ts", () => {
-    // The Project lookups by Workspace have their own tests below.
+    // Workspace lookups have their own tests; teamScope exercises workspaceTeam
+    // in core. historyScope is a shared cursor predicate, not a service.
     const services = Object.values(consoleModule).filter(
-      (service) => service !== defaultProject && service !== workspaceProject,
+      (service) => service !== defaultProject && service !== workspaceProject &&
+        service !== consoleModule.historyScope,
     );
-    expect(new Set([...rows.map((row) => row.run), listProjects])).toEqual(
+    expect(new Set([...rows.map((row) => row.run), listProjects, workspaceTeam])).toEqual(
       new Set(services),
     );
   });

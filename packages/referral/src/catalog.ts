@@ -149,10 +149,13 @@ export interface CatalogOperation {
 
 const projectId = z.string().min(1).max(128);
 /** The input of a Console operation, with the Project that it names. */
-const consoleInput = (operation: ConsoleOperation) =>
-  (consoleContracts[operation].request as z.ZodObject).safeExtend({
-    projectId,
-  });
+const consoleInput = (operation: ConsoleOperation) => {
+  // A referral's expanded journey is a Console view, not a catalog filter.
+  const input = operation === "events.purchases"
+    ? consoleContracts[operation].request.omit({ beforeId: true, referralId: true })
+    : consoleContracts[operation].request;
+  return (input as z.ZodObject).safeExtend({ projectId });
+};
 const consoleResponse = (operation: ConsoleOperation) =>
   consoleContracts[operation].response as z.ZodType;
 /**
@@ -518,7 +521,9 @@ export const catalogOperations: readonly CatalogOperation[] = [
     access: "read",
     permissions: [["referrals", "read"]],
     api: { method: "GET", path: "/referrals", result: "data" },
-    ...consoleRead("referrals.getAll", listReferrals),
+    // Keep the original records even for a signed-in management client.
+    ...consoleRead("referrals.getAll", (principal, input) => listReferrals(principal, input, false)),
+    response: z.array(consoleContracts["referrals.getById"].response),
   },
   {
     name: "getReferral",

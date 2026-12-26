@@ -1,6 +1,6 @@
 import { schema, type DBType } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
-import { consoleContracts } from "@refref/api-contracts/apps/v1";
+import { consoleContracts, type ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { participantKindSchema } from "@refref/api-contracts/v1";
 import {
   and,
@@ -19,7 +19,8 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { rewardLedger } from "./ledger.js";
+import { adjustedAmountSql, rewardLedger } from "./ledger.js";
+import { coveredBuyer, periodFacts } from "./analytics.js";
 import { assertWebsiteRemovable } from "./link-destinations.js";
 import { withReferralVoids } from "./referral-void.js";
 import {
@@ -63,6 +64,8 @@ const searchQuery =
   consoleContracts["search.global"].request.safeExtend(projectScope);
 const programSummary =
   consoleContracts["analytics.summary"].request.safeExtend(projectScope);
+const analyticsPeriod =
+  consoleContracts["analytics.period"].request.safeExtend(projectScope);
 /**
  * A page of 50 records. A query string sends `offset` as a string, and its
  * Console contract decodes it; the service gets the number.
@@ -72,6 +75,14 @@ const page = z.strictObject({
   offset: z.int().min(0).default(0),
 });
 const pageSize = 50;
+const journeyPage = page.extend({
+  referralId: referralIdentifierSchema.optional(),
+  beforeId: referralIdentifierSchema.optional(),
+});
+const snapshot = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+const activeReferral = sql`not exists (
+  select 1 from ${schema.referralVoid} v
+  where v.project_id = ${schema.referral.projectId} and v.referral_id = ${schema.referral.id})`;
 /** The participant preview. The filtered lists continue from its last ID. */
 const newestLimit = 100;
 const eventPage = consoleContracts["events.getAll"].request
@@ -98,6 +109,8 @@ export async function historyScope(
   table:
     | typeof schema.event
     | typeof schema.referral
+    | typeof schema.purchase
+    | typeof schema.earnedReward
     | typeof schema.rewardEvaluation
     | typeof schema.webhookDeliveryAttempt,
   scope: SQL | undefined,
@@ -402,7 +415,7 @@ export function listPrograms(principal: Principal, input: unknown) {
           count: count(),
         })
         .from(schema.referral)
-        .where(eq(schema.referral.projectId, body.projectId))
+        .where(and(eq(schema.referral.projectId, body.projectId), activeReferral))
         .groupBy(schema.referral.programId),
     ]);
     const enrollments = new Map(
@@ -608,8 +621,74 @@ export function listReferrers(principal: Principal, input: unknown) {
   );
 }
 
+/** Shared with purchaseTotals: one sum per buyer, currency and exponent. */
+function buyerTotals(tx: Transaction, projectId: string, ids: string[]) {
+  const p = schema.purchase;
+  return tx.select({
+    participantId: p.participantId,
+    currency: p.currency,
+    currencyExponent: p.currencyExponent,
+    purchases: count(),
+    sum: sql<string>`sum(${p.paidAmountMinor})::text`,
+  }).from(p)
+    .where(and(eq(p.projectId, projectId), inArray(p.participantId, ids)))
+    .groupBy(p.participantId, p.currency, p.currencyExponent)
+    .orderBy(p.currency, p.currencyExponent);
+}
+
+type ReferralFacts = NonNullable<ConsoleResponse<"referrals.getAll">[number]["facts"]>;
+
+// Do not include names, purchases or rewards in the key's referral catalog.
+// Only resolve the people on the visible page, without a project-wide window.
+async function referralFacts(
+  tx: Transaction, projectId: string, rows: (typeof schema.referral.$inferSelect)[],
+) {
+  const buyers = rows.map((row) => row.refereeParticipantId);
+  const p = schema.participant;
+  const people = await tx.select({
+    id: p.id, name: p.name, email: p.email, externalId: p.externalId, kind: p.kind,
+    covered: sql<boolean>`${await coveredBuyer(tx, projectId, sql`participant.id`)}`,
+  }).from(p).where(and(eq(p.projectId, projectId),
+    inArray(p.id, [...buyers, ...rows.map((row) => row.referrerParticipantId)])));
+  const byId = new Map(people.map(({ covered, ...person }) => [person.id, { person, covered }]));
+  const facts = new Map<string, ReferralFacts>();
+  for (const row of rows) {
+    const referee = byId.get(row.refereeParticipantId)!;
+    facts.set(row.refereeParticipantId, {
+      referee: referee.person, referrer: byId.get(row.referrerParticipantId)!.person,
+      known: referee.covered, revenue: [], purchaseCount: 0, rewards: [],
+    });
+  }
+  for (const row of await buyerTotals(tx, projectId, buyers)) {
+    const buyer = facts.get(row.participantId)!;
+    buyer.known = true;
+    buyer.purchaseCount += row.purchases;
+    buyer.revenue.push({ currency: row.currency, exponent: row.currencyExponent, amount: BigInt(row.sum) });
+  }
+  const rewards = await tx.execute<{
+    buyer: string; referrer: boolean; voided: boolean; count: number;
+    benefitKind: ReferralFacts["rewards"][number]["benefitKind"];
+    typedBenefitSnapshot: Record<string, unknown> | null;
+    currency: string | null; exponent: number | null; amount: string | null;
+  }>(sql`
+    select e.participant_id as buyer, e.beneficiary_role = 'referrer' as referrer,
+      v.id is not null as voided, e.benefit_kind as "benefitKind",
+      e.typed_benefit_snapshot as "typedBenefitSnapshot", e.currency, e.currency_exponent as exponent,
+      count(*)::int as count, sum(e.net)::text as amount
+    from (select *, ${adjustedAmountSql} as net from ${schema.earnedReward}
+      where project_id = ${projectId} and ${inArray(schema.earnedReward.participantId, buyers)}
+        and beneficiary_role <> 'subject') e
+    join ${schema.referral} r on r.project_id = e.project_id and r.program_id = e.program_id
+      and r.referee_participant_id = e.participant_id
+    left join ${schema.rewardVoid} v on v.project_id = e.project_id and v.reward_id = e.id
+    group by 1,2,3,4,5,6,7`);
+  for (const { buyer, amount, ...reward } of rewards)
+    facts.get(buyer)!.rewards.push({ ...reward, amount: amount === null ? null : BigInt(amount) });
+  return facts;
+}
+
 /** `referrals.getAll`: a page of referrals, newest first, then by ID. */
-export function listReferrals(principal: Principal, input: unknown) {
+export function listReferrals(principal: Principal, input: unknown, includeFacts = true) {
   return operation(referralPage, principal, input, async (tx, body) => {
     const r = schema.referral;
     const referrer = body.referrerParticipantId;
@@ -626,8 +705,11 @@ export function listReferrals(principal: Principal, input: unknown) {
       .orderBy(desc(r.createdAt), referrer ? desc(r.id) : r.id)
       .limit(pageSize)
       .offset(body.offset);
-    return withReferralVoids(tx, body.projectId, rows);
-  });
+    const history: ConsoleResponse<"referrals.getAll"> = await withReferralVoids(tx, body.projectId, rows);
+    if (!includeFacts || !rows.length || principal.kind !== "user" || referrer) return history;
+    const facts = await referralFacts(tx, body.projectId, rows);
+    return history.map((row) => ({ ...row, facts: facts.get(row.refereeParticipantId) }));
+  }, snapshot);
 }
 
 /** `referrals.getById`. */
@@ -686,17 +768,37 @@ export function getEvent(principal: Principal, input: unknown) {
   });
 }
 
+/** Only expanded Console journeys can scope a history page to a referral. */
+async function journeyScope(
+  tx: Transaction, principal: Principal, table: typeof schema.purchase | typeof schema.earnedReward,
+  body: z.output<typeof journeyPage>,
+) {
+  const scope = eq(table.projectId, body.projectId);
+  if (!body.referralId) {
+    if (body.beforeId) fail("invalid", "Give referralId with beforeId.");
+    return scope;
+  }
+  if (principal.kind !== "user") fail("not_found", "Referral not found.");
+  const r = schema.referral;
+  const [referral] = await tx.select({ buyer: r.refereeParticipantId, program: r.programId })
+    .from(r).where(and(eq(r.id, body.referralId), eq(r.projectId, body.projectId)));
+  if (!referral) fail("not_found", "Referral not found.");
+  return historyScope(tx, table, and(
+    scope, eq(table.participantId, referral.buyer),
+    "programId" in table ? eq(table.programId, referral.program) : undefined,
+  ), body);
+}
+
 /** `events.purchases`: a page of 100 Purchases, newest first, then by ID. */
 export function listPurchases(principal: Principal, input: unknown) {
-  return operation(page, principal, input, (tx, body) =>
-    tx
-      .select()
-      .from(schema.purchase)
-      .where(eq(schema.purchase.projectId, body.projectId))
-      .orderBy(desc(schema.purchase.createdAt), schema.purchase.id)
+  return operation(journeyPage, principal, input, async (tx, body) => {
+    const p = schema.purchase;
+    return tx.select().from(p)
+      .where(await journeyScope(tx, principal, p, body))
+      .orderBy(desc(p.createdAt), body.referralId ? desc(p.id) : p.id)
       .limit(factPageSize)
-      .offset(body.offset),
-  );
+      .offset(body.offset);
+  });
 }
 
 /**
@@ -721,20 +823,7 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
             inArray(schema.participant.id, ids),
           ),
         ),
-      tx
-        .select({
-          participantId: p.participantId,
-          currency: p.currency,
-          currencyExponent: p.currencyExponent,
-          purchases,
-          sum,
-        })
-        .from(p)
-        .where(
-          and(eq(p.projectId, body.projectId), inArray(p.participantId, ids)),
-        )
-        .groupBy(p.participantId, p.currency, p.currencyExponent)
-        .orderBy(p.currency),
+      buyerTotals(tx, body.projectId, ids),
       tx
         .select({
           participantId: r.referrerParticipantId,
@@ -755,6 +844,7 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
           and(
             eq(r.projectId, body.projectId),
             inArray(r.referrerParticipantId, ids),
+            activeReferral,
           ),
         )
         .groupBy(r.referrerParticipantId, p.currency, p.currencyExponent)
@@ -780,6 +870,7 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
           and(
             eq(r.projectId, body.projectId),
             inArray(r.referrerParticipantId, ids),
+            activeReferral,
           ),
         )
         .groupBy(r.referrerParticipantId),
@@ -825,7 +916,7 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
           referredPaid: theirs.money,
         };
       });
-  });
+  }, snapshot);
 }
 
 /** `rewards.evaluations`: a page of 100 reward evaluations, newest first. */
@@ -909,12 +1000,13 @@ function customTotals(tx: Transaction, projectId: string, programId: string) {
 
 /** `rewards.getAll`: a page of `rewardLedger` rows, newest first, then by ID. */
 export function listRewards(principal: Principal, input: unknown) {
-  return operation(page, principal, input, (tx, body) =>
-    rewardLedger(tx, body.projectId)
-      .orderBy(desc(schema.earnedReward.createdAt), schema.earnedReward.id)
+  return operation(journeyPage, principal, input, async (tx, body) => {
+    const e = schema.earnedReward;
+    return rewardLedger(tx, body.projectId, await journeyScope(tx, principal, e, body))
+      .orderBy(desc(e.createdAt), body.referralId ? desc(e.id) : e.id)
       .limit(pageSize)
-      .offset(body.offset),
-  );
+      .offset(body.offset);
+  });
 }
 
 /** `rewards.getById`: one `rewardLedger` row. */
@@ -1022,6 +1114,17 @@ export function searchProject(principal: Principal, input: unknown) {
       ]);
       return { participants, programs };
     },
+  );
+}
+
+/** `analytics.period`: grouped native facts in a single read-only snapshot. */
+export function getAnalyticsPeriod(principal: Principal, input: unknown) {
+  return operation(
+    analyticsPeriod,
+    principal, input, (tx, body) => {
+      if (principal.kind !== "user") fail("not_found", "Project not found.");
+      return periodFacts(tx, body);
+    }, snapshot,
   );
 }
 

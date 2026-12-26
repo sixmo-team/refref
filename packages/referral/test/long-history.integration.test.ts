@@ -8,6 +8,7 @@ import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import {
   createLoyaltyProgram,
   createTenantWorld,
+  createWorkspaceProject,
   migratedDatabase,
   type TenantProject,
   type TenantWorld,
@@ -17,12 +18,20 @@ import {
   noWebhookTransport,
   runCatalogOperation,
 } from "../src/catalog.js";
-import { getParticipant, listEvents, listReferrals } from "../src/console.js";
+import {
+  getAnalyticsPeriod, getParticipant, getProgramSummary, listEvents, listPurchases,
+  listReferrals, listRewards,
+} from "../src/console.js";
+import { intakePurchaseAdjustment, processAdjustmentBatch } from "../src/adjustments.js";
+import { createCustomUnit } from "../src/custom-units.js";
+import { joinProgram } from "../src/partner/membership.js";
+import { submitPaidHistory } from "../src/evidence.js";
+import { voidReferral } from "../src/referral-void.js";
 import { processRewardBatch } from "../src/earning.js";
 import { intakeEvent } from "../src/events.js";
 import { diagnoseManagedEvent } from "../src/management.js";
 import { processAttributionBatch } from "../src/processing.js";
-import { serverNow } from "../src/programs.js";
+import { enrollParticipant, publishAttributionPolicy, serverNow } from "../src/programs.js";
 import { recordReferral } from "../src/recorded-referrals.js";
 import type { Principal, ReferralError } from "../src/service.js";
 import { createBenefitRule } from "../src/terms.js";
@@ -33,10 +42,13 @@ import {
   processWebhookBatch,
   resendWebhookDelivery,
 } from "../src/webhooks.js";
-import { accepted, later, processed } from "./tenant-facts.js";
+import { hold, waitingFor } from "./helpers.js";
+import { portalSales, publishFixture } from "./partner-portal-fixture.js";
+import { accepted, later, processed, refundInput } from "./tenant-facts.js";
 
 let closeDatabase: (() => Promise<void>) | undefined;
 let db: DBType;
+let analyticsDb: DBType;
 let world: TenantWorld;
 beforeAll(async () => {
   const cluster = await startPostgres();
@@ -44,6 +56,8 @@ beforeAll(async () => {
   const client = await migratedDatabase(cluster, "long_history");
   db = drizzle(client, { schema });
   world = await createTenantWorld(client);
+  analyticsDb = drizzle(await migratedDatabase(cluster, "native_period"), { schema });
+  await createTenantWorld(analyticsDb.$client);
 }, 60_000);
 afterAll(async () => {
   await closeDatabase?.();
@@ -57,16 +71,16 @@ const backend = ({ workspaceId, projectId }: TenantProject): Principal => ({
   environment: "live",
 });
 const individual = (externalId: string) => ({ kind: "individual", externalId });
-const refer = (p: TenantProject, externalId: string) =>
-  accepted(db, recordReferral(backend(p), {
+const refer = (p: TenantProject, externalId: string, connection = db) =>
+  accepted(connection, recordReferral(backend(p), {
     projectId: p.projectId,
     programId: p.programId,
     refCode: p.refCode,
     referee: individual(externalId),
   }));
-const failure = <A>(operation: Effect.Effect<A, ReferralError, Database>) =>
+const failure = <A>(operation: Effect.Effect<A, ReferralError, Database>, connection = db) =>
   Effect.runPromise(
-    operation.pipe(Effect.flip, Effect.provideService(Database, db)),
+    operation.pipe(Effect.flip, Effect.provideService(Database, connection)),
   );
 function catalog(name: string, principal: Principal, input: unknown) {
   const op = catalogOperations.find((entry) => entry.name === name);
@@ -76,6 +90,224 @@ function catalog(name: string, principal: Principal, input: unknown) {
   });
 }
 const sizes = [0, 1, 99, 100, 101, 201];
+
+it("backdatedPurchaseDoesNotLoseConversion: one native buyer beyond the first 100 and 250 rows", async () => {
+  const db = analyticsDb;
+  const p = world.p2;
+  const { projectId, programId } = p;
+  const principal = backend(p);
+  const user: Principal = { kind: "user", workspaceId: p.workspaceId, id: world.users.memberA.userId };
+  const input = {
+    projectId, programId, start: "2024-01-02T00:00:00Z", end: "2024-01-04T00:00:00Z",
+    previousStart: "2023-12-31T00:00:00Z", previousEnd: "2024-01-02T00:00:00Z",
+    grain: "day", timeZone: "UTC",
+  };
+  const buyer = individual(p.refereeExternalId);
+  const batch = { projectId, now: later(), limit: 500 };
+  await accepted(db, intakeEvent(principal, {
+    projectId, type: "signup", participant: buyer, sourceEventId: "history-signup",
+    occurredAt: input.start,
+  }));
+  await processed(db, processAttributionBatch(principal, batch));
+  await processed(db, processRewardBatch(principal, batch));
+  const pay = (id: string, participant: typeof buyer, paidAt: string, currency = "USD", amount = "123") =>
+    accepted(db, intakeEvent(principal, {
+      projectId, type: "purchase", participant, purchase: {
+        resourceType: "invoice", externalResourceId: id, paidAt, currency,
+        currencyExponent: currency === "JPY" ? 0 : 2,
+        paidAmountMinor: amount, taxMinor: "0", commissionableAmountMinor: amount,
+      },
+    }));
+  const first = () => pay("original", buyer, "2024-01-03T00:00:00Z");
+  await first();
+  await first();
+  for (let i = 0; i < 99; i++) await pay(`later-${i}`, individual("other-buyer"), input.end);
+  await pay("backdated", individual("other-buyer"), "2024-01-01T10:00:00Z");
+  expect((await accepted(db, listPurchases(user, { projectId })))
+    .some((row) => row.participantId === p.refereeParticipantId)).toBe(false);
+  const read = () => accepted(db, getAnalyticsPeriod(user, input));
+  const period = await read();
+  expect(period.current).toMatchObject({
+    signups: 1, known: 1, paid: 1, purchases: 1,
+    revenue: [{ currency: "USD", exponent: 2, amount: 123n }],
+    series: [{ index: 0, signups: 1 }, { index: 1, purchases: 1 }],
+    byReferrer: [{ id: p.referrerParticipantId, paid: 1, known: 1 }],
+  });
+  const [row] = await accepted(db, listReferrals(user, { projectId, offset: 0 }));
+  expect(row).toMatchObject({ facts: { purchaseCount: 1, known: true, revenue: period.current.revenue } });
+  expect((await accepted(db, listReferrals(principal, { projectId })))[0]).not.toHaveProperty("facts");
+  expect(await failure(getAnalyticsPeriod(principal, input), db)).toMatchObject({ code: "not_found" });
+  expect(await failure(getAnalyticsPeriod(user, { ...input, programId: world.p1.programId }), db))
+    .toMatchObject({ code: "not_found" });
+  expect(await failure(getAnalyticsPeriod(user, { ...input, projectId: world.p3.projectId }), db))
+    .toMatchObject({ code: "not_found" });
+  const journey = { projectId, referralId: row!.id };
+  for (const actor of [principal, user]) {
+    const listed = await accepted(db, catalog("listReferrals", actor, { projectId, offset: "0" }));
+    expect(listed).toMatchObject([{ id: row!.id }]);
+    expect(listed).not.toMatchObject([{ facts: expect.anything() }]);
+    expect(await failure(catalog("listPurchases", actor, { ...journey, offset: "0" }), db))
+      .toMatchObject({ code: "invalid" });
+  }
+  expect(await failure(listPurchases(principal, journey), db)).toMatchObject({ code: "not_found" });
+  expect(await failure(listRewards(principal, journey), db)).toMatchObject({ code: "not_found" });
+  expect(await failure(listPurchases(user, { ...journey, projectId: world.p1.projectId }), db))
+    .toMatchObject({ code: "not_found" });
+  await pay("edge", buyer, input.end, "JPY");
+  expect((await read()).current).toMatchObject({ purchases: 1, revenue: period.current.revenue });
+  // March 10 in New York is a 23-hour day. Both instants straddle local midnight.
+  await pay("before-midnight", buyer, "2024-03-11T03:59:59.999Z");
+  await pay("midnight", buyer, "2024-03-11T04:00:00Z", "JPY");
+  const dst = await accepted(db, getAnalyticsPeriod(user, {
+    ...input, timeZone: "America/New_York",
+    start: "2024-03-10T05:00:00Z", end: "2024-03-11T14:00:00Z",
+    previousStart: "2024-03-08T05:00:00Z", previousEnd: "2024-03-09T15:00:00Z",
+  }));
+  expect(dst.current.series).toMatchObject([
+    { index: 0, revenue: [{ currency: "USD", amount: 123n }] },
+    { index: 1, revenue: [{ currency: "JPY", amount: 123n }] },
+  ]);
+  // The reader has resolved the program, but cannot yet read the signup
+  // cohort. A payment committed now belongs only to the next snapshot.
+  const gate = hold(db, (tx) => tx.execute(sql`lock table ${schema.earnedReward} in access exclusive mode`));
+  const pid = await gate.pid;
+  const reading = read();
+  try {
+    await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
+    await pay("during-read", buyer, "2024-01-03T02:00:00Z");
+  } finally {
+    await gate.release();
+  }
+  expect((await reading).current).toMatchObject({ purchases: 1, revenue: period.current.revenue });
+  expect((await read()).current).toMatchObject({ purchases: 2, revenue: [{ amount: 246n }] });
+  await pay("large", buyer, "2024-01-03T03:00:00Z", "USD", "9223372036854775807");
+  expect((await read()).current.revenue).toEqual([
+    { currency: "USD", exponent: 2, amount: 9223372036854776053n },
+  ]);
+  expect((await accepted(db, listReferrals(user, { projectId })))[0]?.facts?.revenue)
+    .toContainEqual({ currency: "USD", exponent: 2, amount: 9223372036854776053n });
+  for (let n = 0; n < 250; n++) await refer(p, `later-referral-${n}`, db);
+  expect((await read()).current).toMatchObject({ signups: 1, paid: 1, known: 1 });
+  await accepted(db, submitPaidHistory(principal, {
+    projectId, sourceEvidenceId: "incomplete", participant: individual("later-referral-0"),
+    coverage: { from: input.start, through: input.end, complete: false, purchaseKeys: [] },
+    sourceSnapshot: { source: "merchant" },
+  }));
+  const all = () => accepted(db, getAnalyticsPeriod(user, {
+    projectId, programId, start: "all", end: later().toISOString(), grain: "day", timeZone: "UTC",
+  }));
+  expect((await all()).current).toMatchObject({ signups: 251, known: 250, paid: 1 });
+  await accepted(db, voidReferral(user, {
+    projectId, referralId: row!.id, operationKey: "void-history", reasonCode: "fraud", reason: "Fraud",
+  }));
+  expect((await read()).current).toMatchObject({ signups: 0, paid: 0, purchases: 0, revenue: [] });
+  expect((await all()).current.signups).toBe(
+    (await accepted(db, getProgramSummary(user, { projectId, programId }))).referrals,
+  );
+  expect((await accepted(db, listReferrals(user, { projectId, offset: 250 })))[0]?.void)
+    .toMatchObject({ reason: "Fraud" });
+}, 60_000);
+
+it("keeps a partner order and its commissions out of a native buyer's conversion", async () => {
+  const db = analyticsDb;
+  const p = world.p3;
+  const { projectId, programId, workspaceId } = p;
+  const user: Principal = { workspaceId, kind: "user", id: world.users.ownerB.userId };
+  await refer(p, p.refereeExternalId, db);
+  const { termsId } = await publishFixture(db, projectId, programId, user.id);
+  const { codeId } = await db.transaction(tx =>
+    joinProgram(tx, world.users.ownerA.userId, programId, termsId, "period10"));
+  await portalSales(db, p, codeId);
+  const period = await accepted(db, getAnalyticsPeriod(user, {
+    projectId, programId, start: "all", end: later().toISOString(), grain: "day", timeZone: "UTC",
+  }));
+  expect(period.current).toMatchObject({
+    signups: 1, known: 0, paid: 0, revenue: [], rewards: [], rewardCount: 0, purchases: 0,
+  });
+  const [row] = await accepted(db, listReferrals(user, { projectId }));
+  expect(row?.facts).toMatchObject({ known: false, purchaseCount: 0, revenue: [], rewards: [] });
+});
+
+it("counts 101 orders once, beyond 250 rewards, and separates refunds, custom units and loyalty", async () => {
+  const db = analyticsDb;
+  const { workspaceId, projectId, programId } = await createWorkspaceProject(db.$client, "multireward");
+  const user: Principal = { kind: "user", workspaceId, id: "operator" };
+  const key: Principal = { kind: "api_key", workspaceId, id: "merchant", environment: "live" };
+  const referrer = individual("referrer");
+  const participant = { kind: "group", externalId: "team" };
+  await accepted(db, publishAttributionPolicy(user, { projectId, changeNote: "Launch" }));
+  await accepted(db, enrollParticipant(user, { projectId, programId, participant: referrer }));
+  const { referralId, refereeParticipantId } = await accepted(db, recordReferral(user, {
+    projectId, programId, referrer, referee: participant,
+  }));
+  const loyalty = await createLoyaltyProgram(db, projectId, [refereeParticipantId]);
+  const unit = await accepted(db, createCustomUnit(user, { projectId, key: "seat", name: "Seat", namePlural: "Seats" }));
+  for (const [role, amount] of [["referrer", 100], ["referee", 50], ["referrer", 0], ["subject", 20]] as const) {
+    await accepted(db, createBenefitRule(user, {
+      projectId, programId: role === "subject" ? loyalty : programId, eventType: "purchase",
+      beneficiaryRole: role, purpose: "bonus", name: `${role} ${amount}`,
+      terms: {
+        durationMode: "lifetime", changeNote: "Launch",
+        ...(amount ? { benefitKind: "credit", calculation: "fixed", currency: "USD",
+          currencyExponent: 2, fixedAmountMinor: String(amount) }
+          : { benefitKind: "custom", calculation: "fixed_quantity", unitKey: unit.key, quantity: 2 }),
+      },
+    }));
+  }
+  const paidAt = (await serverNow(db)).toISOString();
+  const purchaseKeys = Array.from({ length: 101 }, (_, i) => ({
+    resourceType: "invoice", externalResourceId: `order-${i}`,
+  }));
+  for (const resource of purchaseKeys)
+    await accepted(db, intakeEvent(key, {
+      type: "purchase", projectId, participant, purchase: {
+        ...resource, paidAt, currency: "USD", currencyExponent: 2,
+        paidAmountMinor: "1000", commissionableAmountMinor: "1000", taxMinor: "0",
+      },
+    }));
+  const batch = { projectId, limit: 500, now: later() };
+  await processed(db, processAttributionBatch(key, batch));
+  await accepted(db, submitPaidHistory(key, {
+    projectId, participant, sourceEvidenceId: "invoice-history", sourceSnapshot: { source: "merchant" },
+    coverage: { from: "2024-01-01T00:00:00Z", through: paidAt, complete: true, purchaseKeys },
+  }));
+  await processed(db, processRewardBatch(key, batch));
+  await accepted(db, intakePurchaseAdjustment(key, refundInput({ projectId }, {
+    externalResourceId: "order-0", externalOperationId: "refund", reason: "Partial refund",
+    occurredAt: (await serverNow(db)).toISOString(),
+  })));
+  await processed(db, processAdjustmentBatch(key, batch));
+  const input = {
+    projectId, start: new Date(Date.now() - 86400000).toISOString(), end: later().toISOString(),
+    previousStart: new Date(Date.now() - 3 * 86400000).toISOString(),
+    previousEnd: new Date(Date.now() - 2 * 86400000).toISOString(), grain: "day", timeZone: "UTC",
+  };
+  const project = await accepted(db, getAnalyticsPeriod(user, input));
+  const referral = await accepted(db, getAnalyticsPeriod(user, { ...input, programId }));
+  expect(project.current).toMatchObject({
+    purchases: 101, signups: 1, paid: 1, known: 1, repeatBuyers: 1, rewardCount: 404,
+    revenue: [{ amount: 101000n }], rewards: [{ amount: 17153n }], adjustments: [{ amount: -17n }],
+    custom: [{ id: unit.id, quantity: 202n }], referralRewards: [{ amount: 15135n }],
+    byReferrer: [{ rewards: [{ amount: 10090n }], purchases: 101 }],
+  });
+  expect(referral.current).toMatchObject({
+    revenue: project.current.revenue, rewards: project.current.referralRewards,
+    adjustments: [{ amount: -15n }], rewardCount: 303, byProgram: [{ beneficiaries: 2 }],
+  });
+  const [row] = await accepted(db, listReferrals(user, { projectId }));
+  expect(row?.facts).toMatchObject({ purchaseCount: 101, referee: { kind: "group" }, revenue: project.current.revenue });
+  const purchases = await readAll(101, cursor => accepted(db, listPurchases(user, { projectId, referralId, ...cursor })));
+  expect(new Set(purchases.map(p => p.id)).size).toBe(101);
+  const ledger = [];
+  let beforeId: string | undefined;
+  do {
+    const page = await accepted(db, listRewards(user, { projectId, referralId, beforeId }));
+    ledger.push(...page);
+    beforeId = page.length === 50 ? page.at(-1)?.id : undefined;
+  } while (beforeId);
+  expect(new Set(ledger.map(r => r.id)).size).toBe(303);
+  expect(ledger.reduce((sum, r) => sum + (r.netAmountMinor ?? 0n), 0n)).toBe(15135n);
+}, 60_000);
 
 // Include the empty continuation after an exact multiple. The first call is
 // deliberately the original request, without any cursor.

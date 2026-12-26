@@ -1,5 +1,6 @@
 import { touchKinds, voidReasonCodes } from "@refref/types";
 import { z } from "zod";
+import { aggregateInteger, aggregateMoney, person } from "./analytics";
 import {
   recordedReferralSchema,
   recordReferralInProjectSchema,
@@ -7,6 +8,9 @@ import {
   voidReferralSchema,
 } from "../../v1/referrals";
 import {
+  benefitKind,
+  count,
+  jsonObject,
   byId,
   type ConsoleContract,
   consoleDateSchema as date,
@@ -57,7 +61,19 @@ export const referralContracts = {
       referrerParticipantId: id.optional(),
       beforeId: id.optional(),
     }),
-    response: z.array(referral),
+    response: z.array(referral.extend({
+      // Only a Console session receives the joined display facts.
+      facts: z.object({
+        referrer: person, referee: person,
+        known: z.boolean(), purchaseCount: count, revenue: z.array(aggregateMoney),
+        rewards: z.array(z.object({
+          referrer: z.boolean(), voided: z.boolean(), benefitKind, count,
+          typedBenefitSnapshot: jsonObject.nullable(),
+          amount: aggregateInteger.nullable(),
+          currency: nullableText, exponent: count.nullable(),
+        })),
+      }).optional(),
+    })),
   },
   "referrals.getById": { request: byId, response: referral },
   // The operation of POST /v1/referrals.

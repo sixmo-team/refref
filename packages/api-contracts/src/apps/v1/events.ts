@@ -8,6 +8,7 @@ import {
 } from "@refref/types";
 import { z } from "zod";
 import { purchaseFactsSchema } from "../../v1/intake";
+import { aggregateInteger } from "./analytics";
 import {
   consoleBigintSchema as bigint,
   byId,
@@ -110,7 +111,7 @@ const diagnosis = z.object({
 export const money = z.object({
   currency: text,
   currencyExponent: z.int(),
-  amountMinor: bigint,
+  amountMinor: aggregateInteger,
 });
 /**
  * The purchase totals of a participant over all its purchases: its own, and
@@ -151,7 +152,10 @@ export const eventContracts = {
     response: diagnosis,
   },
   // A page of 100 Purchases, newest first.
-  "events.purchases": { request: page, response: z.array(purchase) },
+  "events.purchases": {
+    request: page.extend({ referralId: id.optional(), beforeId: id.optional() }),
+    response: z.array(purchase),
+  },
   // One row for each named participant of the Project.
   "events.purchaseTotals": {
     request: z.strictObject({ participantIds }),
