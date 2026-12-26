@@ -171,6 +171,19 @@ describe("email verification pages", () => {
     expect(href("/callback", "?redirectTo=%2Faccept-invitation%2Finv_1")).toBe("/accept-invitation/inv_1");
   });
 
+  it("preserves precisely the user-facing reauthentication notice and safe return on sign-in", () => {
+    const next = `${app}/settings/profile?tab=email`;
+    const marker = `?${new URLSearchParams({ redirectTo: next, reauthenticate: "true" })}`;
+    const read = (searchStr: string, pathname = "/sign-in") =>
+      formReturn({ pathname, searchStr, hash: "" }, config, authApp);
+    expect(read(marker).replace).toBeUndefined();
+    expect(read(`${marker}&token=hidden`).replace).toBe(`/sign-in${marker}`);
+    expect(read("?reauthenticate=true&redirectTo=%2Fsettings%2Fprofile%3Ftab%3Demail").checked).toBe(next);
+    expect(read("?reauthenticate=true&redirectTo=//foreign.test").checked).toBeUndefined();
+    expect(read("?reauthenticate=true&reauthenticate=false").replace).toBe("/sign-in");
+    expect(read("?reauthenticate=true", "/sign-up").replace).toBe("/sign-up");
+    expect(read("?reauthenticate=1").replace).toBe("/sign-in");
+  });
   it("normalizes form returns once without losing nested Console filters", () => {
     const next = `${app}/orders?tab=pending#view`;
     const clean = `?${new URLSearchParams({ redirectTo: next })}`;

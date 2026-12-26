@@ -24,6 +24,16 @@ test("checkedReturn: a trusted Console query, fragment and Unicode survive a sin
   assert.equal(new URL(reset).searchParams.size, 1);
 });
 
+test("checkedReturn: only Auth owns callback, including an escaped path or nested return", () => {
+  for (const origin of [app, "https://other.example.test"]) {
+    for (const path of ["/callback", "/callback?tab=x", "/callback/", "/%63allback"]) {
+      assert.equal(check(origin + path), undefined);
+      assert.equal(check(callbackPath(origin + path)), undefined);
+    }
+    assert.equal(check(origin + "/settings/profile"), origin + "/settings/profile");
+  }
+  assert.equal(check("/callback"), auth + "/callback");
+});
 test("checkedReturn: invitation and join have separate authorities and grammar", () => {
   const invite = "/accept-invitation/inv_1?email=one%40example.test";
   const join = `${app}/participant-portal/join/Alpha-42_`;

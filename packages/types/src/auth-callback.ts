@@ -82,7 +82,7 @@ function trustedPage(url: URL, value: unknown, config: ReturnOrigins, authOrigin
   // addresses or a second URL inside a return link, even when escaped.
   const decoded = decodeURIComponent(url.pathname + url.search + url.hash);
   if (/@|\/\/|%[a-f0-9]{2}|(?:^|[?&#;])(?:[\w.-]*(?:token|secret|password)|email|code|key|api[_-]?key|redirect(?:to|_uri)?|next|return(?:to|url)?|callback(?:url)?)=/i.test(decoded)) return;
-  if (/^\/(?:api\/)?auth(?:\/|$)/.test(path)) return;
+  if (/^\/(?:callback|(?:api\/)?auth)(?:\/|$)/.test(path)) return;
   if (/^\/participant-portal\/join(?:\/|$)/.test(path) &&
       (url.origin !== config.appURL || value !== url.origin + path ||
         !/^\/participant-portal\/join\/[A-Za-z0-9_-]{1,200}$/.test(path))) return;

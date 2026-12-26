@@ -876,6 +876,9 @@ export function getAuth(config: AuthConfig): Auth {
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         const query = ctx.request ? new URL(ctx.request.url).searchParams : undefined;
+        // Better Auth merges a before-hook's returned context into the endpoint.
+        // Validate and use the same canonical value in state, mail and redirects.
+        const normalized: { body?: Record<string, string>; query?: Record<string, string> } = {};
         for (const key of ["callbackURL", "newUserCallbackURL", "errorCallbackURL", "redirectTo"] as const) {
           const body: unknown = ctx.body;
           const value = typeof body === "object" && body && Object.hasOwn(body, key)
@@ -887,8 +890,9 @@ export function getAuth(config: AuthConfig): Auth {
           const target = value === undefined ? params[0] : value;
           const reset = (ctx.path === "/request-password-reset" && key === "redirectTo") ||
             (ctx.path.startsWith("/reset-password/") && key === "callbackURL");
-          if (!(reset ? checkedResetReturn(target, returns, linkBaseURL) : checkedCallback(target, returns, linkBaseURL)))
-            throw new APIError("BAD_REQUEST", { message: "Invalid callback destination." });
+          const safe = reset ? checkedResetReturn(target, returns, linkBaseURL) : checkedCallback(target, returns, linkBaseURL);
+          if (!safe) throw new APIError("BAD_REQUEST", { message: "Invalid callback destination." });
+          if (safe !== target) (normalized[value === undefined ? "query" : "body"] ??= {})[key] = safe;
         }
         // Each Console page load lists the Workspaces of the session, so the
         // list also repairs a signed-in user without a Workspace, such as
@@ -915,6 +919,7 @@ export function getAuth(config: AuthConfig): Auth {
             message:
               'Choose the key environment: configId "sandbox" or "live".',
           });
+        if (normalized.query || normalized.body) return { context: normalized };
       }),
     },
     databaseHooks: {

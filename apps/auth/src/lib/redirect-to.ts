@@ -35,12 +35,20 @@ export function formReturn(
   location: { pathname: string; searchStr: string; hash: string }, config: ReturnOrigins, auth: string,
 ) {
   const query = new URLSearchParams(location.searchStr);
-  const values = query.getAll("redirectTo");
-  const checked = values.length === 1 ? checkedCallback(values[0], config, auth) : undefined;
-  const redirectTo = checked && new URL(checked).origin === auth ? checked.slice(auth.length) : checked;
-  const clean = !location.hash && (!query.size || (query.size === 1 && values[0] === redirectTo && !!redirectTo));
   const path = location.pathname;
-  const replace = clean ? undefined : redirectTo ? `${path}?${new URLSearchParams({ redirectTo })}` : path;
+  const reauth = path === "/sign-in" && query.getAll("reauthenticate").length === 1 &&
+    query.get("reauthenticate") === "true";
+  const values = query.getAll("redirectTo");
+  const target = values.length === 1 ? values[0] : undefined;
+  const checked = checkedCallback(target, config, auth) ??
+    (reauth && target && /^\/(?!\/)/.test(target) ? consoleDestination(config.appURL + target, config, auth) : undefined);
+  const redirectTo = checked && new URL(checked).origin === auth ? checked.slice(auth.length) : checked;
+  const keep = new URLSearchParams();
+  if (redirectTo) keep.set("redirectTo", redirectTo);
+  if (reauth) keep.set("reauthenticate", "true");
+  const clean = !location.hash && keep.size === query.size &&
+    [...keep].every(([key, value]) => query.get(key) === value);
+  const replace = clean ? undefined : keep.size ? `${path}?${keep}` : path;
   return { checked, redirectTo, replace };
 }
 /** Consume an old query hint or new mail fragment once, before the router starts. */

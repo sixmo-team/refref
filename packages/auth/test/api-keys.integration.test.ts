@@ -821,6 +821,28 @@ describe("methodMatrix: native magic links", () => {
     expect(await db.select().from(schema.user).where(eq(schema.user.email, email))).toMatchObject([{ emailVerified: true }]);
   });
 
+  it("normalizes all magic callbacks before delivery and uses the cleaned destination for a new user", async () => {
+    const user = nextEmail();
+    const server = instance();
+    const invite = `/accept-invitation/invite_123?email=${encodeURIComponent(user)}`;
+    const sent = await post(server, "/sign-in/magic-link", {
+      email: user, callbackURL: "/callback", newUserCallbackURL: invite, errorCallbackURL: invite,
+    }, authAppURL);
+    expect(sent.status).toBe(200);
+    await server.drainMail();
+    const link = new URL(newestEmail(user).link);
+    const clean = `${authAppURL}/accept-invitation/invite_123`;
+    expect(link.searchParams.get("callbackURL")).toBe(`${authAppURL}/callback`);
+    for (const key of ["newUserCallbackURL", "errorCallbackURL"]) expect(link.searchParams.get(key)).toBe(clean);
+    const accepted = await verify(server, link);
+    expect(session(accepted)).toBe(true);
+    expect(accepted.headers.get("location")).toBe(clean);
+    const replay = await verify(server, link);
+    const rejected = new URL(replay.headers.get("location")!);
+    expect(rejected.origin + rejected.pathname).toBe(clean);
+    expect(rejected.searchParams.has("email")).toBe(false);
+    expect(session(replay)).toBe(false);
+  });
   it("rejects expired links across instances without creating the account", async () => {
     const email = nextEmail();
     const link = await send(instance(), email);
