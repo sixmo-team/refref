@@ -76,8 +76,10 @@ it('reports an existing F payout without creating another, changing its state or
     VALUES ('one','a','u','u','2025-01-01T00:00:00Z')`;
   await sql`INSERT INTO payout(id,product_id,participant_id,currency,amount_minor,idempotency_key,requested_by,recipient,audit)
     VALUES ('old','a','one','USD',125,'synthetic-only','u','{}','[]')`;
-  const result = await inspect(sql, cluster.connect('clean'), { ...proof,
-    time: { zone: 'Invalid/Zone', dstEvidence: 'a'.repeat(64), precisionEvidence: 'b'.repeat(64) } });
+  const unapproved = { ...proof,
+    time: { zone: 'UTC', dstEvidence: 'a'.repeat(64), precisionEvidence: 'b'.repeat(64) } };
+  const result = await inspect(sql, cluster.connect('clean'), unapproved);
+  expect(result.timeBasis).toBeNull();
   expect(result.source.counts['public.payout']).toBe('1');
   expect(result.blockers).toContain('TIME_BASIS');
   expect(await sql`SELECT id,status,amount_minor::text FROM payout`).toMatchObject([{ id: 'old', status: 'requested', amount_minor: '125' }]);

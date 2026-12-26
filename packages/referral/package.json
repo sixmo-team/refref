@@ -17,6 +17,7 @@
     }
   },
   "scripts": {
+    "transfer": "node --experimental-strip-types scripts/transfer/main.ts",
     "build": "tsc -p tsconfig.build.json",
     "type:check": "tsc --noEmit",
     "lint": "eslint .",

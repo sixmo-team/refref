@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -134,10 +135,111 @@ export type Evidence = {
   sourceMarker: string;
   targetMarker: string;
   partnerSteps?: { when: number; hash: string }[];
-  time?: { zone: string; dstEvidence: string; precisionEvidence: string };
   availableBytes?: string;
   requiredBytes?: string;
 };
+
+type TimeSource = {
+  sourceMarker: string; sourceCatalog: string; cluster: string; database: string; checkpoint: string;
+};
+type Observation = { id: string; utc: string; local: string };
+type TimeBasis = TimeSource & { zone: string; observations: Observation[] };
+
+// Synthetic 2025 rehearsal: sample both sides of every offset change (or
+// winter/summer controls), plus adjacent microseconds away from a boundary.
+// Date only handles whole seconds; keep all six fractional digits as text.
+function probes(zone: string) {
+  const clock = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const local = (second: number) => {
+    const p = Object.fromEntries(clock.formatToParts(second * 1000).map(part => [part.type, part.value]));
+    return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+  };
+  const offset = (second: number) => Date.parse(`${local(second)}Z`) / 1000 - second;
+  const start = Date.UTC(2025, 0, 1) / 1000, summer = Date.UTC(2025, 6, 1, 12) / 1000;
+  const changes: number[] = [];
+  let previous = offset(start);
+  for (let day = start + 86400; day <= Date.UTC(2026, 0, 1) / 1000; day += 86400) {
+    const current = offset(day);
+    if (previous !== current) {
+      let lo = day - 86400, hi = day;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (offset(mid) === previous) lo = mid;
+        else hi = mid;
+      }
+      changes.push(hi);
+      previous = current;
+    }
+  }
+  if (!changes.length) changes.push(start + 43200, summer);
+  const rows: Observation[] = [];
+  function sample(second: number, fraction: string) {
+    const utc = new Date(second * 1000).toISOString().slice(0, 19);
+    rows.push({ id: `p09-time-${rows.length}`, utc: `${utc}.${fraction}Z`, local: `${local(second)}.${fraction}` });
+  }
+  for (const change of changes) {
+    sample(change - 1, '999999');
+    sample(change, '000000');
+  }
+  sample(summer, '123456');
+  sample(summer, '123457');
+  return rows;
+}
+
+// The report digest covers the complete canonical document, not two
+// detached claims. Never treat a parsed document as authority on its own.
+export function parseTimeBasis(bytes: Buffer, approved: string): TimeBasis {
+  requireProof(createHash('sha256').update(bytes).digest('hex') === approved);
+  const { sourceMarker, sourceCatalog, cluster, database, checkpoint, zone } = JSON.parse(bytes.toString('utf8'));
+  requireProof(typeof sourceMarker === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sourceMarker) &&
+    typeof sourceCatalog === 'string' && fingerprint.test(sourceCatalog) &&
+    [cluster, database].every(id => typeof id === 'string' && /^[1-9]\d*$/.test(id)) &&
+    typeof checkpoint === 'string' && /^\d+:\d+:(?:\d+(?:,\d+)*)?$/.test(checkpoint) &&
+    typeof zone === 'string' && /^[A-Za-z][A-Za-z0-9_+/-]*$/.test(zone));
+  const proof = { sourceMarker, sourceCatalog, cluster, database, checkpoint, zone, observations: probes(zone) };
+  requireProof(Buffer.from(JSON.stringify(proof)).equals(bytes));
+  return proof;
+}
+
+export function confirmedZone(proof: TimeBasis, source: TimeSource, measured: Observation[]) {
+  return proof.sourceMarker === source.sourceMarker && proof.sourceCatalog === source.sourceCatalog &&
+    proof.cluster === source.cluster && proof.database === source.database && proof.checkpoint === source.checkpoint &&
+    measured.length === proof.observations.length && measured.every(({ id, utc, local }, i) => {
+      const expected = proof.observations[i]!;
+      return id === expected.id && utc === expected.utc && local === expected.local;
+    }) ? proof.zone : null;
+}
+
+// A plain evidence.json, including a copy of the exact measurements, cannot
+// grant TIME_BASIS. Only this process's independent admission can bind it.
+const admitted = new WeakMap<Evidence, TimeBasis>();
+export function admitEvidence(): Evidence {
+  const root = '/run/refref-source';
+  const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').map(line => line.split(' '))
+    .filter(row => row[4] === root || row[4]?.startsWith(`${root}/`));
+  requireProof(mounts.some(row => row[4] === root) && mounts.every(row => row[5]!.split(',').includes('ro')));
+  execFileSync('/opt/refref/bin/node', ['/opt/refref/scripts/supply.mjs'], {
+    cwd: root, env: {}, stdio: 'ignore',
+  });
+  const installed = new URL('../../', import.meta.url);
+  const main = 'scripts/transfer/main.ts';
+  requireProof(process.argv[1] === fileURLToPath(new URL(main, installed)));
+  for (const file of [main, 'src/transfer/preflight.ts']) {
+    const approved = readFileSync(`${root}/packages/referral/${file}`);
+    requireProof(approved.equals(readFileSync(new URL(file, installed))));
+  }
+  const report = JSON.parse(readFileSync('/admission/report.json', 'utf8'));
+  const path = 'transfer/time-basis.json';
+  const proof = parseTimeBasis(readFileSync(`/admission/${path}`), report.artifacts[path]);
+  const evidence: Evidence = JSON.parse(readFileSync('/run/transfer/evidence.json', 'utf8'));
+  requireProof(!Object.hasOwn(evidence, 'time') && evidence.sourceMarker === proof.sourceMarker &&
+    evidence.catalogs.F === proof.sourceCatalog);
+  admitted.set(evidence, proof);
+  return evidence;
+}
 
 type Summary = { version: number; checkpoint: string; bytes: string; schema: string; counts: Record<string, string> };
 export type Inventory = { source: Summary; target: Summary; stage: string; timeBasis: string | null; blockers: string[] };
@@ -259,11 +361,26 @@ export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
         if (risk?.ambiguous) issues.push('OWNER_MAPPING_REQUIRED');
       }
     }
-    const time = evidence?.time;
-    const [zone] = time && fingerprint.test(time.dstEvidence) && fingerprint.test(time.precisionEvidence)
-      ? await tx`SELECT name FROM pg_timezone_names WHERE name=${time.zone}` : [];
-    if (!zone) issues.push('TIME_BASIS');
-    return { ...db, stage, issues, timeBasis: zone?.name ?? null };
+    let timeBasis = null;
+    const proof = evidence && admitted.get(evidence);
+    if (proof && stage === 'F' && !issues.includes('SOURCE_SCHEMA') && db.marker === evidence?.sourceMarker &&
+        db.info.restricted && db.info.cluster) {
+      // F 0005 makes program_terms immutable. Only the dedicated synthetic
+      // rows pair start_date (independent instant) with the naive write time.
+      const rows = await tx<Observation[]>`
+        SELECT t.id, to_char(t.start_date AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS utc,
+          CASE WHEN t.start_date AT TIME ZONE z.name = t.created_at
+            THEN to_char(t.created_at,'YYYY-MM-DD"T"HH24:MI:SS.US') END AS local
+        FROM public.program_terms t JOIN pg_timezone_names z ON z.name=${proof.zone}
+        WHERE t.id LIKE 'p09-time-%'
+        ORDER BY length(t.id), t.id COLLATE "C" LIMIT ${proof.observations.length + 1}`;
+      timeBasis = confirmedZone(proof, {
+        sourceMarker: db.marker, sourceCatalog: db.summary.schema, cluster: db.info.cluster,
+        database: db.info.db, checkpoint: db.summary.checkpoint,
+      }, rows);
+    }
+    if (!timeBasis) issues.push('TIME_BASIS');
+    return { ...db, stage, issues, timeBasis };
   });
   const dst = await readOnly(target, async tx => {
     const db = await inventory(tx);

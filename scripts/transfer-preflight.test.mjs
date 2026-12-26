@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { extract, classify, validateFiles } from '../packages/referral/src/transfer/preflight.ts';
+import { extract, classify, validateFiles, parseTimeBasis, confirmedZone } from '../packages/referral/src/transfer/preflight.ts';
 
 const cwd = new URL('../', import.meta.url);
 const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -72,6 +72,68 @@ test('lineage requires both independent catalog evidence and exact ordered rows'
   assert.equal(identify(rows, b), 'UNKNOWN');
   assert.equal(identify(rows, '0'.repeat(64)), 'UNKNOWN');
   assert.equal(classify(F, rows, f, {}), 'UNKNOWN');
+});
+
+const source = {
+  sourceMarker: '00000000-0000-0000-0000-000000000001', sourceCatalog: 'f'.repeat(64),
+  cluster: '1234567890123456789', database: '16420', checkpoint: '875:875:',
+};
+const observations = [
+  ['2025-03-09T06:59:59.999999Z', '2025-03-09T01:59:59.999999'],
+  ['2025-03-09T07:00:00.000000Z', '2025-03-09T03:00:00.000000'],
+  ['2025-11-02T05:59:59.999999Z', '2025-11-02T01:59:59.999999'],
+  ['2025-11-02T06:00:00.000000Z', '2025-11-02T01:00:00.000000'],
+  ['2025-07-01T12:00:00.123456Z', '2025-07-01T08:00:00.123456'],
+  ['2025-07-01T12:00:00.123457Z', '2025-07-01T08:00:00.123457'],
+].map(([utc, local], index) => ({ id: `p09-time-${index}`, utc, local }));
+const basis = { ...source, zone: 'America/New_York', observations };
+const encode = data => Buffer.from(JSON.stringify(data));
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('TIME_BASIS binds the admitted bytes to the actual F snapshot and immutable observations', () => {
+  const bytes = encode(basis);
+  const proof = parseTimeBasis(bytes, sha256(bytes));
+  assert.equal(confirmedZone(proof, source, observations), basis.zone);
+  for (const [field, value] of Object.entries({
+    sourceMarker: '00000000-0000-0000-0000-000000000002', sourceCatalog: 'e'.repeat(64),
+    cluster: '1234567890123456790', database: '16421', checkpoint: '876:876:',
+  })) assert.equal(confirmedZone(proof, { ...source, [field]: value }, observations), null);
+  assert.equal(confirmedZone(proof, source, observations.slice(1)), null);
+  const changed = structuredClone(observations);
+  changed[5].local = changed[4].local;
+  assert.equal(confirmedZone(proof, source, changed), null);
+  assert.throws(() => parseTimeBasis(bytes, undefined));
+  assert.throws(() => parseTimeBasis(bytes, 'a'.repeat(64)));
+  assert.throws(() => parseTimeBasis(encode({ ...basis, checkpoint: '876:876:' }), sha256(bytes)));
+});
+
+test('TIME_BASIS rejects missing or contradictory measurements even with matching artifact hashes', () => {
+  const bad = [
+    { zone: 'UTC', dstEvidence: 'a'.repeat(64), precisionEvidence: 'b'.repeat(64) },
+    { ...basis, observations: [] }, { ...basis, observations: observations.slice(0, 4) },
+    { ...basis, zone: 'Invalid/Zone' }, { ...basis, zone: 'UTC' },
+  ];
+  for (const [index, edit] of [
+    [0, { local: '2025-03-09T02:59:59.999999' }], [3, { local: '2025-11-02T02:00:00.000000' }],
+    [4, { utc: '2025-07-01T12:00:00.123Z' }], [5, { local: observations[4].local }],
+    [5, { id: observations[4].id }],
+  ]) {
+    const changed = structuredClone(basis);
+    Object.assign(changed.observations[index], edit);
+    bad.push(changed);
+  }
+  for (const data of bad) {
+    const bytes = encode(data);
+    assert.throws(() => parseTimeBasis(bytes, sha256(bytes)));
+  }
+});
+
+test('TIME_BASIS also requires seasonal controls in a non-DST zone', () => {
+  const controls = ['2025-01-01T11:59:59.999999Z', '2025-01-01T12:00:00.000000Z',
+    '2025-07-01T11:59:59.999999Z', '2025-07-01T12:00:00.000000Z', observations[4].utc, observations[5].utc]
+    .map((utc, index) => ({ id: `p09-time-${index}`, utc, local: utc.slice(0, -1) }));
+  const bytes = encode({ ...source, zone: 'UTC', observations: controls });
+  assert.equal(confirmedZone(parseTimeBasis(bytes, sha256(bytes)), source, controls), 'UTC');
 });
 
 test('CLI refuses unapproved modes and DSN arguments without leaking them', () => {
