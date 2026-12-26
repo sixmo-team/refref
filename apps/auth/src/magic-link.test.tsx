@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createBrowserHistory, createRouter, RouterProvider } from "@tanstack/react-router";
+import { RouterProvider } from "@tanstack/react-router";
 import type { AuthAppConfig } from "@refref/types";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { routeTree } from "./routeTree.gen";
-import { takeEmailHint } from "./lib/redirect-to";
+import { createAuthRouter } from "./router";
 
 // The client reads Vite flags and can capture fetch at module initialization.
 const network = vi.hoisted(() => {
@@ -20,6 +19,10 @@ const join = `${app}/participant-portal/join/prog_1`;
 const invite = "/accept-invitation/inv_1";
 const email = "ada+invite@example.test";
 const magicOnly = { magicLink: true, password: false, google: false, signUp: false };
+const passwordOnly = { magicLink: false, password: true, google: false, signUp: true };
+const verificationKey = "better-auth-ui.verify-email";
+const corrected = "corrected@example.test";
+const password = "synthetic-password";
 const posts: { url: URL; body: unknown }[] = [];
 let responseStatus = 200;
 let root: Root;
@@ -40,6 +43,12 @@ beforeAll(() => {
     if (url.pathname === "/api/auth/get-session") return Response.json(null);
     if (request.method !== "POST") throw new Error("Unexpected auth request");
     posts.push({ url, body: await request.json() });
+    if (url.pathname === "/api/auth/sign-in/email")
+      return Response.json({ code: "EMAIL_NOT_VERIFIED", message: "Verify your email" }, { status: 403 });
+    if (url.pathname === "/api/auth/sign-up/email")
+      return Response.json({ token: null, user: { id: "test-user", name: "Ada", email: corrected, emailVerified: false } });
+    if (url.pathname === "/api/auth/reset-password" && responseStatus === 400)
+      return Response.json({ code: "INVALID_TOKEN", message: "Invalid token" }, { status: 400 });
     return Response.json(responseStatus === 200 ? { status: true } : {
       code: "USER_NOT_FOUND", message: `Unknown address: ${email}`,
     }, { status: responseStatus });
@@ -52,8 +61,8 @@ afterEach(async () => {
   closeHistory();
   posts.length = 0;
   responseStatus = 200;
-  sessionStorage.clear();
   vi.restoreAllMocks();
+  sessionStorage.clear();
 });
 
 afterAll(() => {
@@ -63,28 +72,41 @@ afterAll(() => {
 
 async function open(path: string, signInMethods: AuthAppConfig["signInMethods"]) {
   window.history.replaceState(null, "", path);
-  const hints = takeEmailHint(window.location, window.history);
-  const history = createBrowserHistory();
-  closeHistory = () => history.destroy();
+  const router = createAuthRouter({ appURL: app, trustedOrigins: [app], signInMethods });
+  closeHistory = () => router.history.destroy();
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
-  const router = createRouter({
-    history, routeTree,
-    context: { config: { appURL: app, trustedOrigins: [app], signInMethods }, ...hints },
-  });
   await router.load();
   await act(async () => root.render(<RouterProvider router={router} />));
+  return router;
 }
 
 const buttons = () => [...container.querySelectorAll("button")];
 const magic = () => buttons().find((button) => /email me a sign-in link/i.test(button.textContent));
 const emailField = () => container.querySelector<HTMLInputElement>('input[type="email"]')!;
 
-async function typeEmail(address: string) {
-  const input = emailField();
+async function typeInput(input: HTMLInputElement, value: string) {
   await act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, address);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const typeEmail = (address: string) => typeInput(emailField(), address);
+const submit = () => act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+const follow = (path: string) => act(async () => container.querySelector<HTMLAnchorElement>(`a[href^="${path}"]`)!.click());
+
+async function submitPassword() {
+  const name = container.querySelector<HTMLInputElement>('input[name="name"]');
+  if (name) await typeInput(name, "Ada");
+  for (const field of container.querySelectorAll<HTMLInputElement>('input[type="password"]'))
+    await typeInput(field, password);
+  await submit();
+}
+
+function denyStorage() {
+  vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+    throw new DOMException("Storage denied", "SecurityError");
   });
 }
 
@@ -170,6 +192,7 @@ it("does not offer password verification in a passwordless build", async () => {
 });
 
 it("allows verification resend without storage or a trusted return, but never turns it into a login", async () => {
+  denyStorage();
   await open("/check-email?redirectTo=%2F%2Fforeign.test", { ...magicOnly, password: true });
   await typeEmail(email);
   await act(async () => buttons().find((button) => /request verification/i.test(button.textContent))!.click());
@@ -181,8 +204,104 @@ it("allows verification resend without storage or a trusted return, but never tu
 });
 
 it("consumes the one-page prefill without keeping the address in storage", async () => {
-  sessionStorage.setItem("better-auth-ui.verify-email", email);
+  sessionStorage.setItem(verificationKey, email);
   await open("/check-email", { ...magicOnly, password: true });
   expect(emailField().value).toBe(email);
-  expect(sessionStorage.getItem("better-auth-ui.verify-email")).toBeNull();
+  expect(sessionStorage.getItem(verificationKey)).toBeNull();
+});
+
+it.each(["?", "#"])("cleanResend: %semail wins over an older tab hint only on entry", async (separator) => {
+  sessionStorage.setItem(verificationKey, "old@example.test");
+  await open(`/check-email${separator}email=${encodeURIComponent(email)}`, passwordOnly);
+  expect(location.pathname + location.search + location.hash).toBe("/check-email");
+  expect(emailField().value).toBe(email);
+  expect(sessionStorage.getItem(verificationKey)).toBeNull();
+  await typeEmail(corrected);
+  await submit();
+  expect(posts.map(({ body }) => body)).toEqual([{ email: corrected, callbackURL: `${location.origin}/callback` }]);
+  await follow("/sign-in");
+  await vi.waitFor(() => expect(emailField().id).toBe("email"));
+  expect(emailField().value).toBe("");
+  await follow("/check-email");
+  await vi.waitFor(() => expect(emailField().id).toBe("verification-email"));
+  expect(emailField().value).toBe("");
+});
+
+describe.each(["sign-in", "sign-up"])("cleanResend from %s", (page) => {
+  it.each(["available", "denied", "full"])("uses the corrected address and remains editable (storage: %s)", async (storage) => {
+    sessionStorage.setItem(verificationKey, "old@example.test");
+    if (storage === "denied") denyStorage();
+    if (storage === "full") vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    await open(`/${page}?email=${encodeURIComponent(email)}`, passwordOnly);
+    expect(emailField().value).toBe(email);
+    await typeEmail(corrected);
+    await submitPassword();
+    await vi.waitFor(() => expect(location.pathname).toBe("/check-email"));
+    await vi.waitFor(() => expect(emailField().id).toBe("verification-email"));
+    expect(posts[0]!.url.pathname).toBe(`/api/auth/${page}/email`);
+    expect(posts[0]!.body).toMatchObject({ email: corrected });
+    expect(emailField().value).toBe(storage === "available" ? corrected : "");
+    expect(location.href).not.toMatch(/ada|corrected|email=/);
+    if (storage !== "available") await typeEmail(corrected);
+    await submit();
+    expect(posts[1]!.url.pathname).toBe("/api/auth/send-verification-email");
+    expect(posts[1]!.body).toMatchObject({ email: corrected });
+  });
+});
+
+it("uses the edited sign-in field when requesting verification without a password", async () => {
+  await open(`/sign-in?email=${encodeURIComponent(email)}`, passwordOnly);
+  await typeEmail(corrected);
+  await follow("/check-email");
+  await vi.waitFor(() => expect(emailField().id).toBe("verification-email"));
+  expect(emailField().value).toBe(corrected);
+  expect(location.href).not.toMatch(/ada|corrected|email=/);
+  expect(posts).toEqual([]);
+});
+
+it.each([true, false])("cleanReset: forgot password reaches the confirmation (storage blocked: %s)", async (blocked) => {
+  if (blocked) denyStorage();
+  await open(`/forgot-password?redirectTo=${encodeURIComponent(join)}`, passwordOnly);
+  await typeEmail(email);
+  await submit();
+  await vi.waitFor(() => expect(location.pathname).toBe("/reset-link-sent"));
+  await vi.waitFor(() => expect(container.textContent).toContain("If an account uses"));
+  expect(container.textContent?.includes(email)).toBe(!blocked);
+  expect(posts[0]!.url.pathname).toBe("/api/auth/request-password-reset");
+  expect(posts[0]!.body).toEqual({
+    email, redirectTo: `${location.origin}/reset-password?redirectTo=${encodeURIComponent(join)}`,
+  });
+  expect(location.href).not.toMatch(/ada|email=/);
+  await follow("/sign-in");
+  await vi.waitFor(() => expect(location.pathname).toBe("/sign-in"));
+  expect(new URLSearchParams(location.search).get("redirectTo")).toBe(join);
+});
+
+it.each(["cancel", "success", "invalid", "missing"])("cleanReset: Back cannot restore reset credentials after %s", async (action) => {
+  const router = await open("/forgot-password", passwordOnly);
+  const credential = action === "missing" ? "error=INVALID_TOKEN" : "token=synthetic-token";
+  await act(async () => {
+    await router.navigate({ href: `/reset-password?${credential}&redirectTo=${encodeURIComponent(join)}` });
+  });
+  if (action === "cancel") {
+    await follow("/sign-in");
+  } else if (action !== "missing") {
+    if (action === "invalid") responseStatus = 400;
+    await submitPassword();
+  }
+  await vi.waitFor(() => expect(location.pathname).toBe("/sign-in"));
+  await vi.waitFor(() => expect(container.querySelector('a[href^="/forgot-password"]')).not.toBeNull());
+  expect([...new URLSearchParams(location.search)]).toEqual([["redirectTo", join]]);
+  if (action === "cancel" || action === "missing") {
+    expect(posts).toEqual([]);
+  } else {
+    expect(posts[0]!.url.pathname).toBe("/api/auth/reset-password");
+    expect(posts[0]!.body).toEqual({ token: "synthetic-token", newPassword: password });
+  }
+  await act(async () => {
+    window.history.back();
+    await vi.waitFor(() => expect(location.pathname + location.search + location.hash).toBe("/forgot-password"));
+  });
 });

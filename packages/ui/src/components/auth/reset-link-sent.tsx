@@ -5,7 +5,7 @@
 
 import { getAuthLinkURL } from "@better-auth-ui/core";
 import { useAuth } from "@better-auth-ui/react";
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import {
   Card,
@@ -16,6 +16,7 @@ import {
 import { FieldDescription } from "@refref/ui/components/ui/field";
 import { cn } from "@refref/ui/lib/utils";
 import { OpenEmailButton } from "@refref/ui/components/auth/open-email-button";
+import { storedEmail } from "@refref/ui/components/auth/email-hint";
 import { useIsHydrated } from "@refref/ui/lib/auth/use-is-hydrated";
 
 /** `sessionStorage` key the forgot-password form stores the submitted email under. */
@@ -41,14 +42,8 @@ export type ResetLinkSentProps = {
 export function ResetLinkSent({ cardHeader, className }: ResetLinkSentProps) {
   const { basePaths, localization, redirectTo, viewPaths, Link } = useAuth();
 
-  const isHydrated = useIsHydrated();
-  const [email, setEmail] = useState(
-    (isHydrated && sessionStorage.getItem(RESET_LINK_SENT_STORAGE_KEY)) || "",
-  );
-
-  useEffect(() => {
-    setEmail(sessionStorage.getItem(RESET_LINK_SENT_STORAGE_KEY) ?? "");
-  }, []);
+  // Local change: keep the generic confirmation when storage is denied.
+  const email = useIsHydrated() ? storedEmail(RESET_LINK_SENT_STORAGE_KEY) : undefined;
 
   return (
     <Card className={cn("w-full max-w-sm", className)}>

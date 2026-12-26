@@ -55,6 +55,7 @@ import {
   type SocialLayout,
 } from "@refref/ui/components/auth/provider-buttons";
 import { ReauthenticationNotice } from "@refref/ui/components/auth/reauthentication";
+import { saveEmailHint, VERIFY_EMAIL_STORAGE_KEY } from "@refref/ui/components/auth/email-hint";
 
 export type SignInProps = {
   /** Local change: replaces the default card header. */
@@ -110,11 +111,7 @@ export function SignIn({
 
         if (error.error?.code === "EMAIL_NOT_VERIFIED") {
           // Local change: the resend page also works without storage.
-          try {
-            sessionStorage.setItem("better-auth-ui.verify-email", email);
-          } catch {
-            // The user can enter the address again on the next page.
-          }
+          saveEmailHint(VERIFY_EMAIL_STORAGE_KEY, email);
           navigate({
             to: getAuthLinkURL(
               `${basePaths.auth}/${viewPaths.auth.verifyEmail}`,
@@ -405,6 +402,14 @@ export function SignIn({
           {emailAndPassword?.enabled && emailAndPassword.requireEmailVerification && (
             <Link
               href={`${basePaths.auth}/${viewPaths.auth.verifyEmail}`}
+              onClick={(event) => {
+                // Local change: carry an edited address, not the initial URL hint.
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey ||
+                  event.ctrlKey || event.shiftKey || event.altKey) return;
+                const field = form.getFieldMeta("email");
+                saveEmailHint(VERIFY_EMAIL_STORAGE_KEY,
+                  field?.isDirty && field.isValid ? form.getFieldValue("email").trim() : undefined);
+              }}
               className="self-center text-sm underline-offset-4 hover:underline"
             >
               Request a verification link

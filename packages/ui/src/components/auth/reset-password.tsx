@@ -4,6 +4,7 @@
 // has a `Local change:` comment; keep them after a registry update.
 
 import {
+  getAuthErrorCode,
   getAuthLinkURL,
   isPasswordCompromisedError,
   validateMatchingValue,
@@ -73,6 +74,11 @@ export function ResetPassword({ cardHeader, className }: ResetPasswordProps) {
     authClient,
     {
       onError: (error) => {
+        // Local change: an expired or rejected token cannot be retried.
+        if (getAuthErrorCode(error) === "INVALID_TOKEN") {
+          navigate({ to: signInURL });
+          return;
+        }
         // The haveIBeenPwned plugin rejects on the password itself, so it
         // belongs against the field rather than in a toast.
         if (isPasswordCompromisedError(error)) {
@@ -322,10 +328,7 @@ export function ResetPassword({ cardHeader, className }: ResetPasswordProps) {
           <FieldDescription className="text-center">
             {localization.auth.rememberYourPassword}{" "}
             <Link
-              href={getAuthLinkURL(
-                `${basePaths.auth}/${viewPaths.auth.signIn}`,
-                redirectTo,
-              )}
+              href={signInURL}
               className="underline underline-offset-4"
             >
               {localization.auth.signIn}

@@ -23,11 +23,14 @@ import { authAppHref } from "../lib/redirect-to";
 export interface RouterContext {
   /** The build-time configuration. */
   config: AuthAppConfig;
-  emailHint?: string;
+  emailHintFor: (pathname: string) => string | undefined;
   invitationHint?: { path: string; email: string };
 }
 
 export const Route = createRootRouteWithContext<RouterContext>()({
+  beforeLoad: ({ context, location, preload }) => ({
+    emailHint: preload ? undefined : context.emailHintFor(location.pathname),
+  }),
   component: RootLayout,
   notFoundComponent: NotFound,
   errorComponent: LoadError,
@@ -38,6 +41,15 @@ export const Route = createRootRouteWithContext<RouterContext>()({
  * the check-email page. RefRef verifies by link.
  */
 const viewPaths = { auth: { verifyEmail: "check-email" } };
+
+/** Both form actions and links must replace the reset URL with its bearer token. */
+function authNavigation(to: string, search: string, config: AuthAppConfig, replace?: boolean) {
+  const { pathname, origin } = window.location;
+  return {
+    href: authAppHref(to, search, config, origin),
+    replace: replace || /^\/reset-password\/?$/.test(pathname),
+  };
+}
 
 function RootLayout() {
   const router = useRouter();
@@ -52,10 +64,7 @@ function RootLayout() {
   // the auth app returns through the callback page, which checks it.
   const navigate = useCallback(
     ({ to, replace }: { to: string; replace?: boolean }) =>
-      void router.navigate({
-        href: authAppHref(to, window.location.search, config, window.location.origin),
-        replace: window.location.pathname === "/reset-password" || replace,
-      }),
+      void router.navigate(authNavigation(to, window.location.search, config, replace)),
     [router, config],
   );
   return (
@@ -94,7 +103,7 @@ function AuthLink({
   // The router location, so the link follows a change of the query.
   const { config } = Route.useRouteContext();
   const { searchStr } = useLocation();
-  const target = authAppHref(href, searchStr, config, window.location.origin);
+  const target = authNavigation(href, searchStr, config);
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
     if (
@@ -107,9 +116,9 @@ function AuthLink({
     )
       return;
     event.preventDefault();
-    void router.navigate({ href: target });
+    void router.navigate(target);
   };
-  return <a {...props} href={target} onClick={open} />;
+  return <a {...props} href={target.href} onClick={open} />;
 }
 
 /**

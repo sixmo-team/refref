@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { createLazyFileRoute, Link } from "@tanstack/react-router";
+import { saveEmailHint, storedEmail, VERIFY_EMAIL_STORAGE_KEY } from "@refref/ui/components/auth/email-hint";
 import { Button } from "@refref/ui/components/ui/button";
 import { Input } from "@refref/ui/components/ui/input";
 import { Label } from "@refref/ui/components/ui/label";
@@ -14,22 +15,12 @@ function CheckEmail() {
   const search = Route.useSearch();
   const { config, emailHint } = Route.useRouteContext();
   const callbackURL = emailCallbackURL(search.redirectTo, config);
-  const [email, setEmail] = useState(() => {
-    const fallback = prefilledEmail(emailHint) ?? "";
-    try {
-      return prefilledEmail(search.email)
-        ?? prefilledEmail(sessionStorage.getItem("better-auth-ui.verify-email") ?? undefined)
-        ?? fallback;
-    } catch {
-      return prefilledEmail(search.email) ?? fallback;
-    }
-  });
+  const [email, setEmail] = useState(() =>
+    prefilledEmail(search.email) ?? prefilledEmail(emailHint) ??
+    prefilledEmail(storedEmail(VERIFY_EMAIL_STORAGE_KEY)) ?? "",
+  );
   useEffect(() => {
-    try {
-      sessionStorage.removeItem("better-auth-ui.verify-email");
-    } catch {
-      // Storage is optional; the form also accepts a new address.
-    }
+    saveEmailHint(VERIFY_EMAIL_STORAGE_KEY);
   }, []);
   const { left: wait, start } = useCooldown(verificationMailCooldown);
   const [result, setResult] = useState<"idle" | "pending" | "requested" | "failed">("idle");

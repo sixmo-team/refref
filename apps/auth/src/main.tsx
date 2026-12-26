@@ -1,15 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createRouter, RouterProvider } from "@tanstack/react-router";
+import { RouterProvider } from "@tanstack/react-router";
 import { authAppConfigFromEnv } from "./lib/config";
-import { takeEmailHint } from "./lib/redirect-to";
-import { routeTree } from "./routeTree.gen";
+import { createAuthRouter } from "./router";
 import "./styles.css";
 
-const router = createRouter({
-  routeTree,
-  context: { config: authAppConfigFromEnv(import.meta.env), ...takeEmailHint(window.location, window.history) },
-});
+const router = createAuthRouter(authAppConfigFromEnv(import.meta.env));
 
 declare module "@tanstack/react-router" {
   interface Register {
@@ -21,8 +17,13 @@ declare module "@tanstack/react-router" {
 // that was open before it cannot load the chunk of a lazy route. Reload once for each failed chunk to get the new index.html.
 window.addEventListener("vite:preloadError", (event) => {
   const key = `refref:preload-reload:${event.payload.message}`;
-  if (sessionStorage.getItem(key) !== null) return;
-  sessionStorage.setItem(key, "1");
+  try {
+    if (sessionStorage.getItem(key) !== null) return;
+    sessionStorage.setItem(key, "1");
+  } catch {
+    // Without a persisted guard an automatic reload could loop.
+    return;
+  }
   window.location.reload();
 });
 

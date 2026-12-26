@@ -52,6 +52,7 @@ import {
   useAuthForm,
 } from "@refref/ui/components/auth/auth-form";
 import { PasswordStrengthMeter } from "@refref/ui/components/auth/password-strength-meter";
+import { saveEmailHint, VERIFY_EMAIL_STORAGE_KEY } from "@refref/ui/components/auth/email-hint";
 import {
   ProviderButtons,
   type SocialLayout,
@@ -127,7 +128,8 @@ export function SignUp({
     },
     onSuccess: (_data, { email }) => {
       if (emailAndPassword?.requireEmailVerification) {
-        sessionStorage.setItem("better-auth-ui.verify-email", email);
+        // Local change: storage is optional for verification.
+        saveEmailHint(VERIFY_EMAIL_STORAGE_KEY, email);
         navigate({
           to: getAuthLinkURL(
             `${basePaths.auth}/${viewPaths.auth.verifyEmail}`,

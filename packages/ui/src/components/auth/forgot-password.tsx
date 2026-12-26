@@ -31,6 +31,7 @@ import {
   useAuthForm,
 } from "@refref/ui/components/auth/auth-form";
 import { RESET_LINK_SENT_STORAGE_KEY } from "@refref/ui/components/auth/reset-link-sent";
+import { saveEmailHint } from "@refref/ui/components/auth/email-hint";
 
 export type ForgotPasswordProps = {
   /** Local change: replaces the default card header. */
@@ -43,9 +44,8 @@ export type ForgotPasswordProps = {
  * Render a card-based "Forgot Password" form that sends a password-reset email.
  *
  * The form displays an email input, submit button, and a link back to sign-in.
- * After a successful request the submitted email is stored in `sessionStorage`
- * and the user is redirected to the reset-link-sent view, which offers to open
- * their email provider.
+ * After a successful request the reset-link-sent view can offer to open the
+ * user's email provider if the browser allowed the address to be stored.
  *
  * @param className - Optional additional CSS class names applied to the card
  * @returns The forgot-password form UI as a JSX element
@@ -70,7 +70,8 @@ export function ForgotPassword({ cardHeader, className, resetRedirect }: ForgotP
         resetFetchOptions();
       },
       onSuccess: (_data, { email }) => {
-        sessionStorage.setItem(RESET_LINK_SENT_STORAGE_KEY, email);
+        // Local change: storage must not block the confirmation page.
+        saveEmailHint(RESET_LINK_SENT_STORAGE_KEY, email);
         navigate({ to: `${basePaths.auth}/${viewPaths.auth.resetLinkSent}` });
       },
     });
