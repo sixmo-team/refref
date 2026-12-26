@@ -44,26 +44,24 @@
     "test:run": "vitest run",
     "test:consumer": "node --test test/browser.node.mjs test/consumer.node.mjs"
   },
-  "dependencies": {
-    "@refref/api-contracts": "workspace:*",
-    "@refref/types": "workspace:*",
-    "@refref/ui": "workspace:*",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "zustand": "^5.0.14"
-  },
   "devDependencies": {
+    "@refref/api-contracts": "workspace:*",
     "@refref/eslint-config": "workspace:*",
+    "@refref/types": "workspace:*",
     "@refref/typescript-config": "workspace:*",
+    "@refref/ui": "workspace:*",
     "@tailwindcss/vite": "^4.3.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "@vitejs/plugin-react": "^6.0.5",
     "@typescript/native": "catalog:",
     "jsdom": "^30.0.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "typescript": "catalog:",
     "vite": "8.4.6",
+    "vite-plugin-dts": "^5.0.3",
     "vitest": "4.1.12",
-    "vite-plugin-dts": "^5.0.3"
+    "zustand": "^5.0.14"
   }
 }
