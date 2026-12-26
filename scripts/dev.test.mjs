@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  mkdirSync,
+  readdirSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
@@ -14,7 +16,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkPorts, initDemo, initEnvironment, runCommand, checkBudget, approvedRunner } from "./dev.mjs";
+import { checkPorts, initDemo, initEnvironment, runCommand, checkBudget, approvedRunner,
+  cgroupHeadroom, copyInputs, operatorState } from "./dev.mjs";
 import { createHash } from "node:crypto";
 import { openTestRunner } from "./private-db-fixture.mjs";
 import { createServer, connect } from "node:net";
@@ -30,11 +33,15 @@ test("runner image approval cannot cross a report refresh or replace the admitte
   assert.throws(() => approvedRunner(Buffer.concat([bytes, Buffer.from(" ")]), selection), /Unapproved/);
   assert.throws(() => approvedRunner(bytes, { ...selection, runner: "runner:latest" }), /Unapproved/);
   assert.throws(() => openTestRunner("/var/run/docker.sock", images), /test engine/);
-  const scope = openTestRunner("/run/refref-test/unused.sock", images);
+  const previous = process.umask(0o077);
+  let scope;
+  try { scope = openTestRunner("/run/refref-test/unused.sock", images); }
+  finally { process.umask(previous); }
   try {
     assert.throws(() => scope.compose("private"), /Invalid database profile/);
     assert.equal(statSync(scope.dir).mode & 0o777, 0o700);
-    assert.equal(existsSync(join(scope.dir, "refref_test")), true);
+    for (const role of ["refref_test_admin", "refref_test"])
+      assert.equal(statSync(join(scope.dir, role)).mode & 0o777, 0o444);
     for (const role of ["refref_migrator", "refref_admin", "refref_app"]) assert.equal(existsSync(join(scope.dir, role)), false);
   } finally {
     scope.close();
@@ -132,6 +139,72 @@ test("init does not repair or adopt a partial, aliased or exposed installation",
   assert.throws(() => initEnvironment(exposed));
 });
 
+test("an admitted tree stays immutable across preparation, initialization and a refused overwrite", t => {
+  const parent = directory(t);
+  const source = join(parent, "export"), target = join(parent, "prepared");
+  mkdirSync(source);
+  mkdirSync(join(source, "bin"));
+  writeFileSync(join(source, "bin/tool"), "tool", { mode: 0o700 });
+  writeFileSync(join(source, "other"), "private");
+  const input = { "bin/tool": createHash("sha256").update("tool").digest("hex") };
+  const state = operatorState(source);
+  initEnvironment(state);
+  initDemo(state);
+  copyInputs(source, target, input);
+  mkdirSync(join(target, "node_modules"));
+  assert.deepEqual(readdirSync(source).sort(), ["bin", "other"]);
+  assert.deepEqual(readdirSync(target).sort(), ["bin", "node_modules"]);
+  assert.equal(statSync(join(target, "bin/tool")).mode & 0o777, 0o700);
+  assert.equal(readFileSync(join(target, "bin/tool"), "utf8"), "tool");
+  assert.equal(existsSync(join(state, "credentials.txt")), true);
+  assert.throws(() => copyInputs(source, target, input), { code: "EEXIST" });
+  assert.throws(() => copyInputs(source, join(source, "prepared"), input), /outside/);
+  writeFileSync(join(source, "bin/tool"), "changed");
+  const damaged = join(parent, "damaged");
+  assert.throws(() => copyInputs(source, damaged, input), /changed/);
+  assert.equal(existsSync(damaged), false);
+  assert.equal(existsSync(join(target, "node_modules")), true);
+});
+
+test("nested cgroups cap the worker even with a max leaf and a controller-less mount root", t => {
+  const mount = directory(t);
+  const parent = join(mount, "worker.slice"), leaf = join(parent, "job");
+  const read = () => cgroupHeadroom("0::/worker.slice/job\n", mount);
+  mkdirSync(leaf, { recursive: true });
+  for (const [dir, max, current] of [[parent, "1000", "970"], [leaf, "max", "80"]]) {
+    writeFileSync(join(dir, "memory.max"), max);
+    writeFileSync(join(dir, "memory.current"), current);
+  }
+  assert.equal(read(), 30);
+  writeFileSync(join(leaf, "memory.max"), "90");
+  assert.equal(read(), 10);
+  writeFileSync(join(leaf, "memory.current"), "91");
+  assert.equal(read(), -1);
+  assert.throws(() => cgroupHeadroom("1:cpu:/job\n", mount));
+  assert.throws(() => cgroupHeadroom("0::/../other", mount));
+  assert.throws(() => cgroupHeadroom("0::/missing", mount));
+  unlinkSync(join(leaf, "memory.current"));
+  assert.throws(read);
+});
+
+test("a launcher exiting before its watcher cannot cancel group shutdown", { timeout: 8000 }, async t => {
+  const dir = directory(t);
+  const path = join(dir, "ready");
+  const watcher = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 6000)`;
+  const launcher = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(watcher)}, process.argv[1]], {stdio:'ignore'}).unref();
+    const interval = setInterval(() => { if (require('node:fs').existsSync(process.argv[1])) clearInterval(interval) }, 10);`;
+  await runCommand(process.execPath, ["-e", launcher, path]);
+  const pid = Number(readFileSync(path, "utf8"));
+  const running = () => {
+    try {
+      const s = readFileSync(`/proc/${pid}/stat`, "utf8");
+      return !["Z", "X"].includes(s.slice(s.lastIndexOf(")") + 2, -1).split(" ")[0]);
+    } catch (error) { if (error.code !== "ENOENT") throw error; return false; }
+  };
+  const deadline = Date.now() + 1000;
+  while (running() && Date.now() < deadline) await delay(15);
+  assert.equal(running(), false);
+});
 test("each operation respects both host and cgroup limits", () => {
   const MiB = 1024 ** 2;
   for (const [command, required] of [["prepare", 3072], ["build", 3072], ["testdb", 2304], ["up", 2048]]) {

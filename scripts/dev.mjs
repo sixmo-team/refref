@@ -2,18 +2,20 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { openTestRunner } from "./private-db-fixture.mjs";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
-  readdirSync, realpathSync, statfsSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, writeFileSync,
 } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 export { classicOrigins } from "../apps/core/scripts/public-profile.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const local = join(root, ".local");
+export const operatorState = source => resolve(source, "..", ".local");
+const local = operatorState(root);
 const passwords = ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_test_admin", "refref_test"];
 
 function secret(file, pattern, maxBytes = 512) {
@@ -80,55 +82,116 @@ export function checkBudget(command, freeBytes, available, maximum, current) {
   return ram;
 }
 
-function headroom(command) {
-  const disk = statfsSync(root);
-  const available = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"));
-  const max = readFileSync("/sys/fs/cgroup/memory.max", "utf8").trim();
-  const current = Number(readFileSync("/sys/fs/cgroup/memory.current", "utf8"));
-  checkBudget(command, disk.bavail * disk.bsize, Number(available?.[1]) * 1024,
-    max === "max" ? Infinity : Number(max), current);
+// cgroup v2 may expose an unlimited leaf inside a memory-capped slice.
+// A real hierarchy root need not have memory.max at all.
+export function cgroupHeadroom(membership, mount = "/sys/fs/cgroup") {
+  const path = /^0::(\/[^\n]*)$/m.exec(membership)?.[1];
+  if (!path || path.split("/").includes("..")) throw new Error("Missing visible cgroup v2");
+  let free = Infinity;
+  for (let dir = join(mount, path); ; dir = dirname(dir)) {
+    if (!lstatSync(dir).isDirectory()) throw new Error("Invalid cgroup");
+    const limit = join(dir, "memory.max");
+    if (existsSync(limit)) {
+      const cap = readFileSync(limit, "utf8").trim();
+      const used = readFileSync(join(dir, "memory.current"), "utf8").trim();
+      if (!/^(?:max|\d+)$/.test(cap) || !/^\d+$/.test(used)) throw new Error("Unknown cgroup memory");
+      if (cap !== "max") free = Math.min(free, Number(cap) - Number(used));
+    }
+    if (dir === mount) return free;
+  }
 }
 
-/** Abort the whole private process group, not just a CLI that may have plugin children. */
-export function runCommand(binary, args, signal, env = { PATH: "/usr/bin:/bin" }) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error("Command interrupted"));
-    const child = spawn(binary, args, {
-      cwd: root,
-      stdio: ["ignore", "inherit", "inherit"],
-      detached: true,
-      env,
-    });
-    let forceTimer;
-    const kill = (name) => {
-      if (!child.pid) return;
-      try {
-        process.kill(-child.pid, name);
-      } catch (error) {
-        if (error.code !== "ESRCH") reject(error);
-      }
-    };
-    const abort = () => {
-      kill("SIGTERM");
-      forceTimer = setTimeout(() => kill("SIGKILL"), 2000);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-    child.once("error", (error) => {
-      signal?.removeEventListener("abort", abort);
-      clearTimeout(forceTimer);
-      reject(error);
-    });
-    child.once("close", (code, stoppedBy) => {
-      signal?.removeEventListener("abort", abort);
-      clearTimeout(forceTimer);
-      if (signal?.aborted) {
-        kill("SIGKILL");
-        reject(new Error("Command interrupted"));
-      } else if (code !== 0)
-        reject(new Error(`${binary} failed (${code ?? stoppedBy})`));
-      else resolve();
-    });
-  });
+function headroom(command, directory = local) {
+  const disk = statfsSync(directory);
+  const available = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"));
+  checkBudget(command, disk.bavail * disk.bsize, Number(available?.[1]) * 1024,
+    cgroupHeadroom(readFileSync("/proc/self/cgroup", "utf8")), 0);
+}
+
+// Only signal the detached group we just created. Its launcher can exit
+// while a watcher in this same group is still alive.
+export async function terminateGroup(child) {
+  if (!child.pid) return;
+  const send = signal => {
+    try { return process.kill(-child.pid, signal); }
+    catch (error) { if (error.code !== "ESRCH") throw error; return false; }
+  };
+  if (!send("SIGTERM")) return;
+  const end = Date.now() + 2000;
+  while (send(0)) {
+    if (Date.now() >= end) { send("SIGKILL"); return; }
+    await delay(50);
+  }
+}
+
+export async function runCommand(binary, args, signal, env = { PATH: "/usr/bin:/bin" }, cwd = root) {
+  if (signal?.aborted) throw new Error("Command interrupted");
+  const child = spawn(binary, args, { cwd, env, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+  let stopping;
+  const stop = () => stopping ??= terminateGroup(child);
+  signal?.addEventListener("abort", stop, { once: true });
+  let result;
+  try { result = await once(child, "close"); }
+  finally {
+    signal?.removeEventListener("abort", stop);
+    await stop();
+  }
+  if (signal?.aborted) throw new Error("Command interrupted");
+  if (result[0] !== 0) throw new Error(`${binary} failed (${result[0] ?? result[1]})`);
+}
+
+// The signed source and the mounted store remain immutable. Neither operator
+// state nor a previous install is an input to a later admission.
+export function copyInputs(source, target, inputs) {
+  const parent = dirname(target);
+  if (realpathSync(parent) !== parent || !relative(source, target).startsWith(`..${sep}`))
+    throw new Error("The writable copy must be outside the export");
+  mkdirSync(target, { mode: 0o700 });
+  try {
+    for (const [name, expected] of Object.entries(inputs)) {
+      const path = join(source, name), dest = join(target, name);
+      if (relative(target, dest) !== name || !dest.startsWith(`${target}/`) || !lstatSync(path).isFile())
+        throw new Error("Unsafe input path");
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+      copyFileSync(path, dest, constants.COPYFILE_EXCL);
+      chmodSync(dest, (lstatSync(path).mode & 0o100) | 0o600);
+      if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== expected)
+        throw new Error("Input changed after admission");
+    }
+  } catch (error) {
+    rmSync(target, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function cleanEnv(home) {
+  return {
+    PATH: "/opt/refref/bin:/usr/bin:/bin", HOME: home, CI: "true",
+    NEXT_TELEMETRY_DISABLED: "1", TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1",
+    COREPACK_ENABLE_NETWORK: "0", NPM_CONFIG_USERCONFIG: "/dev/null", NPM_CONFIG_OFFLINE: "true",
+  };
+}
+
+function isolatedWorker() {
+  if (process.geteuid() === 0 || Object.values(networkInterfaces()).flat().some(address => !address.internal))
+    throw new Error("Operation requires an unprivileged worker without a network adapter");
+}
+
+export async function prepareWorkspace(target, signal) {
+  isolatedWorker();
+  headroom("prepare", dirname(target));
+  await runCommand("/opt/refref/bin/node", ["/opt/refref/scripts/supply.mjs"], signal, cleanEnv("/tmp"));
+  const { inputs } = JSON.parse(readFileSync("/admission/report.json", "utf8"));
+  copyInputs(root, target, inputs);
+  const home = mkdtempSync("/tmp/refref-prepare-");
+  try {
+    await runCommand("/admission/tools/pnpm", ["install", "--frozen-lockfile", "--offline",
+      "--ignore-scripts", "--store-dir=/admission/store", "--config.manage-package-manager-versions=false"],
+      signal, cleanEnv(home), target);
+  } catch (error) {
+    rmSync(target, { recursive: true, force: true });
+    throw error;
+  } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
 // Called on a clean export in the isolated worker. The external controller
@@ -183,7 +246,7 @@ async function runTests(command, args, signal) {
 async function main([command, ...args]) {
   if (command === "init-demo" && args.length === 0) {
     initDemo();
-    console.log("Demo credentials ready in .local/demo.env");
+    console.log("Demo credentials ready in ../.local/demo.env");
     return;
   }
   if (command === "check-ports" && !args.length) {
@@ -196,7 +259,7 @@ async function main([command, ...args]) {
   }
   if (command === "init" && args.length === 0) {
     initEnvironment();
-    console.log("Private configuration ready; credentials in .local/credentials.txt");
+    console.log("Private configuration ready; credentials in ../.local/credentials.txt");
     return;
   }
   const prod = command === "audit" && args.length === 1 && args[0] === "--prod";
@@ -208,22 +271,15 @@ async function main([command, ...args]) {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   try {
-    const env = {
-      PATH: "/opt/refref/bin:/usr/bin:/bin", HOME: "/tmp", CI: "true",
-      NEXT_TELEMETRY_DISABLED: "1", TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1",
-      COREPACK_ENABLE_NETWORK: "0", NPM_CONFIG_USERCONFIG: "/dev/null",
-    };
+    if (command === "prepare") return await prepareWorkspace(resolve(root, "..", "prepared"), controller.signal);
+    const env = cleanEnv("/tmp");
     const verifier = ["/opt/refref/scripts/supply.mjs"];
     if (command === "audit") verifier.push(prod ? "--prod" : "--all");
     await runCommand("/opt/refref/bin/node", verifier, controller.signal, env);
     if (command === "audit") return;
-    headroom(command);
-    if (process.geteuid() === 0 || Object.values(networkInterfaces()).flat().some(address => !address.internal))
-      throw new Error("Operation requires an unprivileged worker without a network adapter");
-    if (command === "testdb" || command === "run") return await runTests(command, args, controller.signal);
-    await runCommand("/admission/tools/pnpm", ["install", "--frozen-lockfile", "--offline",
-      "--ignore-scripts", "--store-dir=/admission/store", "--config.manage-package-manager-versions=false"],
-      controller.signal, env);
+    headroom(command, "/tmp");
+    isolatedWorker();
+    await runTests(command, args, controller.signal);
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);

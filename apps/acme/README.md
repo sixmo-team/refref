@@ -25,7 +25,7 @@ For local source development in an admitted workspace:
 
 4. Run `pnpm -F @refref/acme dev` and open `http://localhost:3003`.
 
-To see a referral: sign up as a first user, copy the sharing link from the Widget on the dashboard, open it in a private window, sign up as a second user, and buy a plan. The Console then shows the referral and the Rewards of the Program's rules. `node --env-file=.local/demo.env scripts/demo-check.mjs` (in the repository root) checks the HTTP flow against the running demo.
+To see a referral: sign up as a first user, copy the sharing link from the Widget on the dashboard, open it in a private window, sign up as a second user, and buy a plan. The Console then shows the referral and the Rewards of the Program's rules. `node --env-file=../.local/demo.env scripts/demo-check.mjs` (in the repository root) checks the HTTP flow against the running demo.
 
 ## Sessions and retries
 

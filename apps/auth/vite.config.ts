@@ -30,6 +30,6 @@ export default defineConfig({
     tailwindcss(),
   ],
   // The port that core names in its default `AUTH_APP_URL`.
-  server: { port: 3006, strictPort: true },
-  preview: { port: 3006, strictPort: true },
+  server: { host: "127.0.0.1", port: 3006, strictPort: true },
+  preview: { host: "127.0.0.1", port: 3006, strictPort: true },
 });

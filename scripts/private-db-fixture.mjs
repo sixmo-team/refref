@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -52,8 +52,11 @@ function openScope(configOnly, socket, pins, testOnly) {
   const secrets = ["refref_test_admin", "refref_test"];
   if (!testOnly) secrets.push("refref_admin", "refref_migrator", "refref_app");
   try {
-    for (const role of secrets)
-      writeFileSync(join(dir, role), randomBytes(32).toString("hex"), { mode: 0o444, flag: "wx" });
+    for (const role of secrets) {
+      const path = join(dir, role);
+      writeFileSync(path, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
+      chmodSync(path, 0o444); // umask 077; PG 70 and runner 1000 share only the mounted file.
+    }
   } catch (error) {
     close();
     throw error;

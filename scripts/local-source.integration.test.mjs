@@ -3,13 +3,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
-  chmodSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync,
+  existsSync, globSync, lstatSync, mkdirSync, mkdtempSync,
   readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { prepareWorkspace, terminateGroup } from "./dev.mjs";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { withIsolation } from "./isolation.mjs";
@@ -27,22 +28,6 @@ const ports = [3000, 3001, 3002, 3004, 3005, 3006];
 const read = file => readFileSync(file, "utf8");
 const privateFile = (file, value, mode = 0o600) => writeFileSync(file, value, { flag: "wx", mode });
 
-// Only the clean, independently admitted export is an input. In particular
-// never copy a developer's ignored files, node_modules, Git links or caches.
-function copyExport(root, env) {
-  const audit = spawnSync(node, ["/opt/refref/scripts/supply.mjs"], { cwd: source, env, stdio: "ignore", timeout: 180_000 });
-  assert.equal(audit.status, 0, "Independent P02 supply admission required");
-  const { inputs } = JSON.parse(read("/admission/report.json"));
-  for (const name of Object.keys(inputs)) {
-    const target = join(root, name);
-    assert.ok(target.startsWith(`${root}/`) && !/(^|\/)(?:dist|\.turbo|\.local)(\/|$)/.test(name));
-    mkdirSync(dirname(target), { recursive: true });
-    const path = join(source, name);
-    copyFileSync(path, target);
-    chmodSync(target, (lstatSync(path).mode & 0o100) | 0o600);
-  }
-}
-
 // Detached process groups belong to this invocation alone. Never infer a
 // kill target from a port, a name, an old pid file or another checkout.
 function commands(cwd, env, signal) {
@@ -57,20 +42,12 @@ function commands(cwd, env, signal) {
       child.once("error", () => resolve(null));
       child.once("close", code => resolve(code));
     });
-    const kill = name => {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-      try { process.kill(-child.pid, name); } catch (error) { if (error.code !== "ESRCH") throw error; }
-    };
     let stopping;
     function stop() {
-      if (!stopping) {
-        kill("SIGTERM");
-        const timer = setTimeout(() => kill("SIGKILL"), 5000);
-        stopping = done.finally(() => { clearTimeout(timer); live.delete(stop); });
-      }
-      return stopping;
+      return stopping ??= Promise.all([terminateGroup(child), done]).finally(() => live.delete(stop));
     }
     live.add(stop);
+    child.once("exit", stop);
     return { stop, done, conflict: () => output.includes("Local port 3006 is in use"),
       alive: () => child.pid && child.exitCode === null && child.signalCode === null };
   }
@@ -460,8 +437,7 @@ test("localSourceLoop: occupied port, local account, hot reload, rebuild, API re
         mkdirSync(env[key], { mode: 0o700 });
         process.env[key] = env[key];
       }
-      copyExport(root, env);
-      await cmd.run(node, ["scripts/dev.mjs", "prepare"]);
+      await prepareWorkspace(root, signal);
       await cmd.run(node, ["scripts/dev.mjs", "check-ports"]);
       db = postgres(dir, env, credentials);
       db.start();

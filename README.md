@@ -72,12 +72,12 @@ The API and core call the same services of [`packages/referral`](packages/referr
 
 Use the Node version from `.node-version` and the package manager pinned in `package.json`. Run the supply verifier **outside the checkout** against the exact export, signed `/admission` bundle, platform and offline store. A missing, stale or incomplete admission stops preparation. Do not use a network install, Corepack fallback or an unverified runtime.
 
-Private and demo profiles have separate credentials and Compose projects. Run `node scripts/dev.mjs init` for private files under `.local` (including `credentials.txt`); never expose this directory to a build or commit it. [PostgreSQL](packages/coredb/README.md) and [Core](apps/core/README.md) describe migrations, role separation and the mail file. Never use demo setup on a private installation.
+Private and demo profiles have separate credentials and Compose projects. Run `node scripts/dev.mjs init` for private files under `../.local` (including `credentials.txt`); never expose this directory to a build or commit it. [PostgreSQL](packages/coredb/README.md) and [Core](apps/core/README.md) describe migrations, role separation and the mail file. Never use demo setup on a private installation.
 
-After admission, `node scripts/dev.mjs init-demo` creates `.local/demo.env` (0600). Keep the original file with that disposable project. Supply `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` for preloaded approved images and `REFREF_DEMO_MAIL_FILE` for an isolated receiver. Use a clean environment with no inherited Compose options or overriding credentials:
+After admission, `node scripts/dev.mjs init-demo` creates `../.local/demo.env` (0600). Keep the original file with that disposable project. Supply `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` for preloaded approved images and `REFREF_DEMO_MAIL_FILE` for an isolated receiver. Use a clean environment with no inherited Compose options or overriding credentials:
 
 ```bash
-docker compose --env-file .local/demo.env -p refref-demo -f docker-compose.yml --profile demo up --no-build --pull never
+docker compose --env-file ../.local/demo.env -p refref-demo -f docker-compose.yml --profile demo up --no-build --pull never
 ```
 
 The demo uses loopback HTTP ports, not a published PostgreSQL port:
@@ -107,7 +107,7 @@ The demo setup creates a Console user, the ACME Project with a Live API key and 
 To do the same steps with a script, run the demo check while the stack runs (Node 24, no install):
 
 ```bash
-node --env-file=.local/demo.env scripts/demo-check.mjs
+node --env-file=../.local/demo.env scripts/demo-check.mjs
 ```
 
 It signs up a referrer and a referee in the demo store, opens the share link, sends a purchase, and reads the referral and the earned Reward from the `/v1` API.
@@ -121,7 +121,7 @@ When signup is enabled, verify an account using the configured mail receiver. Do
 No billing network is needed for standalone use. On the isolated test engine, `node scripts/billing-network.mjs <bridge-id> [approved-container-id ...]` verifies the exact internal bridge and membership. Use only its successful result for `REFREF_BILLING_NETWORK`, recheck membership and enforce interface filtering outside the containers. Never attach a live network for tests. The `docker-compose.referrals.yml` overlay adds only the gateway. Port 8080 is internal: it forwards keyed JSON POSTs for `/tracking/v1/referrals/resolve` and `/tracking/v1/track/purchase`, with no path rewriting. This neither grants a key nor enables the partner domain by itself. Do not route billing traffic until the API, isolation and settlement checks pass.
 ## Local development with pnpm
 
-Work only in an admitted offline workspace. `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` require the independent verifier in the isolated worker. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
+Keep the admitted export read-only in a dedicated directory with a private writable parent. Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` from that export on the isolated worker. Preparation creates `../prepared` from the exact signed inventory and refuses to replace an existing directory. Change into that working copy for the development commands below. Always invoke operator commands from the original export. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
 
 For local work, use a fresh, **admitted** checkout on a loopback-only worker and a new durable PG16 cluster. Run `initdb` and `pg_ctl` unprivileged in a fresh private directory. Listen on `127.0.0.1` with SCRAM and fsync enabled. Use a new database owned by a non-superuser migrator and a separate application role with schema usage and DML, not schema ownership. Set `umask 077`. Do not reuse a database, run the demo setup or mount a Docker socket.
 
@@ -132,6 +132,8 @@ For local work, use a fresh, **admitted** checkout on a loopback-only worker and
 
 ```bash
 export HOST=127.0.0.1
+export VITE_REFREF_API_ENDPOINT=http://localhost:3001
+pnpm exec turbo run build --filter='@refref/widget^...' --force
 pnpm -F @refref/assets build
 pnpm dev --filter=@refref/webapp --filter=@refref/auth-app --filter=@refref/api --filter=@refref/core --filter=@refref/refer --filter=@refref/assets
 ```

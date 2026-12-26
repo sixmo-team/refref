@@ -133,6 +133,6 @@ export default defineConfig({
     // so no page can take this folder.
     assetsDir: "_assets",
   },
-  server: { port: 3000, strictPort: true },
-  preview: { port: 3000, strictPort: true },
+  server: { host: "127.0.0.1", port: 3000, strictPort: true },
+  preview: { host: "127.0.0.1", port: 3000, strictPort: true },
 });
