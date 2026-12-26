@@ -1,0 +1,16 @@
+{
+  "name": "@refref/e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "type:check": "tsc --noEmit",
+    "test:site": "playwright test sanity/tests/site.spec.ts --project=chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@refref/typescript-config": "workspace:*",
+    "@types/node": "^24.13.3",
+    "typescript": "catalog:"
+  }
+}
