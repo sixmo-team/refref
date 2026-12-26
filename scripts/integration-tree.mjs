@@ -37,12 +37,36 @@ export function checkPort(cwd, { F0, B, U, T, treeT, paths: reviewed }) {
   if (line(cwd, "rev-parse", `${T}^{tree}`) !== oid(treeT)) throw new Error("Unapproved port tree");
   if (!ancestor(cwd, U, T) || ancestor(cwd, F0, T)) throw new Error("Wrong port ancestry");
   if (line(cwd, "merge-base", "--all", F0, T) !== B) throw new Error("Unapproved merge base");
+  return checkedPaths(cwd, F0, T, reviewed);
+}
+
+function checkedPaths(cwd, from, to, reviewed) {
   const entries = paths(reviewed);
   const approved = new Set(entries);
-  const changed = paths(git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", F0, T, "--"));
+  const changed = paths(git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", from, to, "--"));
   if (approved.size !== entries.length || approved.size !== changed.length || changed.some(p => !approved.has(p)))
-    throw new Error("Port path coverage differs from approval");
+    throw new Error("Git path coverage differs from approval");
   return approved;
+}
+
+// Subsequent updates are ordinary merges, not a second wholesale tree
+// replacement. Trusted CI verifies the signed release and behavioral review
+// first. Neither list can be inferred from the other: a resolved conflict may
+// leave the local file unchanged, and an adaptation may add new tests.
+export function checkSync(cwd, { Ulast, previous, fork, Unext, merge, tip, tree, upstreamPaths, resultPaths }) {
+  for (const pin of [Ulast, previous, fork, Unext, merge, tip]) {
+    if (line(cwd, "cat-file", "-t", oid(pin)) !== "commit") throw new Error("Invalid commit");
+  }
+  if (!ancestor(cwd, Ulast, previous) || !ancestor(cwd, previous, fork)) throw new Error("Wrong release ancestry");
+  if (!ancestor(cwd, Ulast, Unext) || ancestor(cwd, Unext, fork)) throw new Error("No new linear upstream history");
+  if (line(cwd, "rev-list", "--parents", "-n1", merge) !== `${merge} ${fork} ${Unext}`)
+    throw new Error("Wrong sync merge parents");
+  if (line(cwd, "rev-list", "--first-parent", `${fork}..${tip}`).split("\n").at(-1) !== merge)
+    throw new Error("Sync merge not on first-parent chain");
+  if (line(cwd, "rev-parse", `${tip}^{tree}`) !== oid(tree)) throw new Error("Unapproved sync tree");
+  checkedPaths(cwd, Ulast, Unext, upstreamPaths);
+  checkedPaths(cwd, fork, tip, resultPaths);
+  return tree;
 }
 
 export function checkResolution(approved, streams) {
@@ -70,6 +94,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // clone, freshly observed remote refs and an external read-only mount.
   const cwd = process.cwd();
   const evidence = "/evidence/refref/";
+  if (process.argv.length === 3 && process.argv[2] === "--sync") {
+    const sync = JSON.parse(readFileSync(evidence + "approved-sync.json", "utf8"));
+    if (line(cwd, "rev-parse", "refs/remotes/origin/main") !== sync.fork ||
+        line(cwd, "rev-parse", "refs/remotes/upstream/main") !== sync.Unext || line(cwd, "rev-parse", "HEAD") !== sync.tip)
+      throw new Error("Remote or candidate drift");
+    checkSync(cwd, { ...sync, upstreamPaths: readFileSync(evidence + "approved-upstream.z"),
+      resultPaths: readFileSync(evidence + "approved-result.z") });
+    process.exit(0);
+  }
   const approval = JSON.parse(readFileSync(evidence + "approved-port.json", "utf8"));
   approval.paths = readFileSync(evidence + "approved-port.z");
   if (line(cwd, "rev-parse", "refs/remotes/origin/main") !== approval.F0 ||

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { checkPort, checkIntegration, checkResolution } from "./integration-tree.mjs";
+import { checkPort, checkIntegration, checkResolution, checkSync } from "./integration-tree.mjs";
 
 // A fresh object database only. Never change a real branch or checkout.
 function graph(t) {
@@ -30,6 +30,31 @@ function graph(t) {
   return { dir, approval, I, point, tree, treeT };
 }
 
+test("sync: review clean upstream changes even if the fork retains its own behavior", t => {
+  const { dir, approval: { U, B }, I, tree, point } = graph(t);
+  const Unext = point(tree(["new path", "journal.sql", "partner FK.sql", "sdk.ts", "cloud default.ts"]), U);
+  const mergedTree = tree(["new path", "U ledger.sql", "literal[*]", "partner FK.sql", "sdk.ts"]);
+  const merge = point(mergedTree, I, Unext);
+  const result = tree(["new path", "U ledger.sql", "literal[*]", "partner FK.sql", "sdk.ts", "proof test.ts"]);
+  const tip = point(result, merge);
+  const pins = { Ulast: U, previous: I, fork: I, Unext, merge, tip, tree: result,
+    upstreamPaths: Buffer.from("partner FK.sql\0sdk.ts\0cloud default.ts\0"),
+    resultPaths: Buffer.from("proof test.ts\0partner FK.sql\0sdk.ts\0") };
+  assert.equal(checkSync(dir, pins), result);
+  for (const omitted of ["partner FK.sql", "sdk.ts", "cloud default.ts"]) {
+    const upstreamPaths = Buffer.from(pins.upstreamPaths.toString().replace(omitted + "\0", ""));
+    assert.throws(() => checkSync(dir, { ...pins, upstreamPaths }), /path coverage/);
+  }
+  assert.throws(() => checkSync(dir, { ...pins, resultPaths: pins.upstreamPaths }), /path coverage/);
+  const rewritten = point(mergedTree, B);
+  assert.throws(() => checkSync(dir, { ...pins, Unext: rewritten }), /upstream history/);
+  assert.throws(() => checkSync(dir, { ...pins, previous: B }), /release ancestry/);
+  assert.throws(() => checkSync(dir, { ...pins, fork: Unext }), /release ancestry/);
+  assert.throws(() => checkSync(dir, { ...pins, Unext: U }), /upstream history/);
+  assert.throws(() => checkSync(dir, { ...pins, merge: point(mergedTree, Unext, I) }), /merge parents/);
+  assert.throws(() => checkSync(dir, { ...pins, tip: point(result, I, merge) }), /first-parent/);
+  assert.throws(() => checkSync(dir, { ...pins, tip: point(mergedTree, merge) }), /tree/);
+});
 test("NUL path approval includes auto-merged journals, renamed and deleted files", t => {
   const { dir, approval } = graph(t);
   assert.equal(checkPort(dir, approval).size, 6);
