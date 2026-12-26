@@ -1,5 +1,7 @@
 import type { z } from "zod";
 import { partnerAdminContracts } from "../../partner/admission";
+import { partnerProgramContracts } from "../../partner/programs";
+import { classicRuleContracts } from "../../partner/classic-rules";
 import { analyticsContracts } from "./analytics";
 import { benefitRuleContracts } from "./benefit-rules";
 import type { ConsoleContract } from "./common";
@@ -32,6 +34,7 @@ import { workspaceContracts } from "./workspace";
 export * from "./error";
 export * from "../../partner/portal";
 export { partnerAdminContracts };
+export { partnerRewardConfig, type PartnerRewardConfig } from "../../partner/programs";
 export { type AppsV1Contract, type ProjectBrand } from "./common";
 export { renameBenefitRuleSchema } from "./benefit-rules";
 export { voidRewardSchema } from "./rewards";
@@ -48,6 +51,8 @@ export { templateTermsInput } from "./program-templates";
  */
 export const consoleContracts = {
   ...projectContracts,
+  ...partnerProgramContracts,
+  ...classicRuleContracts,
   ...partnerAdminContracts,
   ...programContracts,
   ...programTemplateContracts,
@@ -97,6 +102,17 @@ const projectPath = `${workspacePath}/projects/:projectId`;
  * and the webapp calls it there.
  */
 export const consoleRoutes = {
+  "partner.create": { method: "POST", path: `${projectPath}/partner/programs` },
+  "partner.get": { method: "GET", path: `${projectPath}/partner/programs/:programId` },
+  "partner.update": { method: "PATCH", path: `${projectPath}/partner/programs/:programId` },
+  "partner.configure": { method: "POST", path: `${projectPath}/partner/programs/:programId/configure` },
+  "partner.approve": { method: "POST", path: `${projectPath}/partner/programs/:programId/approve` },
+  "partner.archive": { method: "POST", path: `${projectPath}/partner/programs/:programId/archive` },
+  "partner.ruleCreate": { method: "POST", path: `${projectPath}/partner/rules` },
+  "partner.ruleUpdate": { method: "PATCH", path: `${projectPath}/partner/rules/:id` },
+  "partner.ruleToggle": { method: "POST", path: `${projectPath}/partner/rules/:id/toggle` },
+  "partner.ruleRemove": { method: "POST", path: `${projectPath}/partner/rules/:id/remove` },
+  "partner.ruleReorder": { method: "POST", path: `${projectPath}/partner/rules/reorder` },
   "partner.list": { method: "GET", path: `${projectPath}/partner/programs` },
   "partner.settings": { method: "GET", path: `${projectPath}/partner/programs/:programId/settings` },
   "partner.publish": { method: "POST", path: `${projectPath}/partner/programs/:programId/terms` },

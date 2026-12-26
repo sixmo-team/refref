@@ -188,7 +188,10 @@ beforeAll(async () => {
   for (const own of Object.values(ids)) {
     const { sandboxProjectId: projectId, programId, partnerParticipantId: participantId } = own;
     const publisher = own === ids.p3 ? users.ownerB : users.adminA;
-    const { termsId } = await publishFixture(db, projectId, programId, publisher.userId);
+    const { termsId } = await publishFixture(db, projectId, programId, publisher.userId, "imported");
+    await db.insert(partner.program).values({ id: own.draftProgramId, projectId, name: "Editable", templateId: "single-sided",
+      mode: "classic", status: "active" });
+    await db.insert(partner.rule).values({ ...welcome, id: own.signupRuleId, projectId, programId: own.draftProgramId, origin: "custom" });
     own.partnerTermsId = termsId;
     const [review] = await sql`SELECT fingerprint FROM partner.terms WHERE id=${termsId}`;
     own.partnerFingerprint = review!.fingerprint as string;
@@ -318,6 +321,7 @@ const period = {
 
 // Routes that answer NOT_FOUND when the ID belongs to another Project.
 const reads: Entry[] = [
+  entry("partner.get", o => ({ programId: o.programId })),
   entry("partner.settings", (o) => ({ programId: o.programId })),
   entry("program.getById", (o) => ({ id: o.programId })),
   entry("program.readiness", (o) => ({ id: o.programId })),
@@ -333,7 +337,31 @@ const reads: Entry[] = [
 const proof = () => ({ ownerUserId: users.memberA.userId, externalOwnershipVerified: true, evidence: "Scoped evidence" });
 const review = (own: Ids) => ({ programId: own.programId, termsFingerprint: own.partnerFingerprint,
   expectedTermsId: own.partnerTermsId, confirmReviewedRules: true, body: "Reviewed publication. ".repeat(12) });
+const welcome = { name: "Welcome", type: "welcome_bonus", priority: 10, isActive: true,
+  config: { schemaVersion: 1, trigger: { event: "signup" }, participantType: "referee",
+    reward: { type: "cash", unit: "fixed", amount: 5, currency: "USD" } } };
+const editPartner = (o: Ids) => ({ programId: o.draftProgramId, revision: 1 });
+const setup = (o: Ids) => ({ ...editPartner(o), serverTracking: true, currency: "USD", basis: "payable_amount",
+  cash: { valueType: "percentage", currency: "USD", value: 10 } });
+const approval = (o: Ids) => ({ ...editPartner(o), version: 1, termsFingerprint: "0".repeat(64), reviewFingerprint: "0".repeat(64),
+  reviewedPeriod: { startDate: null, endDate: null }, currency: "USD", basis: "payable_amount", calculationVersion: 1,
+  edgeExamplesApproved: true, ownershipPolicyVerified: true });
+const ruleOrder = (o: Ids, rule: Ids) => ({ ...editPartner(o), ruleOrders: [{ ruleId: rule.signupRuleId, priority: 20 }] });
 const writes: Entry[] = [
+  entry("partner.update", o => ({ ...editPartner(o), name: "Foreign" })),
+  entry("partner.configure", setup),
+  entry("partner.configure", (o, own) => ({ ...setup(own), stackIds: [o.signupRuleId] }), "partner.configure stack"),
+  entry("partner.configure", (o, own) => ({ ...setup(own), excludedIds: [o.signupRuleId] }), "partner.configure exclusions"),
+  entry("partner.approve", approval),
+  entry("partner.archive", editPartner),
+  entry("partner.ruleCreate", o => ({ ...editPartner(o), ...welcome })),
+  entry("partner.ruleReorder", (o, own) => ruleOrder(o, own)),
+  entry("partner.ruleReorder", (o, own) => ruleOrder(own, o), "partner.ruleReorder nested ID"),
+  ...(["partner.ruleUpdate", "partner.ruleToggle", "partner.ruleRemove"] as const).flatMap(op => {
+    const patch = op === "partner.ruleUpdate" ? { name: "Updated" } : {};
+    return [entry(op, (o, own) => ({ ...editPartner(o), id: own.signupRuleId, ...patch })),
+      entry(op, (o, own) => ({ ...editPartner(own), id: o.signupRuleId, ...patch }), `${op} rule ID`)];
+  }),
   entry("partner.publish", (o, own) => ({ ...review(own), programId: o.programId })),
   entry("partner.publish", (o, own) => ({ ...review(own), expectedTermsId: o.partnerTermsId }), "partner.publish previous edition"),
   entry("partner.selfService", (o) => ({ programId: o.programId, enabled: false })),
@@ -587,6 +615,8 @@ describe("Console route table", () => {
       // project record. Each has a separate cross-scope case below.
       "workspace.team userId", "workspace.updateRole memberId", "workspace.removeMember memberId",
       "partner.verifyOwnership ownerUserId", "partner.enrollReferrer ownerUserId",
+      // Fixed enum, not a row ID. partner-programs.db.test rejects other templates.
+      "partner.create templateId",
     ];
     expect([...new Set(covered)].sort()).toEqual(fields.sort());
   });
@@ -773,10 +803,21 @@ const partnerRequests = {
   "partner.verifyOwnership": (own: Ids) => ({ ...proof(), participantId: own.partnerParticipantId }),
   "partner.enrollReferrer": (own: Ids) => ({ ...proof(), programId: own.programId }),
   "partner.setCodeActive": (own: Ids) => ({ codeId: own.partnerCodeId, isActive: false }),
+  "partner.ruleReorder": (o: Ids) => ruleOrder(o, o),
+  "partner.ruleUpdate": (o: Ids) => ({ ...editPartner(o), id: o.signupRuleId, name: "Updated" }),
+  "partner.ruleToggle": (o: Ids) => ({ ...editPartner(o), id: o.signupRuleId }),
+  "partner.ruleRemove": (o: Ids) => ({ ...editPartner(o), id: o.signupRuleId }),
+  "partner.ruleCreate": (o: Ids) => ({ ...editPartner(o), ...welcome, isActive: false }),
+  "partner.configure": setup,
+  "partner.approve": approval,
+  "partner.archive": editPartner,
 };
 const projectRequests: Partial<
   Record<ConsoleOperation, (own: Ids) => Request>
 > = {
+  "partner.get": o => ({ programId: o.programId }),
+  "partner.create": () => ({ templateId: "double-sided", name: "New" }),
+  "partner.update": o => ({ ...editPartner(o), name: "Local" }),
   ...partnerRequests,
   "analytics.summary": (own) => ({ programId: own.programId }),
   "analytics.period": (own) => ({ ...period, programId: own.programId }),
@@ -914,6 +955,16 @@ const projectRequests: Partial<
     reason: "Scoped",
   }),
 };
+// Do not fabricate positive revisions and approval hashes. These are consecutive
+// operations on one editable program, including a real last read before approval.
+async function currentRequest(operation: ConsoleOperation, request: (own: Ids) => Request, own: Ids): Promise<Request> {
+  const body = request(own);
+  if (!operation.startsWith("partner.") || !("revision" in body)) return body;
+  const draft = await ok(users.adminA, "partner.get", own.sandboxProjectId, { programId: own.draftProgramId });
+  if (operation === "partner.approve") return { ...body, revision: draft.revision, version: draft.version,
+    termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint, reviewedPeriod: draft.period };
+  return { ...body, revision: draft.revision };
+}
 const projectRoutes = Object.entries(projectRequests) as [
   ConsoleOperation,
   (own: Ids) => Request,
@@ -990,7 +1041,7 @@ describe("Console Project routes on PostgreSQL", () => {
     async (operation, request) => {
       const projectId = targetProject(operation, ids.p2);
       const before = await checksumsOutside(projectId);
-      await ok(users.adminA, operation, projectId, request(ids.p2));
+      await ok(users.adminA, operation, projectId, await currentRequest(operation, request, ids.p2));
       expect(await checksumsOutside(projectId)).toEqual(before);
     },
   );
@@ -1621,7 +1672,7 @@ describe("Console role checks on PostgreSQL", () => {
 
   it("lets a Workspace admin use the admin routes", async () => {
     for (const { operation, request } of adminRoutes)
-      await ok(users.adminA, operation, slugOf(operation), request(ids.p1));
+      await ok(users.adminA, operation, slugOf(operation), await currentRequest(operation, request, ids.p1));
   });
 });
 

@@ -832,6 +832,18 @@ describe("Workspace and Project isolation of shared services", () => {
         referral.partnerLanding,
         // Every administrative operation has a real owner, member, sibling
         // and foreign-workspace case in core/test/isolation.db.test.ts.
+        referral.createPartnerProgram,
+        referral.getPartnerProgram,
+        referral.updatePartnerProgram,
+        referral.savePartnerProgram,
+        referral.reviewEconomics,
+        referral.archivePartnerProgram,
+        referral.createPartnerRule,
+        referral.updatePartnerRule,
+        referral.togglePartnerRule,
+        referral.removePartnerRule,
+        referral.reorderPartnerRules,
+        referral.resolveReferralCode,
         referral.listPartnerPrograms,
         referral.partnerSettings,
         referral.publishPartnerTerms,

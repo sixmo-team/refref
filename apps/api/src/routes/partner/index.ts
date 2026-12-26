@@ -1,29 +1,70 @@
 import { Database } from "@refref/coredb/effect";
-import { readPartnerProgram } from "@refref/referral";
+import { readPartnerProgram, resolveReferralCode } from "@refref/referral";
 import { Effect } from "effect";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ApiEnv } from "../../env.js";
+
+function refused(reply: FastifyReply, statusCode: number, code: string, message: string) {
+  return reply.code(statusCode).send({ success: false, code, statusCode, message });
+}
 
 export default async function partnerRoutes(app: FastifyInstance, { env }: { env: ApiEnv }) {
   if (!env.PARTNER_ORIGIN) return;
   const partner = new URL(env.PARTNER_ORIGIN).host;
   const direct = env.CLASSIC_API_ORIGIN && new URL(env.CLASSIC_API_ORIGIN).host;
+  const origin = (allowClassic: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
+    reply.header("cache-control", "private, no-store");
+    // The gateway fixes Host. Neither browser Origin nor forwarded headers
+    // choose a surface, even where Fastify trusts a proxy for client IPs.
+    const host = request.headers.host;
+    if (!host || (host !== partner && !(allowClassic && host === direct))) {
+      reply.callNotFound();
+      return reply;
+    }
+  };
+
+  app.post("/referrals/resolve", {
+    bodyLimit: 256 * 1024,
+    onRequest: [
+      origin(false),
+      app.authenticatePartnerKey("resolve"),
+      async (request, reply) => {
+        if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+          return refused(reply, 415, "UNSUPPORTED_MEDIA_TYPE", "JSON content type required");
+      },
+    ],
+    errorHandler(error, request, reply) {
+      // Parser failures must not expose Fastify's message, input or native details.
+      if (error instanceof Error && "statusCode" in error && (error.statusCode === 400 || error.statusCode === 413))
+        return refused(reply, error.statusCode, "INVALID_REQUEST", "Invalid request body");
+      request.log.error("Referral resolution failed");
+      return refused(reply, 503, "REFERRAL_UNAVAILABLE", "Referral service unavailable");
+    },
+  }, async (request, reply) => Effect.runPromise(resolveReferralCode(request.partnerKey!, request.body).pipe(
+    Effect.provideService(Database, request.db),
+    Effect.match({
+      onSuccess: resolution => resolution,
+      onFailure: failure => {
+        if ("reason" in failure) {
+          switch (failure.reason) {
+            case "missing": return refused(reply, 404, "REFERRAL_CODE_NOT_FOUND", failure.message);
+            case "inactive": return refused(reply, 422, "REFERRAL_CODE_INACTIVE", failure.message);
+            case "self": return refused(reply, 409, "REFERRAL_SELF_REFERRAL", failure.message);
+            case "claimed": return refused(reply, 409, "REFERRAL_NOT_FIRST_PAYMENT", failure.message);
+          }
+        }
+        if (failure.code === "invalid") return refused(reply, 400, "INVALID_REQUEST", "Invalid request body");
+        if (failure.code === "conflict")
+          return refused(reply, 422, "REFERRAL_CONDITIONS_NOT_MET", "Current programme conditions do not permit this code");
+        return refused(reply, 403, "FORBIDDEN", "Dedicated product/program referral scope required");
+      },
+    }),
+  )));
+
   app.get<{ Params: { id: string } }>("/programs/:id", {
     exposeHeadRoute: false,
     bodyLimit: 256 * 1024,
-    onRequest: [
-      async (request, reply) => {
-        reply.header("cache-control", "private, no-store");
-        // The gateway fixes Host. Neither browser Origin nor forwarded headers
-        // choose a surface, even where Fastify trusts a proxy for client IPs.
-        const host = request.headers.host;
-        if (!host || (host !== partner && host !== direct)) {
-          reply.callNotFound();
-          return reply;
-        }
-      },
-      app.authenticatePartnerKey("classic"),
-    ],
+    onRequest: [origin(true), app.authenticatePartnerKey("classic")],
   }, async (request, reply) => {
     try {
       return await Effect.runPromise(readPartnerProgram(request.partnerKey!, request.params.id).pipe(

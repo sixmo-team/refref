@@ -31,6 +31,17 @@ export interface ConsoleScope {
 
 /** The operations that only a Workspace owner or admin can use. */
 const adminOnly: Record<ConsoleOperation, boolean> = {
+  "partner.create": false,
+  "partner.get": false,
+  "partner.update": false,
+  "partner.configure": true,
+  "partner.approve": true,
+  "partner.archive": true,
+  "partner.ruleCreate": true,
+  "partner.ruleUpdate": true,
+  "partner.ruleToggle": true,
+  "partner.ruleRemove": true,
+  "partner.ruleReorder": true,
   "partner.list": true,
   "partner.settings": true,
   "partner.publish": true,

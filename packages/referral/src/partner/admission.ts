@@ -5,13 +5,14 @@ import { referralIdentifierSchema } from "@refref/types";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { serverNow } from "../programs.js";
+import { matchingApproval } from "./program-policy.js";
 import { fail, operation, type Principal, type Transaction } from "../service.js";
 import {
   activeAt, currentTermsId, enrollProgram, latestTerms, partnerEffectiveRules, partnerTermsFingerprint,
   requirePerson, verifyOwnership,
 } from "./membership.js";
 
-const project = { projectId: referralIdentifierSchema };
+export const project = { projectId: referralIdentifierSchema };
 const programs = p.program;
 const fields = {
   programId: programs.id, name: programs.name, mode: programs.mode, status: programs.status,
@@ -20,25 +21,37 @@ const fields = {
 
 // An HTTP role check is not a grant for a later transaction. Serialize role
 // removal with writes; never accept an actor or a workspace from a form.
-function admin<S extends z.ZodType<{ projectId: string }>, A>(
-  contract: S, work: (tx: Transaction, input: z.output<S>, actor: Principal) => Promise<A>,
+function merchant<S extends z.ZodType<{ projectId: string }>, A>(
+  adminOnly: boolean, contract: S, work: (tx: Transaction, input: z.output<S>, actor: Principal) => Promise<A>,
 ) {
   return (principal: Principal, input: unknown) => operation(contract, principal, input, async (tx, body) => {
-    if (principal.kind !== "user") fail("forbidden", "Administrator session required.");
+    if (principal.kind !== "user") fail("forbidden", "Authorized workspace session required.");
     const m = schema.workspaceMember;
     const [access] = await tx.select({ id: m.id }).from(m).where(and(
-      eq(m.workspaceId, principal.workspaceId), eq(m.userId, principal.id), inArray(m.role, ["owner", "admin"]),
+      eq(m.workspaceId, principal.workspaceId), eq(m.userId, principal.id), inArray(m.role, adminOnly ? ["owner", "admin"] : ["owner", "admin", "member"]),
     )).for("share");
-    if (!access) fail("forbidden", "Administrator session required.");
+    if (!access) fail("forbidden", "Authorized workspace session required.");
     await requirePerson(tx, principal.id);
     return work(tx, body, principal);
   });
 }
 
-function scope(projectId: string, programId: string) {
+export function admin<S extends z.ZodType<{ projectId: string }>, A>(
+  contract: S, work: (tx: Transaction, input: z.output<S>, actor: Principal) => Promise<A>,
+) {
+  return merchant(true, contract, work);
+}
+
+export function member<S extends z.ZodType<{ projectId: string }>, A>(
+  contract: S, work: (tx: Transaction, input: z.output<S>, actor: Principal) => Promise<A>,
+) {
+  return merchant(false, contract, work);
+}
+
+export function scope(projectId: string, programId: string) {
   return and(eq(programs.projectId, projectId), eq(programs.id, programId));
 }
-async function readProgram(tx: Transaction, projectId: string, programId: string, lock: "share" | "update") {
+export async function readProgram(tx: Transaction, projectId: string, programId: string, lock: "share" | "update") {
   const [row] = await tx.select().from(programs).where(scope(projectId, programId)).for(lock);
   if (!row) fail("not_found", "Partner program not found.");
   return row;
@@ -82,10 +95,10 @@ export const publishPartnerTerms = admin(consoleContracts["partner.publish"].req
       ));
       if (!known) fail("not_found", "Publication not found.");
     }
-    if (!program.approvedEconomics || !program.approvedBy || !program.approvedAt)
-      fail("conflict", "Review the program economics before publishing terms.");
     const rules = await partnerEffectiveRules(tx, projectId, programId);
     const fingerprint = partnerTermsFingerprint(program, rules);
+    if (program.status !== "active" || !await matchingApproval(tx, program, fingerprint))
+      fail("conflict", "Review the program economics before publishing terms.");
     const latest = await latestTerms(tx, program, rules, true);
     const action = publication(input, fingerprint, latest);
     if (action === "changed") fail("conflict", "Review the latest rules, dates and terms before publishing.");

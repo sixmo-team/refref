@@ -1,5 +1,21 @@
 export * from "./intake.js";
 export { requirePartnerScope } from "./partner/scope.js";
+export {
+  createPartnerProgram,
+  getPartnerProgram,
+  updatePartnerProgram,
+  savePartnerProgram,
+  reviewEconomics,
+  archivePartnerProgram,
+} from "./partner/program-writers.js";
+export {
+  createPartnerRule,
+  updatePartnerRule,
+  togglePartnerRule,
+  removePartnerRule,
+  reorderPartnerRules,
+} from "./partner/rule-writers.js";
+export { resolveReferralCode } from "./partner/resolve.js";
 export { canIssuePartnerKey, readPartnerProgram } from "./partner/access.js";
 export {
   enrollParticipant,

@@ -5,7 +5,7 @@ import { partnerTermsFingerprint } from "../src/partner/membership.js";
 import type { Transaction } from "../src/service.js";
 
 /** An already reviewed publication, independent of Console's publishing API. */
-export async function publishFixture(db: DBType, projectId: string, programId: string, actor: string) {
+export async function publishFixture(db: DBType, projectId: string, programId: string, actor: string, templateId = "single-sided") {
   const termsId = `${programId}-terms`;
   const rules = [70, 30].map((amountMinor, index) => ({
     id: `${programId}-rule-${index}`, priority: index, type: "cash", origin: "template" as const,
@@ -14,7 +14,7 @@ export async function publishFixture(db: DBType, projectId: string, programId: s
   const economics = { calculationVersion: 1, currency: "RUB", basis: "payable_amount", actorId: actor };
   await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
   const [program] = await db.insert(p.program).values({
-    id: programId, projectId, templateId: "single-sided", name: "Readers", status: "active", mode: "frozen",
+    id: programId, projectId, templateId, name: "Readers", status: "active", mode: "frozen",
     config: { selfService: { termsId } }, selfService: true, serverTracking: true,
     approvedBy: actor, approvedAt: new Date(), approvedEconomics: economics,
   }).returning();
@@ -24,6 +24,9 @@ export async function publishFixture(db: DBType, projectId: string, programId: s
     projectId, programId, mode: program.mode, version: 1, publishedBy: actor,
     fingerprint: partnerTermsFingerprint(program, rules), economics, effectiveRules: rules,
   };
+  await db.insert(p.programReview).values({ projectId, programId, version: 1, approvedBy: actor,
+    approvedAt: program.approvedAt!, digest: publication.fingerprint, economics, effectiveRules: rules,
+    rewardConfig: {}, confirmation: { source: "reviewed historical terms", termsId } });
   await db.insert(p.terms).values({ ...publication, id: termsId,
     createdAt: new Date("2024-01-01T00:00:00Z"), body: "Initial terms. ".repeat(20) });
   const nextId = `${termsId}-new`;

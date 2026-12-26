@@ -79,6 +79,11 @@ it("publishReviewed: changing period or any effective rule invalidates the viewe
   const previous = await settings(world.p1);
   await app.db.update(p.rule).set({ priority: 2 }).where(eq(p.rule.id, `${programId}-rule-0`));
   expect((await publish({ termsFingerprint: previous.fingerprint })).statusCode).toBe(409);
+  // Reading a changed fingerprint cannot authorize altered financial terms.
+  const changed = await settings(world.p1);
+  expect((await publish({ termsFingerprint: changed.fingerprint })).statusCode).toBe(409);
+  await app.db.update(p.rule).set({ priority: 0 }).where(eq(p.rule.id, `${programId}-rule-0`));
+  await app.db.update(p.program).set({ revision: 3, endDate: null }).where(eq(p.program.id, programId));
   const current = await settings(world.p1);
   const body = "A".repeat(200);
   const reviewed = { ...input, body, termsFingerprint: current.fingerprint };
