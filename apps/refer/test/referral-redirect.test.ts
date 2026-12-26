@@ -10,7 +10,8 @@ import type { FastifyInstance } from "fastify";
 /** The `requestId` of each error body: the Fastify request id. */
 const requestId = expect.stringMatching(/^rq_[a-z0-9]{16}$/) as unknown;
 
-const { createTouch, arrivalDestination } = vi.hoisted(() => ({
+const { createTouch, arrivalDestination, rejectedLanding } = vi.hoisted(() => ({
+  rejectedLanding: vi.fn<() => Promise<string | null>>(),
   createTouch:
     vi.fn<
       (
@@ -28,7 +29,7 @@ const { createTouch, arrivalDestination } = vi.hoisted(() => ({
       ) => Promise<string | null>
     >(),
 }));
-vi.mock("@refref/referral", () => ({ createTouch, arrivalDestination }));
+vi.mock("@refref/referral", () => ({ createTouch, arrivalDestination, rejectedLanding }));
 
 describe("canonical referral redirects", () => {
   let app: FastifyInstance;
@@ -36,6 +37,7 @@ describe("canonical referral redirects", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     arrivalDestination.mockResolvedValue(null);
+    rejectedLanding.mockResolvedValue(null);
     vi.mocked(db.query.referralCode).findFirst.mockResolvedValue({
       id: "code-a",
       code: "abc1234",
@@ -264,6 +266,20 @@ describe("canonical referral redirects", () => {
       expect(response.headers["referrer-policy"]).toBe("no-referrer");
     },
   );
+  it("keeps an independent landing page without a handoff after removing the website", async () => {
+    vi.mocked(db.query.project).findFirst.mockResolvedValueOnce({
+      id: "project-a", workspaceId: "workspace-a", slug: "acme", url: null,
+    } as Awaited<ReturnType<typeof db.query.project.findFirst>>);
+    createTouch.mockReturnValueOnce(Effect.fail({
+      _tag: "ReferralError", code: "invalid", message: "Enrollment ended.",
+    }));
+    rejectedLanding.mockResolvedValueOnce("https://store.example.test/landing");
+    const response = await app.inject("/abc1234?to=https://elsewhere.test");
+    expect(response.statusCode).toBe(307);
+    expect(response.headers.location).toBe("https://store.example.test/landing");
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(rejectedLanding).toHaveBeenCalledWith(db, "project-a", "program-a");
+  });
   it("returns 404 for a rejected arrival of a Project without a website", async () => {
     vi.mocked(db.query.project).findFirst.mockResolvedValue({
       id: "project-a",

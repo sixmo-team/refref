@@ -3,7 +3,7 @@ import { schema } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { checkedDestination } from "./link-destinations.js";
+import { checkedDestination, lockLinkProject } from "./link-destinations.js";
 import { lockProgramParticipant } from "./participants.js";
 import {
   fail,
@@ -96,6 +96,7 @@ async function lockedLink(tx: Transaction, projectId: string, linkId: string) {
   const [found] = await linkWithCode(tx, linkId, projectId);
   if (!found) fail("not_found", "Link not found.");
   await lockProgramParticipant(tx, projectId, found.code.participantId);
+  await lockLinkProject(tx, projectId);
   // The link row after the lock: another edit may have changed its slug or
   // page. A link never changes its code.
   const [link] = await tx

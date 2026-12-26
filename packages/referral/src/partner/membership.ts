@@ -8,6 +8,7 @@ import {
   participantByRef,
 } from "../participants.js";
 import { serverNow } from "../programs.js";
+import { lockLinkProject } from "../link-destinations.js";
 import { codeSuggestions, requestedCode, suggestCode } from "./codes.js";
 import { fail, fingerprint, type Transaction } from "../service.js";
 import { hasPostgresCode } from "../transaction-retry.js";
@@ -173,6 +174,7 @@ export async function joinProgram(
     participantId = created.id;
   }
   await lockProgramParticipant(tx, projectId, participantId);
+  await lockLinkProject(tx, projectId);
   const [program] = await tx.select().from(p.program)
     .where(and(eq(p.program.projectId, projectId), eq(p.program.id, programId))).for("share");
   if (!program) fail("not_found", "Partner program not found.");

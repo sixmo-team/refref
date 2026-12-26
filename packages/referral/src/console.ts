@@ -20,6 +20,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { rewardLedger } from "./ledger.js";
+import { assertWebsiteRemovable } from "./link-destinations.js";
 import { withReferralVoids } from "./referral-void.js";
 import {
   fail,
@@ -273,9 +274,10 @@ export function updateProject(principal: Principal, input: unknown) {
     principal,
     input,
     async (tx, { projectId, ...fields }) => {
-      if (Object.keys(fields).length === 0)
+      if (Object.values(fields).every((value) => value === undefined))
         fail("invalid", "Give at least one field to change.");
       const { name, url, logo, logoDark, icon, brandColor } = fields;
+      if (url === null) await assertWebsiteRemovable(tx, projectId);
       const updatedAt = new Date();
       const [project] = await tx
         .update(schema.project)

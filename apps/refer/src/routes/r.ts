@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
 import type { schema } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
-import { arrivalDestination, createTouch } from "@refref/referral";
+import { arrivalDestination, createTouch, rejectedLanding } from "@refref/referral";
 import { Effect } from "effect";
 import { sendV1Error, sendV1ReferralError } from "@refref/utils";
 
@@ -55,11 +55,11 @@ export default async function referralRedirectRoutes(fastify: FastifyInstance, o
     reply.header("Cache-Control", "no-store");
     reply.header("Referrer-Policy", "no-referrer");
     if (!result.ok) {
-      // A rejected arrival records no touch and still reaches the Project's
-      // page, when it has one. A Project without a website shares codes, not
-      // links.
+      // After a website is removed, an independent Program landing page
+      // still serves the link, but a rejected arrival gets no handoff.
       if (result.error.code === "invalid") {
-        const fallback = page ?? project.url;
+        const fallback = page ?? project.url ??
+          await rejectedLanding(request.db, project.id, record.programId);
         return fallback
           ? reply.code(307).redirect(fallback)
           : sendV1Error(reply, "NOT_FOUND", "This referral link has no page");

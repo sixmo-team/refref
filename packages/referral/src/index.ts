@@ -23,7 +23,7 @@ export {
 } from "./program-lifecycle.js";
 export { widgetReferrals, widgetRewards } from "./widget-activity.js";
 export { createTouch } from "./capture.js";
-export { arrivalDestination } from "./link-destinations.js";
+export { arrivalDestination, rejectedLanding } from "./link-destinations.js";
 export { listLinks, updateLink } from "./links.js";
 export { processAttributionBatch } from "./processing.js";
 export {

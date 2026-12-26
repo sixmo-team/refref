@@ -21,7 +21,7 @@ import {
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ensureParticipants, lockProgramParticipant } from "./participants.js";
-import { checkedDestination } from "./link-destinations.js";
+import { checkedDestination, lockLinkProject } from "./link-destinations.js";
 import { hasPostgresCode } from "./transaction-retry.js";
 import {
   fail,
@@ -55,7 +55,7 @@ export const publishAttributionPolicySchema = z.strictObject({
 });
 // No input sets the Project Workspace or slug.
 const projectSchema = consoleContracts["project.create"].request;
-/** The Project fields: its name, and optionally its URL and logo. */
+/** Parsed input for a pair. Only Live stores the optional answers. */
 type ProjectFields = z.output<typeof projectSchema>;
 
 const slugCharacters = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -221,6 +221,8 @@ async function enrollLocked(
     openEnrollments(tx, projectId, participantId),
   ]);
   if (!program) fail("not_found", "Program not found.");
+  // Match landing edits: participant, Project, then the lifecycle row.
+  if (hasReferrers(program.kind)) await lockLinkProject(tx, projectId);
   let enrollment = open.find(
     (row) => row.enrollment.programId === programId,
   )?.enrollment;
@@ -261,7 +263,7 @@ async function enrollLocked(
     if (!enrollment) throw new Error("Enrollment insert returned no row.");
   }
   if (hasReferrers(program.kind))
-    await participantRefCode(tx, projectId, participantId, programId);
+    await issueLockedCode(tx, projectId, participantId, program, newRefCode);
   return enrollmentResult(enrollment);
 }
 
@@ -465,6 +467,18 @@ export async function participantRefCode(
   if (!program) fail("not_found", "Program not found.");
   if (!hasReferrers(program.kind))
     fail("invalid", "A loyalty Program issues no codes.");
+  await lockLinkProject(tx, projectId);
+  return issueLockedCode(tx, projectId, participantId, program, generate);
+}
+
+async function issueLockedCode(
+  tx: Transaction,
+  projectId: string,
+  participantId: string,
+  program: Pick<typeof schema.program.$inferSelect, "id" | "kind">,
+  generate: () => string,
+) {
+  const programId = program.id;
   let code = await referralCodeOf(tx, projectId, participantId, programId);
   // Native literal collisions insert nothing. A normalized partner collision
   // is raised by an AFTER trigger, so only this draw needs a savepoint.
@@ -564,6 +578,7 @@ async function insertReferralLink(
   input: { slug: string; destinationUrl?: string | null },
 ) {
   const { projectId } = code;
+  await lockLinkProject(tx, projectId);
   const destinationUrl =
     (await checkedDestination(
       tx,
@@ -746,11 +761,24 @@ async function insertEnvironmentProject(
   environment:
     { environment: "live" } | { environment: "sandbox"; liveProjectId: string },
 ) {
+  const { onboarding, ...fields } = body;
+  const metadata = environment.environment === "live" && onboarding
+    ? JSON.stringify({
+        refref: {
+          appType: onboarding.appType,
+          useCase: onboarding.useCase.join(","),
+          paymentProvider: onboarding.otherPaymentProvider ?? onboarding.paymentProvider,
+          onboardingCompleted: true,
+          onboardingStep: 5,
+        },
+      })
+    : null;
   const [project] = await tx
     .insert(schema.project)
     .values({
-      ...body,
+      ...fields,
       ...environment,
+      metadata,
       id: values.projectId,
       workspaceId,
       slug: values.slug,

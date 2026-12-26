@@ -34,6 +34,7 @@ import {
 } from "./service.js";
 import { createBenefitRuleInTransaction } from "./terms.js";
 import { refuseEndedProgram } from "./program-lifecycle.js";
+import { lockLinkProject } from "./link-destinations.js";
 
 const id = z.string().min(1).max(128);
 const projectScopeSchema = z.strictObject({ projectId: id });
@@ -407,6 +408,7 @@ async function updateProgramInTransaction(
 export function updateManagedProgram(principal: Principal, input: unknown) {
   return operation(editProgramSchema, principal, input, async (tx, body) => {
     await authorize(tx, principal, true);
+    if (body.config) await lockLinkProject(tx, body.projectId, "no key update");
     return updateProgramInTransaction(tx, body);
   });
 }
@@ -417,6 +419,7 @@ export function updateManagedProgram(principal: Principal, input: unknown) {
 export function patchManagedProgram(principal: Principal, input: unknown) {
   return operation(patchProgramSchema, principal, input, async (tx, body) => {
     await authorize(tx, principal, true);
+    if (body.config?.brandConfig) await lockLinkProject(tx, body.projectId, "no key update");
     return patchProgramInTransaction(tx, body);
   });
 }

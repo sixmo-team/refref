@@ -828,6 +828,7 @@ describe("Workspace and Project isolation of shared services", () => {
         referral.listLinks,
         referral.updateLink,
         referral.arrivalDestination,
+        referral.rejectedLanding,
         // A foreign Event: management.integration.test.ts.
         referral.diagnoseManagedEvent,
         // The Program lifecycle: cross-Project, cross-Workspace, and

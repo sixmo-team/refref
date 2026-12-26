@@ -1,5 +1,6 @@
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -9,10 +10,15 @@ import {
   migratedDatabase,
 } from "../../coredb/test/tenant-world.js";
 import { createTouch } from "../src/capture.js";
-import { arrivalDestination } from "../src/link-destinations.js";
+import { getProject, updateProject } from "../src/console.js";
+import { arrivalDestination, rejectedLanding } from "../src/link-destinations.js";
 import { listLinks, updateLink } from "../src/links.js";
-import { createReferralLinkForCode } from "../src/programs.js";
+import { patchManagedProgram } from "../src/management.js";
+import { lockProgramParticipant } from "../src/participants.js";
+import { partnerLanding } from "../src/partner/links.js";
+import { createReferralLinkForCode, participantRefCode } from "../src/programs.js";
 import type { Principal, ReferralError } from "../src/service.js";
+import { hold, lockWaiters, waitingFor } from "./helpers.js";
 
 // Vanity links, their destinations, and their clicks. The fixture inserts
 // the referrer rows directly.
@@ -224,6 +230,182 @@ describe("Console links", () => {
     expect(
       await run(listLinks(f.operator, { projectId: f.projectId })),
     ).toEqual([]);
+  });
+});
+
+describe("Снять URL", () => {
+  const landing = "https://campaign.example.test/offer";
+  const clear = (f: Fixture) => updateProject(f.operator, { projectId: f.projectId, url: null });
+  const result = (operation: Effect.Effect<unknown, ReferralError, Database>) =>
+    run(operation.pipe(Effect.match({ onFailure: (error) => error.code, onSuccess: () => "ok" })));
+  const read = (f: Fixture) => run(getProject(f.operator, { projectId: f.projectId }));
+  const setLanding = (f: Fixture, url: string) =>
+    client`UPDATE program SET config = jsonb_set(config, '{brandConfig,landingPageUrl}', to_jsonb(${url}::text))
+      WHERE project_id = ${f.projectId} AND id = ${f.programId}`;
+
+  it("protects the code fallback and the old destination until each has a replacement", async () => {
+    const f = await fixture();
+    const { operator, projectId, programId, website } = f;
+    await client`UPDATE program SET config = config #- '{brandConfig,landingPageUrl}' WHERE id = ${programId}`;
+    expect(await failure(clear(f))).toMatchObject({
+      code: "conflict", details: [{ path: "url", message: expect.stringContaining(programId) }],
+    });
+    expect(await rejectedLanding(db, projectId, programId)).toBeNull();
+    await setLanding(f, landing);
+    const link = await run(createReferralLinkForCode(operator, {
+      projectId, slug: "old-site", refCodeId: f.referrer.code.id, destinationUrl: `${website}/shop`,
+    }));
+    expect(await failure(updateProject(operator, { projectId, name: "New name", url: null })))
+      .toMatchObject({ code: "conflict", details: [{ path: "url", message: expect.stringContaining("old-site") }] });
+    expect(await read(f)).toMatchObject({ name: `Project ${f.key.toUpperCase()}`, url: website });
+    await run(updateLink(operator, { projectId, linkId: link.reflinkId, destinationUrl: landing }));
+    expect((await run(clear(f))).url).toBeNull();
+    expect((await run(getProject(operator, { projectId: f.sandboxProjectId }))).url).toBe(website);
+    expect(await arrivalDestination(db, projectId, programId, [`${website}/to`, "https://evil.test"])).toBeNull();
+    expect(await arrivalDestination(db, projectId, programId, [`${website}/to`, landing])).toBe(landing);
+    expect(await failure(updateLink(operator, {
+      projectId, linkId: link.reflinkId, destinationUrl: `${website}/again`,
+    }))).toMatchObject({ code: "invalid" });
+    expect((await arrive(f, link.reflinkId)).landingPageUrl).toBe(landing);
+  });
+
+  it("keeps a landing-origin vanity link and strips stale handoffs on rejected arrivals", async () => {
+    const f = await fixture();
+    const other = await fixture();
+    await setLanding(f, `${f.landingPageUrl}?refref_handoff=old&lang=ru&refref_handoff=older#top`);
+    await run(createReferralLinkForCode(f.operator, {
+      projectId: f.projectId, refCodeId: f.referrer.code.id, slug: "same-site", destinationUrl: `${f.website}/ok`,
+    }));
+    await run(clear(f));
+    expect(await rejectedLanding(db, f.projectId, f.programId)).toBe(`${f.landingPageUrl}?lang=ru#top`);
+    expect(await rejectedLanding(db, other.projectId, f.programId)).toBeNull();
+    await setLanding(f, `${f.landingPageUrl}#/app?refref_handoff=old`);
+    expect(await rejectedLanding(db, f.projectId, f.programId)).toBe(f.landingPageUrl);
+    for (const url of ["https://user:pass@shop.test/", "javascript:alert(1)", "not a URL"]) {
+      await setLanding(f, url);
+      expect(await rejectedLanding(db, f.projectId, f.programId)).toBeNull();
+    }
+  });
+
+  it("protects active classic codes and vanity origins independently of the native program with the same ID", async () => {
+    const f = await fixture();
+    const { projectId, programId, website } = f;
+    const codeId = "classic-removal";
+    await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+    await db.insert(p.program).values({
+      id: programId, projectId, name: "Classic", mode: "classic", status: "active",
+      templateId: "single-sided", config: { brandConfig: { landingPageUrl: `${website}/classic` } },
+    });
+    await db.insert(p.code).values({
+      id: codeId, projectId, programId, code: "c07", participantId: f.referrer.participantId,
+    });
+    expect(await failure(clear(f))).toMatchObject({
+      code: "conflict", details: [{ message: expect.stringContaining(programId) }],
+    });
+    await db.update(p.program).set({ revision: 2, config: { brandConfig: { landingPageUrl: landing } } })
+      .where(eq(p.program.id, programId));
+    await db.insert(p.link).values({
+      id: "classic-vanity", projectId, productSlug: "Old", codeId, slug: "Classic", destination: `${website}/deal`,
+    });
+    expect(await failure(clear(f))).toMatchObject({
+      code: "conflict", details: [{ message: expect.stringContaining("Classic") }],
+    });
+    await db.update(p.projectPolicy).set({ landingOrigins: [website, "https://campaign.example.test"] })
+      .where(eq(p.projectPolicy.projectId, projectId));
+    await run(clear(f));
+    expect(await partnerLanding(db, "c07")).toBe(`${landing}?refcode=c07`);
+    expect(await partnerLanding(db, "Classic", "Old")).toBe(`${website}/deal?refcode=c07`);
+  });
+
+  it.each(["create", "edit"])("rechecks a concurrent %s after removal commits", async (action) => {
+    const f = await fixture();
+    await setLanding(f, landing);
+    const { projectId, operator } = f;
+    const link = await createLink(f, f.referrer.code.id, "existing");
+    const block = hold(db, (tx) => tx.select({ id: schema.project.id }).from(schema.project)
+      .where(eq(schema.project.id, projectId)).for("no key update"));
+    const pid = await block.pid;
+    const remove = run(clear(f));
+    const destinationUrl = `${f.website}/race`;
+    let write: Promise<string>;
+    try {
+      await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
+      const operation = action === "create"
+        ? createReferralLinkForCode(operator, { projectId, slug: "race", refCodeId: f.referrer.code.id, destinationUrl })
+        : updateLink(operator, { projectId, linkId: link.reflinkId, destinationUrl });
+      write = result(operation);
+      await expect.poll(() => lockWaiters(db)).toBe(2);
+    } finally {
+      await block.release();
+    }
+    expect((await remove).url).toBeNull();
+    expect(await write).toBe("invalid");
+    expect(await run(listLinks(operator, { projectId }))).toMatchObject([
+      { slug: "existing", destinationUrl: null },
+    ]);
+  });
+
+  it.each(["destination", "landing"])("checks a concurrent %s edit committed before removal", async (action) => {
+    const f = await fixture();
+    const { operator, projectId, programId, workspaceId } = f;
+    const destinationUrl = `${f.website}/race`;
+    const { reflinkId: linkId } = await run(createReferralLinkForCode(operator, {
+      projectId, refCodeId: f.referrer.code.id, slug: "existing",
+      destinationUrl: action === "landing" ? destinationUrl : null,
+    }));
+    if (action === "destination") await setLanding(f, landing);
+    const block = hold(db, (tx) => action === "destination"
+      ? tx.select({ id: schema.referralLink.id }).from(schema.referralLink)
+          .where(eq(schema.referralLink.id, linkId)).for("update")
+      : tx.select({ id: schema.program.id }).from(schema.program)
+          .where(eq(schema.program.id, programId)).for("update"));
+    const pid = await block.pid;
+    const edit = action === "destination"
+      ? run(updateLink(operator, { projectId, linkId, destinationUrl }))
+      : run(patchManagedProgram({ kind: "api_key", environment: "live", workspaceId, id: "manager" }, {
+          projectId, programId, config: { brandConfig: { landingPageUrl: landing } },
+        }));
+    let remove: Promise<string>;
+    try {
+      await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
+      remove = result(clear(f));
+      await expect.poll(() => lockWaiters(db)).toBe(2);
+    } finally {
+      await block.release();
+    }
+    await edit;
+    expect(await remove).toBe("conflict");
+    expect((await read(f)).url).toBe(f.website);
+  });
+
+  it("includes a newly issued code after waiting for its transaction", async () => {
+    const f = await fixture();
+    const { projectId, referrer: { participantId } } = f;
+    const programId = `${f.key}-no-landing`;
+    await db.insert(schema.program).values({ id: programId, projectId, name: "Code only" });
+    const issue = hold(db, async (tx) => {
+      await lockProgramParticipant(tx, projectId, participantId);
+      await participantRefCode(tx, projectId, participantId, programId);
+    });
+    const pid = await issue.pid;
+    const remove = result(clear(f));
+    try {
+      await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
+    } finally {
+      await issue.release();
+    }
+    expect(await remove).toBe("conflict");
+    expect((await read(f)).url).toBe(f.website);
+  });
+
+  it("does not mistake another project's destinations for dependencies", async () => {
+    const f = await fixture();
+    await setLanding(f, landing);
+    await run(createReferralLinkForCode(f.operator, {
+      projectId: f.projectId, refCodeId: f.referrer.code.id, slug: "protected", destinationUrl: `${f.website}/deal`,
+    }));
+    expect((await run(updateProject(f.operator, { projectId: f.sandboxProjectId, url: null }))).url).toBeNull();
+    expect((await read(f)).url).toBe(f.website);
   });
 });
 

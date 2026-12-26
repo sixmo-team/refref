@@ -48,6 +48,7 @@ import { intakeEvent } from "../src/events.js";
 import { submitPaidHistory } from "../src/evidence.js";
 import { createManagedProgram } from "../src/management.js";
 import { processAttributionBatch } from "../src/processing.js";
+import { createProject } from "../src/programs.js";
 import type { Principal, ReferralError } from "../src/service.js";
 import {
   accepted,
@@ -543,6 +544,105 @@ describe("Workspace and Project isolation of Console services", () => {
   );
 });
 
+describe("Project onboarding", () => {
+  const onboarding = {
+    appType: "mobile_app",
+    useCase: ["referrals", "affiliates"],
+    paymentProvider: "other",
+    otherPaymentProvider: "  Local  ",
+  };
+
+  async function firstWorkspace(workspaceId: string) {
+    const owner = user(world.users.ownerA);
+    await db.insert(schema.workspace).values({
+      id: workspaceId, slug: workspaceId, name: `${owner.id}'s Workspace`,
+    });
+    await db.insert(schema.workspaceMember).values([
+      { userId: owner.id, workspaceId, role: "owner" },
+      { userId: world.users.memberA.userId, workspaceId, role: "member" },
+    ]);
+    return { ...owner, workspaceId };
+  }
+
+  it("Анкета: persists only Live answers, without setting up a program or changing the pair defaults", async () => {
+    const owner = await firstWorkspace("onboarding-live");
+    const url = "https://shop.test";
+    const live = await accepted(db, createProject(owner, { name: "Shop", url, onboarding }));
+    const ids = [live.id, live.sandbox.id];
+    const read = (projectId: string) => accepted(db, getProject(owner, { projectId }));
+    const stored = await read(live.id);
+    expect(JSON.parse(stored.metadata!)).toEqual({
+      refref: {
+        appType: "mobile_app", useCase: "referrals,affiliates",
+        paymentProvider: "Local", onboardingCompleted: true, onboardingStep: 5,
+      },
+    });
+    expect(await read(live.sandbox.id)).toMatchObject({ metadata: null, url });
+    expect(live.clientSecret).not.toBe(live.sandbox.clientSecret);
+    expect(live.clientId).not.toBe(live.sandbox.clientId);
+    expect(await defaultProject(db, owner.workspaceId)).toMatchObject({ id: live.id });
+    expect(await db.select({ id: schema.program.id }).from(schema.program)
+      .where(inArray(schema.program.projectId, ids))).toEqual([]);
+    const policy = schema.attributionPolicyVersion;
+    expect(await db.select({ projectId: policy.projectId, version: policy.version }).from(policy)
+      .where(inArray(policy.projectId, ids))).toEqual(
+      expect.arrayContaining(ids.map((projectId) => ({ projectId, version: 1 }))),
+    );
+
+    const member = { ...user(world.users.memberA), workspaceId: owner.workspaceId };
+    const sandboxMetadata = JSON.stringify({ imported: { v: 7 } });
+    await db.update(schema.project).set({ metadata: sandboxMetadata })
+      .where(eq(schema.project.id, live.sandbox.id));
+    await accepted(db, updateProject(member, { projectId: live.sandbox.id, url: "https://test.shop.test" }));
+    await accepted(db, updateProject(member, { projectId: live.id, name: "Store" }));
+    expect(await read(live.id)).toMatchObject({ url, name: "Store", metadata: stored.metadata });
+    expect(await outcome(updateProject(user(world.users.ownerB), { projectId: live.id, url: null })))
+      .toEqual({ ok: false, code: "not_found" });
+    expect((await read(live.id)).url).toBe(url);
+    await accepted(db, updateProject(member, { projectId: live.id, url: null }));
+    expect(await read(live.id)).toMatchObject({ url: null, metadata: stored.metadata });
+    expect(await read(live.sandbox.id)).toMatchObject({
+      name: "Store", url: "https://test.shop.test", metadata: sandboxMetadata,
+    });
+  });
+
+  it("Проект без сайта: keeps quick creation and rejects raw metadata or an empty provider", async () => {
+    const owner = await firstWorkspace("onboarding-quick");
+    const before = await tableChecksums(sql);
+    for (const fields of [
+      { metadata: '{"refref":{"onboardingCompleted":true}}' },
+      { onboarding: { ...onboarding, otherPaymentProvider: "   " } },
+      { onboarding: { ...onboarding, useCase: ["referrals", "referrals"] } },
+      { url: "javascript:alert(1)", onboarding },
+    ]) {
+      expect(await outcome(createProject(owner, { name: "Quick", ...fields })))
+        .toEqual({ ok: false, code: "invalid" });
+    }
+    expect(await tableChecksums(sql)).toEqual(before);
+    const quick = await accepted(db, createProject(owner, { name: "Quick" }));
+    expect(quick).toMatchObject({ metadata: null, url: null, sandbox: { metadata: null, url: null } });
+    const standard = await accepted(db, createProject(owner, {
+      name: "Other", onboarding: { appType: "saas", useCase: ["referrals"], paymentProvider: "stripe" },
+    }));
+    expect(JSON.parse(standard.metadata!)).toMatchObject({ refref: { paymentProvider: "stripe" } });
+    expect((await defaultProject(db, owner.workspaceId))?.id).toBe(quick.id);
+  });
+
+  it("Анкета: a rejected Sandbox insert rolls back Live, its secret, policy and the Workspace rename", async () => {
+    const owner = await firstWorkspace("onboarding-rollback");
+    const before = await tableChecksums(sql);
+    await sql`ALTER TABLE project ADD CONSTRAINT reject_onboarding_sandbox
+      CHECK (workspace_id <> 'onboarding-rollback' OR environment <> 'sandbox')`;
+    try {
+      expect(await outcome(createProject(owner, { name: "Shop", onboarding })))
+        .toEqual({ ok: false, code: "invalid" });
+      expect(await tableChecksums(sql)).toEqual(before);
+    } finally {
+      await sql`ALTER TABLE project DROP CONSTRAINT reject_onboarding_sandbox`;
+    }
+  });
+});
+
 describe("Console Project services", () => {
   it("lists the principal's Live Projects with their Sandbox, in the default Project order", async () => {
     const projects = await accepted(
@@ -735,6 +835,7 @@ describe("Console Project services", () => {
     const before = await tableChecksums(sql);
     for (const input of [
       { projectId: ids.p2.projectId },
+      { projectId: ids.p2.projectId, url: undefined },
       { projectId: ids.p2.projectId, url: "ftp://example.test" },
       { projectId: ids.p2.projectId, name: "" },
       { projectId: ids.p2.projectId, slug: "chosen" },
