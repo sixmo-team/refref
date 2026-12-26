@@ -7,7 +7,8 @@
   "scripts": {
     "build": "tsx scripts/build.ts",
     "build:release": "tsx scripts/build.ts --prod",
-    "clean": "rm -rf public/*.js public/*.map public/app public/_headers",
+    "clean": "rm -rf public/*.js public/*.map public/app public/classic public/_headers",
+    "test:run": "node --test test/delivery.test.mjs",
     "dev": "concurrently \"tsx scripts/build.ts --watch\" \"node src/server.ts\"",
     "start": "node src/server.ts",
     "lint": "eslint .",

@@ -5,6 +5,8 @@ dist/
 public/*.js
 public/*.js.map
 public/app/
+public/classic/
+.wrangler/
 # The page build writes the headers with the API origin of its build.
 public/_headers
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 
-import { copyFile, cp, mkdir, readFile, rm, stat } from "fs/promises";
+import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "fs/promises";
 import { join, dirname, resolve } from "path";
 import { fileURLToPath } from "url";
 import { createHash } from "crypto";
@@ -18,27 +18,36 @@ const isProd = process.argv.includes("--prod");
 const ROOT_DIR = join(__dirname, "..", "..", "..");
 const PUBLIC_DIR = join(__dirname, "..", "public");
 
-// Script configurations
+const direct = Boolean(process.env.CLASSIC_API_ORIGIN);
+const CLASSIC_DIR = join(PUBLIC_DIR, "classic");
+
+// Only the widget has an origin-specific direct build. The classic
+// attribution script is the same file for both gateway profiles.
+function bundle(name: "attribution" | "widget", directory = "") {
+  const pkg = name === "widget" ? name : "attribution-script";
+  return {
+    name: directory ? `${directory}/${name}` : name,
+    version: "v1",
+    sourcePath: join(ROOT_DIR, "packages", pkg, "dist", directory, `${pkg}.umd.js`),
+    outputName: join(directory, `${name}.v1.js`),
+  };
+}
 const SCRIPTS = [
-  {
-    name: "attribution",
-    version: "v1",
-    sourcePath: join(
-      ROOT_DIR,
-      "packages",
-      "attribution-script",
-      "dist",
-      "attribution-script.umd.js",
-    ),
-    outputName: "attribution.v1.js",
-  },
-  {
-    name: "widget",
-    version: "v1",
-    sourcePath: join(ROOT_DIR, "packages", "widget", "dist", "widget.umd.js"),
-    outputName: "widget.v1.js",
-  },
+  bundle("attribution"),
+  bundle("widget"),
+  bundle("attribution", "classic"),
+  bundle("widget", "classic"),
 ];
+if (direct) SCRIPTS.push(bundle("widget", "classic/direct"));
+
+async function prepareOutput() {
+  await mkdir(CLASSIC_DIR, { recursive: true });
+  const directDir = join(CLASSIC_DIR, "direct");
+  if (direct) await mkdir(directDir, { recursive: true });
+  else await rm(directDir, { recursive: true, force: true });
+  // An optional direct build is for the Node ingress only, not the Worker.
+  await writeFile(join(CLASSIC_DIR, ".assetsignore"), "direct/**\n*.tmp\n");
+}
 
 // The app page of the Widget: `dist/page` holds its files at their served
 // paths, `app/widget.html` (served at `/app/widget`), its script and style in
@@ -60,10 +69,10 @@ async function assertBuilt(sourcePath: string, name: string): Promise<void> {
 /** Copies the app page to `public/app`, without the files of an older build. */
 async function copyPage(): Promise<void> {
   await assertBuilt(APP_PAGE_HTML, "widget");
+  await cp(join(APP_PAGE_DIR, "_headers"), join(PUBLIC_DIR, "_headers"));
   await rm(join(PUBLIC_DIR, "app"), { recursive: true, force: true });
-  // `_headers` comes with the page: its build knows the API origin. The
-  // source maps of a development build stay in the package.
-  await cp(APP_PAGE_DIR, PUBLIC_DIR, {
+  // Never copy other package output over the distribution roots.
+  await cp(join(APP_PAGE_DIR, "app"), join(PUBLIC_DIR, "app"), {
     recursive: true,
     filter: (source) => !source.endsWith(".map"),
   });
@@ -78,11 +87,6 @@ interface BuildStats {
   brotliSize: number;
   checksum: string;
   outputPath: string;
-}
-
-async function calculateChecksum(filePath: string): Promise<string> {
-  const content = await readFile(filePath);
-  return createHash("sha256").update(content).digest("hex").slice(0, 8);
 }
 
 async function formatBytes(bytes: number): Promise<string> {
@@ -133,18 +137,21 @@ async function copyScript(config: (typeof SCRIPTS)[0]): Promise<BuildStats> {
 
   await assertBuilt(config.sourcePath, config.name);
 
-  // Copy file
-  await copyFile(config.sourcePath, outputPath);
-
-  // Read content for compression stats
-  const content = await readFile(outputPath);
-
-  // Get stats
-  const stats = await stat(outputPath);
-  const checksum = await calculateChecksum(outputPath);
+  const content = await readFile(config.sourcePath);
+  if (isProd && content.includes("sourceMappingURL=")) {
+    throw new Error(`Unexpected production source map: ${config.name}`);
+  }
+  const checksum = createHash("sha256").update(content).digest("hex").slice(0, 8);
 
   // Calculate compressed sizes (what users actually download)
   const gzipSize = gzipSync(content, { level: 9 }).length;
+  if (isProd && gzipSize > 210 * 1024) {
+    throw new Error(`${config.name} exceeds 210 KiB gzip`);
+  }
+  // Serve either version intact while watch mode replaces the same name.
+  const temporary = `${outputPath}.${process.pid}.${checksum}.tmp`;
+  await writeFile(temporary, content);
+  await rename(temporary, outputPath);
   const brotliSize = brotliCompressSync(content, {
     params: {
       [zlibConstants.BROTLI_PARAM_QUALITY]: 11, // Maximum compression
@@ -154,7 +161,7 @@ async function copyScript(config: (typeof SCRIPTS)[0]): Promise<BuildStats> {
   return {
     name: config.name,
     version: config.version,
-    size: stats.size,
+    size: content.byteLength,
     gzipSize,
     brotliSize,
     checksum,
@@ -163,9 +170,6 @@ async function copyScript(config: (typeof SCRIPTS)[0]): Promise<BuildStats> {
 }
 
 async function copyScripts(scripts: typeof SCRIPTS): Promise<void> {
-  // Ensure public directory exists
-  await mkdir(PUBLIC_DIR, { recursive: true });
-
   const results: BuildStats[] = [];
   for (const config of scripts) {
     console.log(`📦 Copying ${config.name}...`);
@@ -220,7 +224,7 @@ async function build() {
     // Build packages first (widget with environment-specific config)
     await buildPackages();
 
-    // Copy all scripts
+    await prepareOutput();
     await copyScripts(SCRIPTS);
     await copyPage();
 
@@ -241,7 +245,11 @@ if (isWatchMode) {
   // Watch the package dist directories, not the bundle files: a package
   // build deletes and writes the bundle again, and a watch on the deleted
   // file ends.
-  const watchPaths = SCRIPTS.map((config) => dirname(config.sourcePath));
+  await prepareOutput();
+  const watchPaths = [
+    join(ROOT_DIR, "packages", "widget", "dist"),
+    join(ROOT_DIR, "packages", "attribution-script", "dist"),
+  ];
 
   // Create watcher. The depth reaches the files of the app page in
   // `dist/page/app`.
@@ -249,6 +257,7 @@ if (isWatchMode) {
     persistent: true,
     depth: 2,
     ignoreInitial: false, // Copy the existing bundles on startup
+    awaitWriteFinish: { stabilityThreshold: 150, pollInterval: 50 },
   });
 
   // A widget build writes the files of the app page one by one, so the page
@@ -267,7 +276,8 @@ if (isWatchMode) {
   // that build rewrites the watched files and would start the watcher again.
   // A failed copy does not stop the watcher.
   const copyChanged = async (event: string, filePath: string) => {
-    if (dirname(resolve(filePath)) === dirname(APP_PAGE_HTML)) {
+    if (dirname(resolve(filePath)) === dirname(APP_PAGE_HTML) ||
+        resolve(filePath) === join(APP_PAGE_DIR, "_headers")) {
       copyPageSoon();
       return;
     }

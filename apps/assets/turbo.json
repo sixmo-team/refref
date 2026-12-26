@@ -3,12 +3,11 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "outputs": [
-        "public/*.js",
-        "public/*.js.map",
-        "public/app/**",
-        "public/_headers"
-      ]
+      "outputs": ["public/*.js", "public/classic/**", "public/app/**", "public/_headers"]
+    },
+    "build:release": {
+      "dependsOn": ["^build"],
+      "outputs": ["public/*.js", "public/classic/**", "public/app/**", "public/_headers"]
     }
   }
 }

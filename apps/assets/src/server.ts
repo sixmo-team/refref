@@ -5,36 +5,16 @@
  * and the response headers of `public/_headers`. Node runs this file
  * directly: `node src/server.ts`.
  */
-import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
-import { basename, extname, join, normalize, resolve, sep } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { createServer, type IncomingMessage } from "node:http";
+import { extname, join, resolve } from "node:path";
+import { deliver, nodeFile } from "./paths.ts";
 
 const publicDir = resolve(import.meta.dirname, "..", "public");
-const port = Number(process.env.PORT ?? 3005);
-const host = process.env.HOST ?? "0.0.0.0";
-
-/** The paths that serve another file. */
-const aliases: Record<string, string> = {
-  "/attribution.js": "/attribution.v1.js",
-  "/attribution.latest.js": "/attribution.v1.js",
-  "/scripts/attribution.js": "/attribution.v1.js",
-  "/widget.js": "/widget.v1.js",
-  "/widget.latest.js": "/widget.v1.js",
-  "/scripts/widget.js": "/widget.v1.js",
-  "/app/widget": "/app/widget.html",
-};
 
 const contentTypes: Record<string, string> = {
-  ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
@@ -69,18 +49,18 @@ function parseHeaderRules(text: string) {
   return rules;
 }
 
-let headerRules: { mtimeMs: number; rules: HeaderRule[] } | undefined;
+let headerRules: { file: string; mtimeMs: number; rules: HeaderRule[] } | undefined;
 
 /**
  * The headers of `public/_headers` for `path`. The file is parsed again only
  * after a build changes it.
  */
-async function headersFor(path: string) {
-  const file = join(publicDir, "_headers");
-  const info = await stat(file).catch(() => undefined);
-  if (!info) return {};
-  if (headerRules?.mtimeMs !== info.mtimeMs)
+async function headersFor(root: string, path: string) {
+  const file = join(root, "_headers");
+  const info = await stat(file);
+  if (headerRules?.file !== file || headerRules.mtimeMs !== info.mtimeMs)
     headerRules = {
+      file,
       mtimeMs: info.mtimeMs,
       rules: parseHeaderRules(await readFile(file, "utf8")),
     };
@@ -90,70 +70,46 @@ async function headersFor(path: string) {
   return headers;
 }
 
-/** The file of a request path in `public/`, or undefined outside it. */
-function fileOf(path: string) {
-  const target = aliases[path] ?? path;
-  const file = normalize(join(publicDir, target));
-  const name = basename(file);
-  // Build files such as `_headers` and dot files are not served.
-  if (!file.startsWith(publicDir + sep) || /^[._]/.test(name)) return undefined;
-  return file;
-}
-
-async function handle(request: IncomingMessage, response: ServerResponse) {
-  // The files are public, so every origin may load them.
-  response.setHeader("Access-Control-Allow-Origin", "*");
-  if (request.method === "OPTIONS") {
-    response.writeHead(204, { "Access-Control-Allow-Methods": "GET, HEAD" });
-    response.end();
-    return;
-  }
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    response.writeHead(405, { Allow: "GET, HEAD, OPTIONS" });
-    response.end();
-    return;
-  }
-  let path: string;
-  try {
-    path = decodeURIComponent(new URL(request.url ?? "/", "http://x").pathname);
-  } catch {
-    response.writeHead(400).end();
-    return;
-  }
-  const file = fileOf(path);
-  const info = file ? await stat(file).catch(() => undefined) : undefined;
-  if (!file || !info?.isFile()) {
-    response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-    response.end("Not found");
-    return;
-  }
-  const modified = info.mtime.toUTCString();
-  const headers = {
-    ...(await headersFor(path)),
-    "Content-Type": contentTypes[extname(file)] ?? "application/octet-stream",
-    // A bundle keeps its name across builds, so the browser checks it again
-    // at each load.
-    "Cache-Control": "no-cache",
-    "Last-Modified": modified,
-  };
-  if (request.headers["if-modified-since"] === modified) {
-    response.writeHead(304, headers).end();
-    return;
-  }
-  response.writeHead(200, { ...headers, "Content-Length": info.size });
-  if (request.method === "HEAD") {
-    response.end();
-    return;
-  }
-  await pipeline(createReadStream(file), response);
-}
-
-createServer((request, response) => {
-  handle(request, response).catch((error: unknown) => {
-    console.error(error);
-    if (!response.headersSent) response.writeHead(500);
-    response.end();
+export async function nodeAsset(
+  request: Pick<IncomingMessage, "url" | "method" | "headers">,
+  root = publicDir,
+) {
+  // Match the raw target before URL normalization can turn a dot segment,
+  // encoded separator, or a second leading slash into a different route.
+  const path = request.url?.split("?", 1)[0] ?? "";
+  return deliver(request.method, nodeFile(path), request.headers["if-none-match"], async (target) => {
+    const file = join(root, target);
+    let info;
+    try {
+      info = await stat(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return 404;
+      throw error;
+    }
+    if (!info.isFile()) return 404;
+    return {
+      bytes: await readFile(file),
+      headers: {
+        ...(target.startsWith("/app/") ? await headersFor(root, path) : {}),
+        "Content-Type": contentTypes[extname(target)] ?? "application/octet-stream",
+        "Last-Modified": info.mtime.toUTCString(),
+      },
+    };
   });
-}).listen(port, host, () => {
-  console.log(`RefRef assets: http://localhost:${port} (from ${publicDir})`);
-});
+}
+
+if (import.meta.main) {
+  const port = Number(process.env.PORT ?? 3005);
+  const host = process.env.HOST ?? "0.0.0.0";
+  createServer((request, response) => {
+    nodeAsset(request).then(({ status, headers, body }) => {
+      response.writeHead(status, headers).end(body);
+    }).catch(() => {
+      console.error("Asset request failed");
+      if (!response.headersSent) response.writeHead(500);
+      response.end();
+    });
+  }).listen(port, host, () => {
+    console.log("RefRef assets server listening");
+  });
+}

@@ -1,0 +1,12 @@
+name = "refref-classic-assets"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+workers_dev = false
+preview_urls = false
+
+[assets]
+directory = "./public/classic"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+not_found_handling = "none"
