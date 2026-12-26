@@ -5,7 +5,13 @@ export default defineConfig({
   test: {
     maxWorkers: "25%",
     projects: [
-      { test: { name: "unit", include: ["src/**/*.test.ts"] } },
+      {
+        test: {
+          name: "unit",
+          include: ["src/**/*.test.ts", "test/*.test.ts"],
+          exclude: ["test/*.integration.test.ts"],
+        },
+      },
       {
         test: {
           name: "db",
