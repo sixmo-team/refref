@@ -11,7 +11,7 @@ export async function publishFixture(db: DBType, projectId: string, programId: s
     id: `${programId}-rule-${index}`, priority: index, type: "cash", origin: "template" as const,
     config: { amountMinor, evidence: "private-review" },
   }));
-  const economics = { calculationVersion: 1, currency: "RUB", basis: "payable_amount", actorId: actor };
+  const economics = { calculationVersion: 1, currency: "RUB", basis: "payable_amount", validityDays: 30, actorId: actor };
   await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
   const [program] = await db.insert(p.program).values({
     id: programId, projectId, templateId, name: "Readers", status: "active", mode: "frozen",

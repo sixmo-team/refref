@@ -16,6 +16,7 @@ const publication = { termsId: id, publishedAt: date, version: z.int().positive(
 export const portalLegacyEconomics = z.object({
   calculationVersion: z.int().optional(), currency: text.optional(), basis: text.nullable().optional(),
   firstPaidOnly: z.boolean().optional(), buyerDiscount: buyerDiscountSpecSchema.optional(),
+  validityDays: z.int().positive().nullable().optional(),
   commission: frozenCommissionSchema.optional(),
   // An invalid offer must not be accepted as a partial legacy snapshot.
   usage: z.never().optional(), accessGrant: z.never().optional(), buyerOffer: z.never().optional(),
@@ -61,7 +62,7 @@ export const portalContracts = {
     response: z.object({
       projectId: id,
       programs: z.array(z.object({
-        ...program, status: text, codes: z.array(code),
+        ...program, status: text, canActivateCodes: z.boolean(), codes: z.array(code),
         acceptances: z.array(z.object({ ...publication, acceptedAt: date })),
       })),
     }),

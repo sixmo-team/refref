@@ -64,6 +64,7 @@ it("uses the session alone, never a full-access API key, active workspace, or su
   expect(publicRules.headers["cache-control"]).toBe("private, no-store");
   expect(publicRules.body).not.toMatch(/publishedBy|actorId|private-review|evidence|approvedBy/);
   expect(publicRules.json()).toMatchObject({ termsId, effectiveRules: [{ config: { amountMinor: 70 } }, { config: { amountMinor: 30 } }] });
+  expect(publicRules.json().economics).toEqual({ calculationVersion: 1, currency: "RUB", basis: "payable_amount", validityDays: 30 });
   expect((await join(keyOnly)).statusCode).toBe(401);
   expect((await app.inject({ url: `${root}/memberships`, headers: keyOnly })).statusCode).toBe(401);
   expect((await join({ ...a, origin: "https://foreign.test" })).statusCode).toBe(403);
@@ -102,7 +103,8 @@ it("uses the session alone, never a full-access API key, active workspace, or su
   expect((await toggle(winner, false)).statusCode).toBe(200);
   expect((await toggle(winner, true)).statusCode).toBe(409);
   expect((await rules(termsId)).statusCode).toBe(404);
-  expect((await rules(termsId, keyOnly)).statusCode).toBe(404);
+  expect((await rules(termsId, keyOnly)).statusCode).toBe(403);
+  expect((await rules(termsId, { "x-api-key": keyOnly["x-api-key"] })).statusCode).toBe(404);
   expect((await rules(termsId, staff)).statusCode).toBe(200);
   await db.delete(schema.workspaceMember).where(eq(schema.workspaceMember.userId, staff["x-refref-user"]));
   expect((await rules(termsId, staff)).statusCode).toBe(404);

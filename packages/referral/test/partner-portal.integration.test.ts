@@ -91,6 +91,8 @@ it("serializes a reviewed join with publication, keeps the first code and lets o
   expect(first).toMatchObject({ programId, code: "blog10", isActive: true });
   if (typeof first === "string") throw new Error("Join failed");
   const extra = (code: string) => run(user, "createCode", { programId, code });
+  const summary = () => run(user, "summary", { projectId });
+  expect(await summary()).toMatchObject({ programs: [{ programId, canActivateCodes: true }] });
   const [a, b] = await Promise.all([extra("Video10"), extra("video10")]);
   expect(a).toMatchObject({ code: "video10", isActive: true });
   expect(a).toEqual(b);
@@ -101,6 +103,7 @@ it("serializes a reviewed join with publication, keeps the first code and lets o
     await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
   } finally { await gate.release(); }
   expect(await stale).toBe("conflict");
+  expect(await summary()).toMatchObject({ programs: [{ programId, canActivateCodes: false }] });
   expect(await run(user, "participation", { programId })).toMatchObject({
     state: "join", codes: [first, a], suggestedCode: null, rules: { termsId: nextId },
   });
@@ -117,9 +120,10 @@ it("serializes a reviewed join with publication, keeps the first code and lets o
   expect(await extra("BLOG10")).toEqual({ ...first, isActive: false });
   expect(await toggle(true)).toEqual(first);
   expect(await extra("more10")).toMatchObject({ code: "more10" });
-  expect(await run(user, "summary", { projectId })).toMatchObject({ programs: [{ programId,
+  expect(await summary()).toMatchObject({ programs: [{ programId, canActivateCodes: true,
     acceptances: [{ termsId: nextId, acceptedAt: expect.any(Date) }, { termsId, acceptedAt: expect.any(Date) }] }] });
   await db.update(p.program).set({ status: "paused", revision: 3 }).where(eq(p.program.id, programId));
+  expect(await summary()).toMatchObject({ programs: [{ programId, canActivateCodes: false }] });
   expect(await run(user, "participation", { programId })).toMatchObject({ state: "joined" });
   expect(await toggle(false)).toEqual({ ...first, isActive: false });
   expect(await toggle(true)).toBe("forbidden");

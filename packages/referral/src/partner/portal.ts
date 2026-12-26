@@ -51,7 +51,7 @@ async function summary(tx: Transaction, userId: string, { projectId }: PortalReq
   function program({ programId, programName, status }: { programId: string; programName: string; status: string }) {
     let row = programs.get(programId);
     if (!row) {
-      row = { programId, programName, status, codes: [], acceptances: [] };
+      row = { programId, programName, status, canActivateCodes: false, codes: [], acceptances: [] };
       programs.set(programId, row);
     }
     return row;
@@ -59,6 +59,21 @@ async function summary(tx: Transaction, userId: string, { projectId }: PortalReq
   for (const row of codes) program(row).codes.push({ codeId: row.codeId, programId: row.programId, code: row.code, isActive: row.isActive });
   for (const row of history) program(row).acceptances.push({ termsId: row.termsId, version: row.version,
     acceptedAt: row.acceptedAt, publishedAt: row.publishedAt });
+  if (history.length) {
+    // A previous acceptance is not permission. Re-use the write-side review
+    // and fingerprint checks once per active program, not once per code.
+    const live = await tx.select({ program: p.program }).from(p.program)
+      .innerJoin(schema.project, eq(schema.project.id, p.program.projectId))
+      .where(and(eq(p.program.projectId, projectId), eq(schema.project.environment, "live"),
+        eq(p.program.status, "active"), inArray(p.program.id, [...programs.keys()])));
+    const now = await serverNow(tx);
+    for (const { program } of live) {
+      const row = programs.get(program.id)!;
+      if (!row.acceptances.length || !activeAt(program, now)) continue;
+      const current = await currentTermsId(tx, program);
+      row.canActivateCodes = row.acceptances.some(item => item.termsId === current);
+    }
+  }
   return { projectId, programs: [...programs.values()] };
 }
 
