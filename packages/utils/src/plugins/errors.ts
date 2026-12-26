@@ -18,6 +18,7 @@ import {
 import type { AppsV1ErrorCode } from "@refref/api-contracts/apps/v1";
 import type { V1ErrorCode } from "@refref/api-contracts/v1";
 import { createId } from "@refref/id";
+import { logCause } from "../logger.js";
 
 type ErrorSender<Code extends ApiErrorCode> = (
   reply: FastifyReply,
@@ -104,55 +105,6 @@ export const sendV1ReferralError = referralErrorSender(v1ReferralCodes);
 /** Sends a `ReferralError` of a Console operation. */
 export const sendAppsV1ReferralError = referralErrorSender(appsV1ReferralCodes);
 
-/** The properties of a database error that hold its SQL text or its values. */
-const sqlProperties = new Set([
-  "query",
-  "parameters",
-  "params",
-  "args",
-  "types",
-]);
-/** A Drizzle query failure gives its SQL text and its values in its message. */
-const failedQuery = /Failed query: [\s\S]*?\nparams: [^\n]*/g;
-/** Removes the SQL text and the parameters of a failed Drizzle query. */
-export const withoutSql = (text: string) =>
-  text.replace(
-    failedQuery,
-    "Failed query (its SQL text and parameters are not logged)",
-  );
-
-/**
- * A copy of an error for the log, under the `err` key that the Pino error
- * serializer reads, so the type, the message, the stack, and the other
- * fields stay. It leaves out the SQL text and the parameters of a database
- * error, in the error and in its causes: they can hold personal data or
- * secrets.
- */
-function loggableError(error: unknown, depth = 0): unknown {
-  if (!(error instanceof Error) || depth > 8) return error;
-  const copy = Object.create(Object.getPrototypeOf(error) as object) as Record<
-    string,
-    unknown
-  >;
-  for (const [key, value] of Object.entries(error))
-    if (!sqlProperties.has(key)) copy[key] = value;
-  const field = (value: unknown) => ({
-    value,
-    writable: true,
-    configurable: true,
-  });
-  Object.defineProperties(copy, {
-    message: field(withoutSql(error.message)),
-    stack: field(
-      error.stack === undefined ? undefined : withoutSql(error.stack),
-    ),
-    ...(error.cause !== undefined && {
-      cause: field(loggableError(error.cause, depth + 1)),
-    }),
-  });
-  return copy;
-}
-
 function handleError(
   error: FastifyError,
   request: FastifyRequest,
@@ -161,9 +113,8 @@ function handleError(
   const status = error.statusCode;
   const refused = status !== undefined && status >= 400 && status < 500;
   // A refused request is not a server failure.
-  if (refused)
-    request.log.info({ err: loggableError(error) }, "Request refused");
-  else request.log.error({ err: loggableError(error) }, "Request failed");
+  if (refused) request.log.info({ err: logCause(error) }, "Request refused");
+  else request.log.error({ err: logCause(error) }, "Request failed");
   // A request that its route schema refuses. Each issue gets its dotted
   // input path, as `apiErrorDetails` gives it; the root path is "".
   if (error.code === "FST_ERR_VALIDATION" && error.validation)

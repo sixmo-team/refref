@@ -1,3 +1,4 @@
+import { originSchema } from "@refref/types";
 import { logLevels } from "@refref/utils";
 import { z } from "zod";
 
@@ -9,6 +10,9 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   HOST: z.string().default("0.0.0.0"),
   LOG_LEVEL: z.enum(logLevels).default("info"),
+  PARTNER_ORIGIN: originSchema.optional(),
+  REFERRAL_HOST_URL: originSchema.optional(),
+  TRUST_PROXY: z.enum(["false", "true"]).default("false").transform((value) => value === "true"),
   // A scheme check only: postgres.js also accepts multi-host and Unix-socket
   // URLs, which a strict URL parser rejects.
   DATABASE_URL: z
@@ -30,7 +34,13 @@ export function parseEnv(source: NodeJS.ProcessEnv): ReferEnv {
     Object.entries(source).filter(([, value]) => value !== ""),
   );
   const result = envSchema.safeParse(values);
-  if (result.success) return result.data;
+  if (result.success) {
+    const { NODE_ENV, PARTNER_ORIGIN: partner, REFERRAL_HOST_URL: native } = result.data;
+    if (partner && (!native || native === partner || (NODE_ENV === "production" &&
+        (!partner.startsWith("https://") || !native.startsWith("https://")))))
+      throw new Error("PARTNER_ORIGIN requires a distinct REFERRAL_HOST_URL");
+    return result.data;
+  }
   const problems = result.error.issues.map(({ path, message }) => {
     const name = String(path[0]);
     return values[name] === undefined

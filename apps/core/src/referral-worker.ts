@@ -10,6 +10,7 @@ import {
 } from "@refref/referral";
 import { Effect } from "effect";
 import type { FastifyBaseLogger } from "fastify";
+import { logCause } from "@refref/utils";
 
 /**
  * One bounded pass per Project; state and retry deadlines live in PostgreSQL.
@@ -42,12 +43,9 @@ export async function drainReferralWork(
         );
         // A failed item is recorded for retry and does not stop its batch.
         for (const failure of counts.failures) {
-          if (!logger)
-            throw new Error(
-              `Referral queue item ${failure.id} failed:\n${failure.cause}`,
-            );
+          if (!logger) throw new Error("Referral queue item failed");
           logger.error(
-            { projectId: project.id, itemId: failure.id, cause: failure.cause },
+            { cause: logCause(failure.cause) },
             "Referral queue item failed",
           );
         }
@@ -55,7 +53,7 @@ export async function drainReferralWork(
         // A failed transaction leaves durable work eligible for the next pass.
         if (!logger) throw error;
         logger.error(
-          { error, projectId: project.id },
+          { error: logCause(error) },
           "Referral worker batch failed",
         );
       }
@@ -65,10 +63,13 @@ export async function drainReferralWork(
     // A failed attempt waits for its backoff in its delivery row.
     const { failures } = await processWebhookBatch(db, webhookTransport);
     for (const failure of failures)
-      logger?.error(failure, "Webhook delivery settle failed");
+      logger?.error(
+        { cause: logCause(failure.cause) },
+        "Webhook delivery settle failed",
+      );
   } catch (error) {
     if (!logger) throw error;
-    logger.error({ error }, "Webhook delivery pass failed");
+    logger.error({ error: logCause(error) }, "Webhook delivery pass failed");
   }
 }
 
@@ -85,7 +86,7 @@ export function startReferralWorker(
   const run = () => {
     current = drainReferralWork(db, logger, webhookTransport)
       .catch((error: unknown) => {
-        logger.error({ error }, "Referral worker discovery failed");
+        logger.error({ error: logCause(error) }, "Referral worker discovery failed");
       })
       .finally(() => {
         if (!stopped) {

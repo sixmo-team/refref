@@ -26,6 +26,7 @@ export async function buildApp(options: {
 
   const app = Fastify({
     ...errorServerOptions,
+    trustProxy: env.TRUST_PROXY,
     logger: loggerOptions(env.LOG_LEVEL),
   });
 

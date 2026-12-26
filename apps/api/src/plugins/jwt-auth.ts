@@ -48,9 +48,9 @@ async function widgetTokenUser(
     sendV1Error(reply, "AUTH_REQUIRED", message);
     return undefined;
   };
-  const reject = (reason: string, message: string, programId?: string) => {
+  const reject = (reason: string, message: string) => {
     request.log.warn(
-      { event: "widget.auth_rejected", reason, programId },
+      { event: "widget.auth_rejected", reason },
       "Widget authentication rejected",
     );
     return refuse(message);
@@ -99,19 +99,11 @@ async function widgetTokenUser(
       return reject(
         "unknown_program",
         "Invalid program or project not configured",
-        programId,
       );
     }
 
     if (!secret.clientSecret) {
-      request.log.error(
-        {
-          programId,
-          projectId: secret.projectId,
-          workspaceId: secret.workspaceId,
-        },
-        "Project secret not found",
-      );
+      request.log.error("Project secret not found");
       return refuse("Invalid program or project not configured");
     }
 

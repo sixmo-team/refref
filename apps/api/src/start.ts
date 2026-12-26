@@ -1,3 +1,4 @@
+import { logCause } from "@refref/utils";
 import { buildApp } from "./app.js";
 import { parseEnv, type ApiEnv } from "./env.js";
 
@@ -16,7 +17,7 @@ export const start = async (source: NodeJS.ProcessEnv) => {
 
     await app.listen({ port: env.PORT, host: env.HOST });
 
-    app.log.info(`Server listening on ${env.HOST}:${env.PORT}`);
+    app.log.info("Server listening");
 
     // A signal drains the server, which also closes the database connection.
     for (const signal of ["SIGINT", "SIGTERM"] as const)
@@ -25,9 +26,7 @@ export const start = async (source: NodeJS.ProcessEnv) => {
         void app.close().then(() => process.exit(0));
       });
   } catch (err) {
-    // The stack only: other properties of an error can hold a secret, for
-    // example the `input` URL of an invalid DATABASE_URL.
-    console.error(err instanceof Error ? (err.stack ?? err.message) : err);
+    console.error("Server startup failed", logCause(err));
     process.exit(1);
   }
 };

@@ -1,3 +1,4 @@
+import { logCause } from "@refref/utils";
 import { buildApp } from "./app.js";
 import { parseEnv, type CoreEnv } from "./env.js";
 
@@ -22,9 +23,7 @@ export const start = async (source: NodeJS.ProcessEnv) => {
         void app.close().then(() => process.exit(0));
       });
   } catch (err) {
-    // The stack only: other properties of an error can hold a secret, for
-    // example the `input` URL of an invalid DATABASE_URL.
-    console.error(err instanceof Error ? (err.stack ?? err.message) : err);
+    console.error("Server startup failed", logCause(err));
     process.exit(1);
   }
 };

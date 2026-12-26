@@ -30,11 +30,13 @@ describe("core startup", () => {
     // The scheme check passes, but postgres.js cannot parse the port. Its
     // URL error holds the full URL in the `input` property.
     await start({
+      NODE_ENV: "test",
+      REFREF_MAIL_TRANSPORT: "capture",
       DATABASE_URL: "postgres://refref:s3cret-pw@db.example:99999/refref",
     });
 
     expect(exit.mock.calls).toEqual([[1]]);
-    expect(output.join("\n")).toContain("Invalid URL");
+    expect(output.join("\n")).toContain("ERR_INVALID_URL");
     expect(output.join("\n")).not.toContain("s3cret-pw");
   });
 });

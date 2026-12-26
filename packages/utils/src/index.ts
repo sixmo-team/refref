@@ -2,6 +2,7 @@ export {
   logLevels,
   loggerOptions,
   serializeRequest,
+  logCause,
   type LogLevel,
 } from "./logger.js";
 // Export plugins
@@ -14,7 +15,6 @@ export {
   sendAppsV1ReferralError,
   sendV1Error,
   sendV1ReferralError,
-  withoutSql,
 } from "./plugins/errors.js";
 export {
   clientAddressKey,

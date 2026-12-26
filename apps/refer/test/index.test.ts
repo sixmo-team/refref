@@ -34,7 +34,7 @@ describe("redirect service startup", () => {
     });
 
     expect(exit.mock.calls).toEqual([[1]]);
-    expect(output.join("\n")).toContain("Invalid URL");
+    expect(output.join("\n")).toContain("ERR_INVALID_URL");
     expect(output.join("\n")).not.toContain("s3cret-pw");
   });
 });

@@ -21,7 +21,7 @@ const db = {
   query: { project: { findMany: vi.fn() } },
   transaction: (work: (tx: object) => Promise<unknown>) => work({}),
 } as unknown as DBType;
-const transport = { allowPrivateTargets: false };
+const transport = { allowPrivateTargets: false, allowedOrigins: new Set<string>([]) };
 const counts = (finalized = 0) => ({
   finalized,
   pending: 0,
@@ -75,7 +75,7 @@ describe("durable referral worker lifecycle", () => {
     webhooks.mockRejectedValueOnce(new Error("down"));
     await drainReferralWork(db, logger, transport);
     expect(logger.error).toHaveBeenCalledWith(
-      { error: new Error("down") },
+      { error: { type: "Error" } },
       "Webhook delivery pass failed",
     );
     // A settle that failed is logged; the pass goes on.
@@ -86,7 +86,7 @@ describe("durable referral worker lifecycle", () => {
     });
     await drainReferralWork(db, logger, transport);
     expect(logger.error).toHaveBeenCalledWith(
-      { deliveryId: "whd_a", cause: "Error: lock" },
+      { cause: { type: "string" } },
       "Webhook delivery settle failed",
     );
   });
@@ -133,7 +133,7 @@ describe("durable referral worker lifecycle", () => {
     const logger = { error: vi.fn() };
     await drainReferralWork(db, logger, transport);
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
-      { projectId: "project-a", itemId: "event-broken", cause: "Error: boom" },
+      { cause: { type: "string" } },
       "Referral queue item failed",
     );
     expect(reward).toHaveBeenCalledTimes(1);
@@ -142,7 +142,7 @@ describe("durable referral worker lifecycle", () => {
   it("throws a failed item without a logger and stops draining", async () => {
     attribution.mockReturnValue(Effect.succeed(failedItem()));
     await expect(drainReferralWork(db, undefined, transport)).rejects.toThrow(
-      "Referral queue item event-broken failed:\nError: boom",
+      "Referral queue item failed",
     );
     expect(reward).not.toHaveBeenCalled();
     expect(adjustment).not.toHaveBeenCalled();

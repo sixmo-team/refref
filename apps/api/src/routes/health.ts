@@ -7,7 +7,7 @@ export default async function healthRoutes(fastify: FastifyInstance) {
 }
 
 async function healthHandler(request: FastifyRequest, reply: FastifyReply) {
-  const checks: Record<string, { ok: boolean; error?: string }> = {
+  const checks: Record<string, { ok: boolean }> = {
     api: { ok: true },
   };
 
@@ -16,10 +16,8 @@ async function healthHandler(request: FastifyRequest, reply: FastifyReply) {
     await request.db.execute(sql`SELECT 1`);
     checks.database = { ok: true };
   } catch (error) {
-    checks.database = {
-      ok: false,
-      error: error instanceof Error ? error.message : "Unknown error",
-    };
+    request.log.error({ error }, "Database health check failed");
+    checks.database = { ok: false };
   }
 
   const allOk = Object.values(checks).every((check) => check.ok);

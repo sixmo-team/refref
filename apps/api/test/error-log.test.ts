@@ -2,19 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
-import { errorServerOptions, errorsPlugin } from "@refref/utils";
+import { errorServerOptions, errorsPlugin, loggerOptions } from "@refref/utils";
 
-/**
- * The error log of `errorsPlugin` of `@refref/utils`: each failure is logged
- * under `err`, the key of the Pino error serializer, with its type, message,
- * and stack, and without the SQL text and the parameters of a database error.
- */
+// Raw errors must stay private even if a consumer uses its own log stream.
 const logLine = z.object({
   level: z.number(),
   msg: z.string(),
-  err: z
-    .object({ type: z.string(), message: z.string(), stack: z.string() })
-    .loose(),
+  err: z.object({ type: z.string() }).loose(),
 });
 
 let app: FastifyInstance | undefined;
@@ -26,7 +20,7 @@ async function logOf(failure: () => never, url = "/fail") {
   const lines: string[] = [];
   app = Fastify({
     ...errorServerOptions,
-    logger: { level: "info", stream: { write: (line) => lines.push(line) } },
+    logger: { ...loggerOptions("info"), stream: { write: (line) => lines.push(line) } },
   });
   await app.register(errorsPlugin);
   app.get("/fail", () => failure());
@@ -47,19 +41,25 @@ async function logOf(failure: () => never, url = "/fail") {
 }
 
 describe("error log", () => {
-  it("keeps the type, message, and stack of a failure under err", async () => {
-    const { line } = await logOf(() => {
-      throw new RangeError("The ledger does not balance.");
+  it("keeps a safe validation count when the error hook and Pino both sanitize", async () => {
+    const { line, text } = await logOf(() => {
+      throw Object.assign(new Error("private message"), {
+        name: "ZodError", issues: [{ path: ["email"], input: "private@example.test" }],
+      });
+    });
+    expect(line.err).toEqual({ type: "ZodError", issueCount: 1 });
+    expect(text).not.toMatch(/private message|private@example|email/);
+  });
+  it("keeps the class without a message, payload or stack", async () => {
+    const { line, text } = await logOf(() => {
+      throw new RangeError("private@example.test", { cause: "canary-cause" });
     });
     expect(line).toMatchObject({
       level: 50,
       msg: "Request failed",
-      err: { type: "RangeError", message: "The ledger does not balance." },
+      err: { type: "RangeError", cause: { type: "string" } },
     });
-    expect(line.err.stack).toContain(
-      "RangeError: The ledger does not balance.",
-    );
-    expect(line.err.stack).toContain("error-log.test");
+    expect(text).not.toMatch(/canary-|private@example|error-log.test/);
   });
 
   it("logs no SQL text or parameters of a database error or its cause", async () => {
@@ -82,18 +82,8 @@ describe("error log", () => {
         cause,
       );
     });
-    expect(line.err).toMatchObject({
-      type: "DrizzleQueryError",
-      message: expect.stringContaining(
-        "Failed query (its SQL text and parameters are not logged)",
-      ) as unknown,
-    });
-    expect(line.err.message).toContain("participant_external_unique");
-    expect(line.err.stack).toContain(
-      "Failed query (its SQL text and parameters are not logged)",
-    );
-    expect(line.err.stack).toContain("error-log.test");
-    for (const secret of ["ext_secret_42", "external_id", "set "])
+    expect(line.err).toMatchObject({ type: "DrizzleQueryError" });
+    for (const secret of ["ext_secret_42", "external_id", "set ", "participant_external_unique", "stack"])
       expect(text).not.toContain(secret);
     expect(line.err).not.toHaveProperty("query");
     expect(line.err).not.toHaveProperty("params");
@@ -106,7 +96,7 @@ describe("error log", () => {
     expect(line).toMatchObject({
       level: 30,
       msg: "Request refused",
-      err: { message: "body must have required property 'name'" },
+      err: { code: "FST_ERR_VALIDATION", status: 400 },
     });
   });
 });
