@@ -1,9 +1,12 @@
+import { env } from "node:process";
+import { isBuiltInEventType, sdkApiBase } from "@refref/types";
 import {
   eventIntakeMember,
   identifyMember,
   identifyResponseSchema,
   trackResponseSchema,
   v1ErrorSchema,
+  type CommonEventIntake,
   type identifySchema,
   type PurchaseEventIntake,
   type SignupEventIntake,
@@ -55,18 +58,20 @@ export class RefRefAPIClient {
     private readonly apiKey: string,
     apiUrl: string,
   ) {
-    this.apiUrl = apiUrl.replace(/\/$/, "");
+    if (!apiKey?.trim()) throw new TypeError("RefRef API key is required");
+    this.apiUrl = sdkApiBase(apiUrl, env.NODE_ENV !== "production");
   }
-  private async attempt<T>(path: string, body: unknown, schema: z.ZodType<T>) {
+  private async attempt<T>(path: string, body: string, schema: z.ZodType<T>) {
     let response: Response;
     try {
       response = await fetch(`${this.apiUrl}${path}`, {
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           "X-Api-Key": this.apiKey,
         },
-        body: JSON.stringify(body),
+        body,
         signal: AbortSignal.timeout(attemptTimeoutMs),
       });
     } catch (error) {
@@ -94,9 +99,10 @@ export class RefRefAPIClient {
     body: unknown,
     schema: z.ZodType<T>,
   ): Promise<T> {
+    const json = JSON.stringify(body);
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.attempt(path, body, schema);
+        return await this.attempt(path, json, schema);
       } catch (error) {
         const delay = retryDelaysMs[attempt];
         if (delay === undefined || !transient(error)) throw error;
@@ -117,6 +123,12 @@ export class RefRefAPIClient {
   }
   trackPurchase(payload: PurchaseIntake) {
     return this.track({ ...payload, type: "purchase" });
+  }
+  /** A tenant-defined custom_* fact, with its own stable sourceEventId. */
+  async trackCustomEvent(input: CommonEventIntake) {
+    if (isBuiltInEventType(input.type))
+      throw new TypeError("Use trackSignup or trackPurchase for built-in events");
+    return this.track(input);
   }
   /** `POST /v1/identify`. */
   async identify(body: IdentifyInput) {

@@ -31,7 +31,7 @@ interface CommonOptions {
   /** Called when a call to RefRef fails after its retries, or when the
    * resolver throws (then `delivery` is undefined). Sign-up never fails for
    * RefRef. Keep `delivery` to send it again later with
-   * `RefRefAPIClient.deliver`. The default logs the error. */
+   * `RefRefAPIClient.deliver`. The default logs only the failed operation. */
   onError?(error: unknown, delivery?: RefRefDelivery): void | Promise<void>;
 }
 interface PersonOptions {

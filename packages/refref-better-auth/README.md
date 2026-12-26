@@ -4,13 +4,15 @@ The RefRef plugin for [Better Auth](https://www.better-auth.com). It sends the s
 
 The setup guide is [refref.ai/docs/platform/better-auth](https://refref.ai/docs/platform/better-auth).
 
+This is the **native** protocol. For an installed classic site using a product, `refref-refcode`, `refref_refcode`, or a `/tracking` gateway, use `@refref/better-auth` instead. Do not install two automatic signup hooks or send a manual signup for the same creation. Neither client switches protocols or uses a hosted default. Set `REFREF_API_URL` to your own native API base (for example `https://api.example.org`), not to a browser-provided URL. Base paths are preserved. No URL credentials, query, fragment or redirects are allowed. Use HTTPS in production; HTTP is only for local development or isolated tests on loopback or a private IPv4 address.
+
 ## Install
 
 ```bash
 npm install @refrefhq/better-auth
 ```
 
-`better-auth` 1.7.6 or later is a peer dependency. Node.js `^20.19.0 || >=22.12.0` is required.
+`better-auth` `^1.7.32` is a peer dependency. Node.js `^20.19.0 || >=22.12.0` is required.
 
 ## Use
 
@@ -90,9 +92,30 @@ await fetch("/api/auth/refref/handle", { method: "POST" });
 - Each call is tried up to three times when it gets no response, a timeout (3 seconds), a 429, or a 5xx status, after 100 ms and 400 ms. Every call is safe to repeat: a handle is identified once, a reference resolves once, and a repeated signup converges.
 - An identification that RefRef refuses with 404 or 409 (a cookie value that is not a handle of the Project, a handle that is already identified, or an expired reference) identifies nothing and is no error. On a signup, RefRef answers with `identified: false` instead.
 - A signup never waits for a later identification. So when the resolve of a reference fails after its retries, the plugin does not send the signup of that moment: `onError` gets the `identify` delivery and then the `signup` delivery, with the same error. Send them again in that order, so the signup sees the starting browser's click.
-- `onError(error, delivery)` gets every other failure. The default logs it with the Better Auth logger. `error` is a `RefRefAPIError` with `status` and `code` of the [error body](https://refref.ai/docs/api#errors) when RefRef answered. Keep `delivery` to send it again later with `RefRefAPIClient.deliver(delivery)`. When the resolver throws, `delivery` is undefined. This plugin is not a durable outbox.
+- `onError(error, delivery)` gets every other failure. The default logs only the failed operation, not the exception or delivery. Keep callbacks equally private. `error` is a `RefRefAPIError` with `status` and `code` for a refused call. Keep `delivery` to send it again later with `RefRefAPIClient.deliver(delivery)`. When the resolver throws, `delivery` is undefined. This plugin is not a durable outbox.
 
 `RefRefAPIClient` also sends a canonical purchase with `trackPurchase` (`type: "purchase"`, exact integer minor units) and an identification with `identify` ([`POST /v1/identify`](https://refref.ai/docs/api)). It validates each body before it sends it.
+
+## Tenant-defined events
+
+Use `trackCustomEvent` for a configured `custom_*` type. The native endpoint is `POST /v1/track/events`; there is no singular `/track/event` route. Give each fact a stable `sourceEventId` and reuse its original occurrence time if redelivering it.
+
+```ts
+import { RefRefAPIClient } from "@refrefhq/better-auth";
+
+const client = new RefRefAPIClient(
+  process.env.REFREF_API_KEY!, process.env.REFREF_API_URL!,
+);
+export function joined(userId: string, membershipId: string, occurredAt: string) {
+  return client.trackCustomEvent({
+    projectId: process.env.REFREF_PROJECT_ID!,
+    type: "custom_joined",
+    sourceEventId: `joined:${membershipId}`,
+    participant: { kind: "individual", externalId: userId },
+    occurredAt,
+  });
+}
+```
 
 ## License
 

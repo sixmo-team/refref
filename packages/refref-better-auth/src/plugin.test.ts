@@ -640,6 +640,23 @@ describe("group-created milestone", () => {
 });
 
 describe("failures", () => {
+  it("keeps a failed error handler from failing sign-up or logging the payload", async () => {
+    stubFetch(() => json({ message: "private-body" }, 400));
+    const onError = vi.fn(async () => {
+      throw new Error("private-callback");
+    });
+    const { auth } = setup({ onError });
+    const logger = (await auth.$context).logger;
+    const log = vi.spyOn(logger, "error").mockImplementation(() => {});
+    try {
+      const { response } = await signUp(auth, browser("hdl_private"));
+      expect(response.user.email).toBe("ada@example.com");
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/private|ada@example/);
+    } finally {
+      log.mockRestore();
+    }
+  });
   it("retries a server error, and sign-up never fails for RefRef", async () => {
     let failures = 2;
     const calls = stubFetch((call) =>
@@ -728,6 +745,20 @@ describe("failures", () => {
 });
 
 describe("server-set handle cookie", () => {
+  it("never refreshes a handle from a classic referral code", async () => {
+    const { auth } = setup();
+    const response = await auth.handler(
+      new Request("http://localhost:3000/api/auth/refref/handle", {
+        method: "POST",
+        headers: browser(undefined, [
+          "refref-refcode=fresh",
+          "refref_refcode=old",
+        ]),
+      }),
+    );
+    expect(await response.json()).toEqual({ handle: null });
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
   it("sets the browser's handle again from the server, readable by the script", async () => {
     stubFetch();
     const { auth } = setup({ cookieDomain: "example.com" });

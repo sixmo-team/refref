@@ -25,6 +25,48 @@ const sentBody = (fetcher: ReturnType<typeof stub>, call = 0) =>
   JSON.parse(fetcher.mock.calls[call]?.[1].body as string) as unknown;
 
 describe("canonical API client", () => {
+  it.each([
+    "",
+    "/tracking",
+    "https:api.example",
+    "ftp://api.example",
+    "https://user:secret@api.example",
+    "https://api.example/?",
+    "https://api.example/#token",
+    "http://api.example",
+    "http://127.0.0.1.example",
+  ])("rejects unsafe credential destination %s", (base) => {
+    expect(() => new RefRefAPIClient("key", base)).toThrow();
+  });
+
+  it("does not allow even loopback HTTP in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      expect(() => new RefRefAPIClient("key", "http://127.0.0.1")).toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses only the selected base path for custom facts and retries", async () => {
+    const fetcher = stub(json({}, 503), json(tracked));
+    const tenant = new RefRefAPIClient("key", "https://api.example/tenant///");
+    const event = { ...fact, type: "custom_joined", sourceEventId: "joined:42" };
+    await expect(tenant.trackCustomEvent(event)).resolves.toEqual(tracked);
+    for (const [url, init] of fetcher.mock.calls) {
+      expect(url).toBe("https://api.example/tenant/v1/track/events");
+      expect(init.redirect).toBe("error");
+      expect(JSON.parse(init.body as string)).toEqual(event);
+    }
+    await expect(
+      tenant.trackCustomEvent({ ...event, type: "signup" }),
+    ).rejects.toThrow();
+    await expect(
+      tenant.trackCustomEvent({ ...event, sourceEventId: "" }),
+    ).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("sends the participant and the actor separately with backend-only credentials", async () => {
     const fetcher = stub(json(tracked));
     await client().trackSignup(fact);

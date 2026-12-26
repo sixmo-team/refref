@@ -162,12 +162,15 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
     error: unknown,
     delivery?: RefRefDelivery,
   ) => {
-    if (options.onError) await options.onError(error, delivery);
-    else
-      auth.logger.error(
-        `RefRef ${delivery?.operation ?? "resolveSignup"} failed`,
-        error,
-      );
+    if (options.onError) {
+      try {
+        await options.onError(error, delivery);
+        return;
+      } catch {
+        // A failed recovery handler must not fail the signup either.
+      }
+    }
+    auth.logger.error(`RefRef ${delivery?.operation ?? "resolveSignup"} failed`);
   };
   /** Sends one call, and gives its reported failure. A handle or reference
    * that RefRef does not take (unknown, identified to another participant,
