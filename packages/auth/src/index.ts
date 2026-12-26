@@ -120,6 +120,8 @@ const roles = {
  */
 const apiKeyConfiguration = {
   references: "organization",
+  // The issuer writes partner grants; browser creates and scope edits are refused below.
+  enableMetadata: true,
   keyExpiration: { maxExpiresIn: maxApiKeyDays },
   // No per-key rate limit: the Better Auth default of 10 requests a day
   // would reject a busy key as invalid.
@@ -994,6 +996,9 @@ export function getAuth(config: AuthConfig): Auth {
           throw new APIError("BAD_REQUEST", {
             message: "Create API keys in the RefRef Console.",
           });
+        if (ctx.path === "/api-key/update" && ctx.request && typeof body === "object" && body !== null &&
+            ("metadata" in body || "permissions" in body))
+          throw new APIError("BAD_REQUEST", { message: "API key scope cannot be changed." });
         if (ctx.path.startsWith("/organization/") || ctx.path.startsWith("/api-key/") || personalActions.has(ctx.path)) {
           const session = await getSessionFromCtx(ctx);
           if (session) {

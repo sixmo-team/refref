@@ -1,8 +1,25 @@
 import type { ParticipantRef } from "@refref/api-contracts/v1";
-import { partnerInstalled, partnerSchema as partner, type schema } from "@refref/coredb";
-import { and, eq, sql } from "drizzle-orm";
+import { partnerInstalled, partnerSchema as partner, schema, verifiedPerson } from "@refref/coredb";
+import type { PartnerGrant } from "@refref/types";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { participantByRef } from "../participants.js";
 import { apiSource, fail, type Transaction } from "../service.js";
+
+/** Both issuance and each operation require a current administrator of the
+ * admitted Project. A key, token or session never supplies a membership. */
+export async function partnerKeyMember(tx: Transaction, issuedBy: string, grant: PartnerGrant) {
+  if (!(await partnerInstalled(tx))) return false;
+  const { workspaceMember: member, project } = schema;
+  const [actor] = await tx.select({ id: member.id }).from(member)
+    .innerJoin(project, eq(project.workspaceId, member.workspaceId))
+    .innerJoin(partner.projectPolicy, eq(partner.projectPolicy.projectId, project.id))
+    .where(and(
+      eq(member.workspaceId, grant.workspaceId), eq(member.userId, issuedBy),
+      inArray(member.role, ["owner", "admin"]), eq(project.id, grant.projectId),
+      eq(project.environment, grant.environment),
+    )).for("share", { of: member });
+  return !!actor && await verifiedPerson(tx, issuedBy);
+}
 
 
 /** Within a transaction already authorized for this exact Project. A matching

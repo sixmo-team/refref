@@ -25,6 +25,7 @@ import widgetInitRoutes from "./routes/v1/widget/init.js";
 import captureRoutes from "./routes/v1/capture.js";
 import referralIntakeRoutes from "./routes/v1/referral-intake.js";
 import catalogRoutes from "./routes/v1/catalog.js";
+import partnerRoutes from "./routes/partner/index.js";
 import type { ApiEnv } from "./env.js";
 
 /**
@@ -106,6 +107,8 @@ export async function buildApp(options: {
 
   // Register OpenAPI spec route
   await app.register(openapiRoutes);
+
+  await app.register(partnerRoutes, { prefix: "/tracking/v1", env });
 
   // Register v1 API routes
   await app.register(

@@ -3,15 +3,18 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "@refref/auth";
+import { apiKeyIssueBase, partnerKeyRequest } from "@refref/api-contracts/v1";
+import { canIssuePartnerKey } from "@refref/referral";
 import {
   apiKeyAccess,
-  maxApiKeyDays,
   apiKeyPresetPermissions,
   apiKeyPresets,
   apiKeyResources,
   apiKeyStatements,
   knownApiKeyPermissions,
-  projectEnvironments,
+  partnerGrantSchema,
+  partnerKeyAccess,
+  partnerKeyStatements,
   type ProjectEnvironment,
 } from "@refref/types";
 
@@ -195,7 +198,7 @@ export default async function authRoutes(
     }
     const keys = await fastify.db
       .select({
-        id, name, configId, createdAt, expiresAt, lastRequest, start, permissions,
+        id, name, configId, createdAt, expiresAt, lastRequest, start, permissions, metadata: schema.apikey.metadata,
         // Date loses the last three digits of a PostgreSQL timestamp.
         at: sql<string>`to_char(${createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
       })
@@ -209,12 +212,18 @@ export default async function authRoutes(
     const nextCursor = hasMore && last
       ? Buffer.from(JSON.stringify({ organizationId, id: last.id, at: last.at })).toString("base64url")
       : undefined;
-    const items = keys.map(({ at: _at, permissions, start, ...row }) => {
-      const access = apiKeyAccess(permissions && jsonBody(Buffer.from(permissions)));
+    const items = keys.map(({ at: _at, permissions, metadata, start, ...row }) => {
+      const stored = permissions && jsonBody(Buffer.from(permissions));
+      const access = apiKeyAccess(stored);
+      const partner = metadata ? partnerKeyAccess({
+        id: row.id, configId: row.configId, referenceId: organizationId,
+        permissions: stored, metadata: jsonBody(Buffer.from(metadata)),
+      }) : undefined;
       return {
         ...row,
         start: start?.slice(0, 16) ?? null,
         permissions: access ? apiKeyStatements(access.permissions, access.projectIds) : null,
+        partnerGrant: partner?.grant,
       };
     });
     return { items, nextCursor };
@@ -222,11 +231,7 @@ export default async function authRoutes(
   // A scoped API key. Better Auth accepts key permissions only
   // from the server, so the Console creates keys here. Better Auth checks
   // that the session user may create keys in the Workspace (owner or admin).
-  const scopedKey = z.strictObject({
-    organizationId: z.string().min(1).max(128),
-    configId: z.enum(projectEnvironments),
-    name: z.string().trim().min(1).max(64),
-    expiresIn: z.int().min(86_400).max(maxApiKeyDays * 86_400).optional(),
+  const nativeKey = apiKeyIssueBase.extend({
     preset: z.enum(apiKeyPresets),
     // Only for the custom preset.
     permissions: z
@@ -235,6 +240,7 @@ export default async function authRoutes(
     // Absent: every Project of the environment, also later ones.
     projectIds: z.array(z.string().min(1).max(128)).min(1).max(200).optional(),
   });
+  const scopedKey = z.discriminatedUnion("preset", [nativeKey, partnerKeyRequest]);
   fastify.post("/api/auth/refref/api-keys", async (request, reply) => {
     reply.header("cache-control", privateNoStore);
     if (!consoleOrigins.includes(request.headers.origin ?? ""))
@@ -251,26 +257,27 @@ export default async function authRoutes(
           .join("; "),
       });
     const body = input.data;
-    const permissions =
-      body.preset === "custom"
+    let statements: { permissions: Record<string, string[]>; metadata?: Record<string, unknown> };
+    if (body.preset === "partner") {
+      const grant = partnerGrantSchema.safeParse({
+        workspaceId: body.organizationId, environment: body.configId,
+        projectId: body.projectId, programId: body.programId ?? null, actions: body.actions,
+      });
+      if (!grant.success)
+        return reply.code(400).send({ message: "Choose classic or actions for one program." });
+      if (!(await fastify.db.transaction(tx => canIssuePartnerKey(tx, session.user.id, grant.data))))
+        return reply.code(403).send({ message: "Partner key scope not allowed." });
+      statements = partnerKeyStatements(grant.data, session.user.id);
+    } else {
+      const permissions = body.preset === "custom"
         ? knownApiKeyPermissions(body.permissions ?? {})
         : apiKeyPresetPermissions[body.preset];
-    if (Object.keys(permissions).length === 0)
-      return reply
-        .code(400)
-        .send({ message: "Choose at least one permission." });
-    if (
-      body.projectIds &&
-      !(await projectsBelong(
-        fastify.db,
-        body.organizationId,
-        body.projectIds,
-        body.configId,
-      ))
-    )
-      return reply.code(400).send({
-        message: "Choose Projects of this Workspace and environment.",
-      });
+      if (Object.keys(permissions).length === 0)
+        return reply.code(400).send({ message: "Choose at least one permission." });
+      if (body.projectIds && !(await projectsBelong(fastify.db, body.organizationId, body.projectIds, body.configId)))
+        return reply.code(400).send({ message: "Choose Projects of this Workspace and environment." });
+      statements = { permissions: apiKeyStatements(permissions, body.projectIds ? [...new Set(body.projectIds)] : undefined) };
+    }
     try {
       const created = await auth.api.createApiKey({
         body: {
@@ -279,13 +286,12 @@ export default async function authRoutes(
           organizationId: body.organizationId,
           userId: session.user.id,
           ...(body.expiresIn && { expiresIn: body.expiresIn }),
-          permissions: apiKeyStatements(
-            permissions,
-            body.projectIds ? [...new Set(body.projectIds)] : undefined,
-          ),
+          ...statements,
         },
       });
-      return reply.code(200).send(created);
+      if (body.preset !== "partner") return reply.code(200).send(created);
+      const { id, key, name, configId, expiresAt, start } = created;
+      return reply.code(200).send({ id, key, name, configId, expiresAt, start });
     } catch (error) {
       const status =
         typeof error === "object" &&

@@ -1,3 +1,4 @@
+export * from "../partner/access";
 export * from "../partner/checkout";
 export * from "./custom-units";
 export * from "./enrollments";

@@ -4,9 +4,11 @@ import { apiKeyEnvironment, getAuth, type AuthConfig } from "@refref/auth";
 import {
   apiKeyAccess,
   type ApiKeyPermissions,
+  type PartnerAction,
   type ProjectEnvironment,
 } from "@refref/types";
 import { sendV1Error } from "@refref/utils";
+import { partnerKeyGuard } from "../routes/partner/keys.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -43,6 +45,9 @@ const betterAuthPlugin = fp(
       fastify.decorateRequest("apiKey", undefined);
     }
 
+    fastify.decorateRequest("partnerKey", undefined);
+    fastify.decorate("authenticatePartnerKey", (action: PartnerAction) => partnerKeyGuard(auth, action));
+
     // Create a reusable authentication hook
     fastify.decorate(
       "authenticateApiKey",
@@ -70,6 +75,10 @@ const betterAuthPlugin = fp(
           if (!result.valid || !result.key || !environment) {
             return sendV1Error(reply, "AUTH_REQUIRED", "Invalid API key");
           }
+          const { metadata, permissions } = result.key;
+          if ((metadata && typeof metadata === "object" && "partnerGrant" in metadata) ||
+              (permissions && typeof permissions === "object" && "partner" in permissions))
+            return sendV1Error(reply, "FORBIDDEN", "Partner keys cannot access native operations.");
           // A key made before scoped keys has no permissions.
           const access = apiKeyAccess(result.key.permissions);
           if (!access) {

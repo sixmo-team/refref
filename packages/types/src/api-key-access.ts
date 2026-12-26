@@ -92,6 +92,59 @@ export function knownApiKeyPermissions(
 
 const storedPermissions = z.record(z.string(), z.array(z.string()));
 
+export const partnerActions = [
+  "classic", "resolve", "purchase", "reserve", "bind", "settle", "release", "adjust",
+] as const;
+export type PartnerAction = (typeof partnerActions)[number];
+const exactId = z.string().min(1).max(200).refine(id => id.trim() !== "" && id !== allProjects);
+export const partnerGrantSchema = z.strictObject({
+  workspaceId: exactId,
+  environment: z.enum(projectEnvironments),
+  projectId: exactId,
+  programId: exactId.nullable(),
+  actions: z.array(z.enum(partnerActions)).min(1).max(partnerActions.length),
+}).refine(({ actions, programId }) =>
+  new Set(actions).size === actions.length &&
+  (actions.includes("classic") ? actions.length === 1 && programId === null : programId !== null),
+);
+export type PartnerGrant = z.infer<typeof partnerGrantSchema>;
+
+/** The issuer and scope are server-only. Neither is a Better Auth client field. */
+export function partnerKeyStatements(grant: PartnerGrant, issuedBy: string) {
+  return {
+    permissions: { [apiKeyProjectsField]: [grant.projectId], partner: grant.actions },
+    metadata: { partnerGrant: grant, issuedBy },
+  };
+}
+
+const partnerMetadata = z.strictObject({ partnerGrant: partnerGrantSchema, issuedBy: exactId });
+const partnerPermissions = z.strictObject({
+  [apiKeyProjectsField]: z.tuple([exactId]),
+  partner: z.array(z.enum(partnerActions)).min(1).max(partnerActions.length),
+});
+
+export interface PartnerKey {
+  id: string;
+  issuedBy: string;
+  grant: PartnerGrant;
+}
+
+/** Only after Better Auth verifies the key. A mixed or inconsistent record
+ * does not fall back to either a project-wide grant or native permissions. */
+export function partnerKeyAccess(key: {
+  id: string; configId: string; referenceId: string; permissions?: unknown; metadata?: unknown;
+}): PartnerKey | undefined {
+  const meta = partnerMetadata.safeParse(key.metadata);
+  const permissions = partnerPermissions.safeParse(key.permissions);
+  if (!meta.success || !permissions.success || !key.id) return;
+  const { partnerGrant: grant, issuedBy } = meta.data;
+  const { projects, partner } = permissions.data;
+  if (key.configId !== grant.environment || key.referenceId !== grant.workspaceId ||
+      projects[0] !== grant.projectId || partner.length !== grant.actions.length ||
+      !grant.actions.every(action => partner.includes(action))) return;
+  return { id: key.id, issuedBy, grant };
+}
+
 /** Better Auth uses days, the HTTP contract uses seconds. */
 export const maxApiKeyDays = 730;
 
@@ -103,6 +156,7 @@ export const apiKeyInventory = z.strictObject({
     name: z.string().nullable(),
     start: z.string().nullable(),
     permissions: storedPermissions.nullable(),
+    partnerGrant: partnerGrantSchema.optional(),
     createdAt: z.coerce.date(),
     expiresAt: z.coerce.date().nullable(),
     lastRequest: z.coerce.date().nullable(),
@@ -122,7 +176,7 @@ export function apiKeyAccess(
   | { projectIds?: readonly string[]; permissions: ApiKeyPermissions }
   | undefined {
   const parsed = storedPermissions.safeParse(stored ?? undefined);
-  if (!parsed.success) return undefined;
+  if (!parsed.success || "partner" in parsed.data) return undefined;
   const { [apiKeyProjectsField]: projects, ...rest } = parsed.data;
   if (!projects || projects.length === 0) return undefined;
   const permissions = knownApiKeyPermissions(rest);
