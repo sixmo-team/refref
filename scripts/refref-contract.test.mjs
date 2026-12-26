@@ -1,0 +1,319 @@
+// Default: Node built-ins and ephemeral loopback sockets ONLY. Select exactly
+// one admitted service profile with REFREF_BRIDGE_PROFILE=operator|hono|offer.
+import assert from "node:assert/strict";
+import { randomUUID as id } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import test from "node:test";
+import { frozenBoundary, offerReplays, operatorIsNotAProvider, runIsolated, verifyOffer, verifyPartnerLink } from "./partner-consumer.mjs";
+
+async function listen(t, respond) {
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push({ path: req.url, method: req.method, headers: req.headers, body: body && JSON.parse(body) });
+    const [status, value, headers] = respond(requests.at(-1), requests.length);
+    res.writeHead(status, { "content-type": "application/json", ...headers });
+    res.end(JSON.stringify(value));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  return { origin: `http://127.0.0.1:${server.address().port}`, requests };
+}
+
+const acceptedAt = "2026-01-02T00:00:00.000Z";
+const timestamp = "2026-01-03T00:00:00.000Z";
+const code = "abc123";
+const scope = () => ({ productId: id(), programId: id() });
+function frozen(basis = "payable_amount") {
+  const seller = scope();
+  const codeId = id(), referrerParticipantId = id(), orderId = id(), userId = id(), ruleId = id();
+  const config = {
+    schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer", conditions: { firstPaidOnly: true },
+    reward: { type: "cash", currency: "RUB", amount: 50, unit: "percent" },
+  };
+  const pricing = {
+    planCode: "standard", priceVersion: "v1", currency: "RUB", baseAmountMinor: 101, discountAmountMinor: 51,
+    payableAmountMinor: 50, buyerDiscountApplicable: true, buyerDiscountReason: null,
+  };
+  const referralSnapshot = {
+    schemaVersion: 1, calculationVersion: 1, firstPaidOnly: true, offerVersion: "f".repeat(64), acceptedAt,
+    attribution: { ...seller, codeId, codeValue: code, referrerParticipantId }, pricing,
+    buyerDiscount: { kind: "fixed", amountMinor: 51, minPurchaseAmountMinor: null },
+    commission: { basis, rules: basis ? [{ ruleId, priority: 1, config }] : [] },
+  };
+  const customer = { name: "Fixture", email: `${id()}@example.test` };
+  const purchase = { ...seller, timestamp, payload: { userId, orderId, customer, orderAmountMinor: 50, currency: "RUB", referralSnapshot } };
+  const reward = {
+    id: id(), ruleId, participantId: referrerParticipantId, type: "cash", currency: "RUB", config,
+    amountMinor: basis === "base_amount" ? 51 : 25,
+  };
+  const ack = {
+    ...seller, success: true, message: "Purchase tracked successfully.", duplicate: false,
+    eventId: id(), referralId: id(), participantId: id(), customerExternalId: userId, codeId, referrerParticipantId, orderId,
+    rewards: basis ? [reward] : [], rewardIds: basis ? [reward.id] : [],
+  };
+  return { purchase, ack };
+}
+
+function post(origin, purchase, signal = AbortSignal.timeout(5000)) {
+  return [`${origin}/tracking/v1/track/purchase`, {
+    method: "POST", redirect: "error", signal, body: JSON.stringify(purchase),
+    headers: { "content-type": "application/json", "x-api-key": id() },
+  }];
+}
+
+const profile = process.env.REFREF_BRIDGE_PROFILE;
+if (profile !== undefined) {
+  test("P08 isolated service contract (never a local fixture)", async (t) => {
+    const manifest = await runIsolated(profile);
+    assert.equal(manifest.status, "passed");
+    t.diagnostic(JSON.stringify(manifest));
+  });
+} else {
+  test("local frozenConsumer: lose the first ACK, reject drift, replay the original after owner change", async (t) => {
+    const { purchase, ack } = frozen();
+    const duplicate = { ...ack, duplicate: true };
+    const { origin, requests } = await listen(t, (_, n) => [200, n === 1 ? ack : duplicate]);
+    const probe = frozenBoundary(purchase, [25]);
+    const send = (fault) => probe.send(...post(origin, purchase), fault);
+    await assert.rejects(send("lost"), /lost ACK/);
+    const changed = structuredClone(purchase);
+    changed.payload.customer.email = `${id()}@example.test`;
+    await assert.rejects(probe.send(...post(origin, changed)), /saved purchase/);
+    assert.equal(requests.length, 1);
+    assert.equal((await (await send("extra")).json()).unexpected, true);
+    assert.equal((await (await send("amount")).json()).rewards[0].amountMinor, 26);
+    const replay = await (await send()).json();
+    assert.deepEqual(replay, duplicate);
+    assert.equal(requests.length, 4);
+    for (const r of requests) assert.deepEqual(r.body, purchase);
+  });
+
+  test("local frozenConsumer: exact prior base, no invented buyer-only reward, no re-pricing", async (t) => {
+    for (const [basis, amounts] of [["base_amount", [51]], [null, []]]) {
+      const { purchase, ack } = frozen(basis);
+      ack.duplicate = true;
+      const { origin } = await listen(t, () => [200, ack]);
+      const prior = { eventId: ack.eventId, rewardIds: ack.rewardIds };
+      if (basis) assert.throws(() => frozenBoundary(purchase, [51]), /historical/);
+      const response = await frozenBoundary(purchase, amounts, prior).send(...post(origin, purchase));
+      assert.deepEqual(await response.json(), ack);
+      await assert.rejects(frozenBoundary(purchase, amounts, { ...prior, eventId: id() }).send(...post(origin, purchase)), /replay/);
+      if (basis) await assert.rejects(frozenBoundary(purchase, [25], prior).send(...post(origin, purchase)), /reward/);
+      else {
+        ack.rewardIds.push(id());
+        await assert.rejects(frozenBoundary(purchase, [], prior).send(...post(origin, purchase)), /reward/);
+      }
+    }
+  });
+
+  test("local frozenConsumer: HTTP 200 cannot confirm a mismatched or expanded ACK", async (t) => {
+    const { purchase, ack } = frozen();
+    const bad = [
+      { extra: 1 }, { duplicate: true }, { customerExternalId: id() }, { orderId: id() }, { productId: id() },
+      { participantId: ack.referrerParticipantId }, { rewardIds: [id()] },
+      ...[{ amountMinor: 51 }, { amountMinor: "25" }, { ruleId: id() }, { participantId: id() }, { extra: true }, { config: {} }]
+        .map((change) => ({ rewards: [{ ...ack.rewards[0], ...change }] })),
+    ];
+    const { origin } = await listen(t, (_, n) => [200, { ...ack, ...bad[n - 1] }]);
+    for (const mutation of bad) {
+      await assert.rejects(frozenBoundary(purchase, [25]).send(...post(origin, purchase)), /ACK|reward|replay/, Object.keys(mutation).join());
+    }
+  });
+
+  test("local frozenConsumer: refuse redirects, oversize JSON, a missing endpoint and an aborted request", async (t) => {
+    const { purchase } = frozen();
+    const { origin, requests } = await listen(t, (_, n) => [
+      [307, {}, { location: "/wrong-target" }], [200, "x".repeat(262145)], [404, { code: "NOT_FOUND" }],
+    ][n - 1]);
+    const send = (signal) => frozenBoundary(purchase, [25]).send(...post(origin, purchase, signal));
+    await assert.rejects(send(), /fetch failed|redirect/);
+    await assert.rejects(send(), /size/);
+    await assert.rejects(send(), /404/);
+    await assert.rejects(send(AbortSignal.abort()), { name: "AbortError" });
+    assert.deepEqual(requests.map((r) => r.path), Array(3).fill("/tracking/v1/track/purchase"));
+  });
+
+  test("local operatorIsNotAProvider: scoped classic, portal acceptance and manual approval without a payout", async (t) => {
+    const live = { ...scope(), key: id() }, sandbox = { ...scope(), key: id() };
+    const f = { live, sandbox, foreignKey: id(), workspaceId: id(), ownerCookie: `session=${id()}`, adminCookie: `session=${id()}`, termsId: id(), code, participantId: id() };
+    const signup = { eventId: id(), success: true, message: "Signup tracked successfully." };
+    const purchase = { eventId: id(), success: true, message: "Purchase tracked successfully." };
+    const row = {
+      id: id(), productId: live.productId, programId: live.programId, participantId: f.participantId,
+      eventId: purchase.eventId, rewardType: "cash", currency: "RUB", amountMinor: "325",
+      status: "pending_disbursal", disbursedAt: null, payoutManaged: true,
+    };
+    const project = `/apps/v1/workspaces/${f.workspaceId}/projects/${live.productId}/partner`;
+    const portal = `/apps/v1/partner/programs/${live.programId}`;
+    const rewards = `${project}/rewards?page=1&pageSize=10&sort=createdAt&direction=desc`;
+    let approved = false, returned = false;
+    const { origin, requests } = await listen(t, (r) => {
+      const key = r.headers["x-api-key"];
+      switch (r.path) {
+        case `/tracking/v1/programs/${sandbox.programId}`: return [200, { success: true, data: { id: sandbox.programId, productId: sandbox.productId } }];
+        case `/tracking/v1/programs/${live.programId}`: return [404, { code: "NOT_FOUND" }];
+        case "/tracking/v1/track/signup": return [200, signup];
+        case "/tracking/v1/track/purchase": return key === live.key ? [200, purchase] : [403, { code: "FORBIDDEN" }];
+        case "/tracking/v1/referrals/resolve": return [403, { code: "FORBIDDEN" }];
+        case rewards: return [200, { rows: [approved ? { ...row, status: "approved" } : row], total: 1 }];
+        case `${portal}/participation`: return [200, { state: returned ? "joined" : "join", termsId: f.termsId }];
+        case `${portal}/join`: returned = true; return [200, { participantId: f.participantId, codeId: id() }];
+        case `${project}/commissions/${row.id}/decision`:
+          approved = true;
+          return [200, { id: row.id, status: "approved", disbursedAt: null, payoutManaged: true }];
+        default: return [404, {}];
+      }
+    });
+    const result = await operatorIsNotAProvider(f, origin);
+    assert.deepEqual(result, { signup: signup.eventId, purchase: purchase.eventId, reward: row.id });
+    const purchases = requests.filter((r) => r.path.endsWith("/purchase"));
+    assert.deepEqual(purchases.map((r) => r.headers["x-api-key"]), [live.key, f.foreignKey, sandbox.key, live.key]);
+    const first = purchases[0].body;
+    assert.equal(first.payload.userId, requests.find((r) => r.path.endsWith("/signup")).body.payload.userId);
+    assert.deepEqual(first.payload, { userId: first.payload.userId, orderId: first.payload.orderId, orderAmount: 100, currency: "RUB" });
+    for (const request of purchases) assert.deepEqual(request.body, first);
+    assert.deepEqual(requests.find((r) => r.path.endsWith("/join")).body, { termsId: f.termsId, acceptRules: true, code });
+    assert.deepEqual(requests.find((r) => r.path.endsWith("/decision")).body, { status: "approved" });
+    for (const r of requests) {
+      assert.equal(r.headers.authorization, undefined);
+      if (r.path.startsWith("/tracking/")) assert.equal(r.headers.cookie, undefined);
+      else {
+        assert.equal(r.headers["x-api-key"], undefined);
+        assert.equal(r.headers.cookie, r.path.startsWith(project) ? f.adminCookie : f.ownerCookie);
+      }
+    }
+  });
+
+  test("local operator: no signup after an exposed Live program; 202 and extra fields cannot acknowledge signup", async (t) => {
+    const live = { ...scope(), key: id() }, sandbox = { ...scope(), key: id() };
+    const f = { live, sandbox, foreignKey: id(), workspaceId: id(), ownerCookie: id(), adminCookie: id(), termsId: id(), code, participantId: id() };
+    const ack = { success: true, eventId: id(), message: "Accepted" };
+    for (const [liveStatus, signupStatus, expected] of [[200, 200, /HTTP 200/], [404, 202, /HTTP 202/], [404, 200, /classic ACK/]]) {
+      const { origin, requests } = await listen(t, (r) => {
+        if (r.path.endsWith(sandbox.programId)) return [200, { success: true, data: { id: sandbox.programId, productId: sandbox.productId } }];
+        if (r.path.endsWith(live.programId)) return [liveStatus, {}];
+        if (r.path.endsWith("/resolve")) return [403, {}];
+        if (r.path.endsWith("/signup")) return [signupStatus, { ...ack, duplicate: true }];
+        return [500, {}];
+      });
+      await assert.rejects(operatorIsNotAProvider(f, origin), expected);
+      assert.equal(requests.some(r => r.path.endsWith("/purchase")), false);
+      assert.equal(requests.some(r => r.path.endsWith("/signup")), liveStatus === 404);
+    }
+  });
+
+  test("local probes do not implicitly select an isolated service, credentials or origin", async () => {
+    await assert.rejects(operatorIsNotAProvider({}), /loopback/);
+    await assert.rejects(operatorIsNotAProvider({}, "http://127.0.0.1:1234@outside.invalid"), /loopback/);
+    await assert.rejects(runIsolated("other"), /isolated/);
+  });
+
+  test("local partner link: no product bearer, query, fragment, downgraded or alternate host", () => {
+    const program = id(), url = `https://app.refref.test:4310/participant-portal/join/${program}`;
+    assert.equal(verifyPartnerLink(url, program), url);
+    for (const candidate of [`${url}?jwt=x`, `${url}#`, url.replace("https", "http"), url.replace("app.", "app@other."), url + "x"])
+      assert.throws(() => verifyPartnerLink(candidate, program), /join/);
+  });
+
+  test("local post-G: bind the agreed invoice, not a checkout, and check full paid results and both refund identities", () => {
+    const f = offerFixture("paid");
+    const first = f.steps.find((s) => s.action === "settle");
+    const second = f.steps.at(-1);
+    assert.equal(verifyOffer(f).applicationId, first.response.applicationId);
+    for (const [where, change] of [
+      [first.request, { orderId: f.steps[1].request.checkoutId }], [first.request, { paidMinor: 1000 }],
+      [first.request, { paidMinor: "999" }], [first.response, { purchase: null }], [first.response, { termsId: id() }],
+      [first.response.purchase.rewards[0], { amountMinor: "102" }], [first.response, { extra: true }],
+      [second.response, { externalOperationId: id() }], [second.response, { state: "review" }],
+      [f.steps[1].request, { customerExternalId: id() }], [f.steps[0].response, { buyerDiscount: { kind: "none" } }],
+    ]) {
+      const before = { ...where };
+      Object.assign(where, change);
+      assert.throws(() => verifyOffer(f), /offer/i, Object.keys(change).join());
+      for (const key of Object.keys(change)) delete where[key];
+      Object.assign(where, before);
+    }
+  });
+
+  test("local post-G: replay only terminal commands and refuse a second new application", async (t) => {
+    const input = {
+      key: id(), paid: offerFixture("paid"), zero: offerFixture("zero"),
+      grant: offerFixture("grant"), release: offerFixture("release"),
+    };
+    const [paid, refundA, refundB] = [3, 5, 6].map(i => input.paid.steps[i]);
+    const cases = [paid, refundA, refundB, input.zero.steps[3], input.grant.steps[2], input.release.steps[2]];
+    const { origin, requests } = await listen(t, (_, n) => {
+      if (n > cases.length) return [200, paid.response];
+      const { action, response } = cases[n - 1];
+      return [200, action === "release" ? response : { ...response, duplicate: true }];
+    });
+    const receipts = await offerReplays(input, origin);
+    assert.deepEqual(receipts, [
+      paid.response.applicationId, refundA.response.adjustmentId, refundB.response.adjustmentId,
+      input.zero.steps[3].response.applicationId, input.grant.steps[2].response.applicationId, input.release.steps[2].response.reservationId,
+    ]);
+    assert.deepEqual(requests.map(r => r.path), ["settle", "adjust", "adjust", "settle", "grant", "release"].map(a => `/tracking/v1/offer/${a}`));
+    for (const [i, r] of requests.entries()) {
+      assert.equal(r.method, "POST");
+      assert.equal(r.headers["x-api-key"], input.key);
+      assert.equal(r.headers.cookie, undefined);
+      assert.deepEqual(r.body, cases[i].request);
+    }
+    await assert.rejects(offerReplays(input, origin), /replay drift/);
+    assert.equal(requests.length, 7);
+  });
+
+  test("local post-G: zero is not a payment or grant, and release requires definitive closure", () => {
+    for (const kind of ["grant", "zero", "release"]) {
+      const f = offerFixture(kind);
+      assert.equal(verifyOffer(f).reservationId, f.steps[1].response.reservationId);
+      const last = f.steps.at(-1);
+      if (kind === "release") last.request.noLiveBenefit = false;
+      else last.response.purchase = { eventId: id() };
+      assert.throws(() => verifyOffer(f), /offer/i);
+    }
+  });
+}
+
+function offerFixture(kind) {
+  const seller = { ...scope(), customerExternalId: id() };
+  const termsId = id(), codeId = id(), reservationId = id(), applicationId = id(), assignmentId = id(), orderId = `inv_${id()}`;
+  const period = { applyAt: acceptedAt, planVersion: "standard-v1", periodStart: timestamp };
+  const terms = {
+    codeId, termsId, canonicalCode: code, referrerParticipantId: id(), validFrom: acceptedAt, validUntil: null,
+    eligiblePlans: ["standard-v1"], minMinor: null, combine: "allow", usage: "oncePerTenantCode", firstPaidOnly: false,
+    meteroidOfferCode: kind === "grant" ? null : id(), accessGrant: kind === "grant" ? { closedPlanRef: id(), benefitTerm: "P1M" } : null,
+    commission: kind === "paid" ? { basis: "payable_amount", rules: [{ ruleId: id() }] } : null,
+  };
+  const steps = [];
+  const add = (action, input, response) => steps.push({ action, request: { ...seller, ...input }, response });
+  add("resolve", { code, ...period }, terms);
+  add("reserve", { ...period, codeId, termsId, checkoutId: id(), consentId: id(), paidHistory: "none", historyEvidenceId: id() }, { reservationId, state: "reserved", termsId });
+  const end = "2026-02-03T00:00:00.000Z";
+  let expectedPurchase = null;
+  if (kind === "release") {
+    add("release", { reservationId, closureEvidenceId: id(), closedAt: timestamp, unpaid: true, noLiveLink: true, noLiveBenefit: true, noPayableInvoice: true }, { reservationId, state: "released" });
+  } else if (kind === "grant") {
+    add("grant", { reservationId, assignmentId, closedPlanRef: terms.accessGrant.closedPlanRef, startsAt: timestamp, endsAt: end, evidenceId: id() }, { reservationId, applicationId, assignmentId, kind, duplicate: false, purchase: null });
+  } else {
+    const paidMinor = kind === "paid" ? "1000" : "0";
+    add("bind", { reservationId, invoiceId: orderId, periodStart: timestamp, periodEnd: end, currency: "RUB", agreedMinor: paidMinor }, { reservationId, invoiceId: orderId, state: "bound" });
+    if (kind === "paid") expectedPurchase = {
+      eventId: id(), referralId: id(), referrerParticipantId: terms.referrerParticipantId,
+      rewards: [{ id: id(), ruleId: terms.commission.rules[0].ruleId, participantId: terms.referrerParticipantId, amountMinor: "101", currency: "RUB" }],
+    };
+    const settle = { reservationId, orderId, kind, currency: "RUB", paidMinor, confirmedAt: timestamp, evidenceId: id() };
+    const ack = { reservationId, orderId, codeId, termsId, applicationId, kind, duplicate: false, purchase: structuredClone(expectedPurchase) };
+    add("settle", settle, ack);
+    add("settle", settle, { ...structuredClone(ack), duplicate: true });
+    if (kind === "paid") for (const amountMinor of ["300", "200"]) {
+      const externalOperationId = id();
+      add("adjust", { resourceType: "invoice", orderId, externalOperationId, kind: "refund", currency: "RUB", amountMinor, occurredAt: timestamp, evidenceId: id() }, { adjustmentId: id(), orderId, externalOperationId, state: "applied", duplicate: false });
+    }
+  }
+  return { scope: seller, expectedPurchase, steps };
+}

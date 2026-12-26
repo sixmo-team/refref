@@ -1,0 +1,476 @@
+// P08 consumer probes. No credentials, targets or loaders from the operator's
+// environment. The H client and its dependencies live in a separate signed tree.
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readFileSync, writeSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual as same } from "node:util";
+
+const app = "https://app.refref.test:4310";
+const gateway = "http://refref-gateway:8080/tracking";
+const hRoot = "/admission/archives/h";
+const admitted = Symbol("admitted");
+const limit = 256 * 1024;
+const id = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(value);
+const guid = value => typeof value === "string" && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value);
+const local = origin => /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin);
+
+// Never include rejected values (keys, contacts, URLs or response bodies) in diagnostics.
+function check(ok, reason) {
+  if (!ok) throw new Error(reason);
+}
+function exact(value, fields) {
+  const keys = fields.split(" ");
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
+}
+async function readJson(response, status = 200) {
+  if (response.status !== status) {
+    await response.body?.cancel();
+    throw new Error(`unexpected HTTP ${response.status}`);
+  }
+  check(/^application\/json(?:;|$)/i.test(response.headers.get("content-type")), "expected JSON");
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    check(size <= limit, "response size limit");
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks, size);
+  return { bytes, value: JSON.parse(bytes.toString("utf8")) };
+}
+async function request(url, headers, body, status) {
+  const response = await fetch(url, {
+    method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(5000),
+    headers: body ? { ...headers, "content-type": "application/json" } : headers,
+    body: body && JSON.stringify(body),
+  });
+  return (await readJson(response, status)).value;
+}
+
+export function verifyPartnerLink(url, programId) {
+  check(id(programId) && url === `${app}/participant-portal/join/${programId}`, "unexpected partner join URL");
+  return url;
+}
+
+// A wire observer, not a second implementation of H pricing or its Zod client.
+// Compare the actual outbound request to the independently saved checkout, and
+// the server's receipt to that checkout and to the first wire receipt. Inject
+// faults only *after* reading the complete successful response from the server.
+export function frozenBoundary(saved, amounts, prior, mode) {
+  const { productId, programId, payload } = saved;
+  const { userId, orderId, referralSnapshot: snapshot } = payload;
+  const { codeId, referrerParticipantId } = snapshot.attribution;
+  const { rules } = snapshot.commission;
+  check(guid(userId) && guid(orderId) && payload.orderAmountMinor === snapshot.pricing.payableAmountMinor &&
+    payload.currency === "RUB" && rules.length === amounts.length, "invalid saved purchase");
+  check(prior || snapshot.commission.basis !== "base_amount" ||
+    !rules.some(rule => rule.config.reward.unit === "percent"), "historical percentage requires prior evidence");
+  const observed = [];
+  return {
+    observed,
+    async send(url, init, fault) {
+      const target = new URL(url);
+      check((mode === admitted ? target.origin === "http://refref-gateway:8080" : local(target.origin)) &&
+        url === `${target.origin}/tracking/v1/track/purchase` && init.method === "POST" && init.redirect === "error" &&
+        init.signal && init.headers["x-api-key"] && init.headers["content-type"] === "application/json" &&
+        same(JSON.parse(init.body), saved), "drift from saved purchase");
+      const { bytes, value: ack } = await readJson(await fetch(url, init));
+      check(exact(ack, "success message eventId productId programId orderId participantId referralId referrerParticipantId customerExternalId codeId rewardIds rewards duplicate") &&
+        ack.success === true && typeof ack.message === "string" && ack.message.length <= 512 &&
+        [ack.eventId, ack.participantId, ack.referralId].every(id) && ack.participantId !== referrerParticipantId &&
+        ack.productId === productId && ack.programId === programId && ack.customerExternalId === userId &&
+        ack.codeId === codeId && ack.referrerParticipantId === referrerParticipantId && ack.orderId === orderId, "invalid frozen ACK");
+      check(Array.isArray(ack.rewardIds) && Array.isArray(ack.rewards), "invalid reward lists");
+      const ids = new Set(ack.rewardIds);
+      check(ids.size === rules.length &&
+        ack.rewardIds.length === ids.size && ack.rewards.length === ids.size, "invalid reward set");
+      for (const [i, rule] of rules.entries()) {
+        const row = ack.rewards.find(r => r.ruleId === rule.ruleId);
+        check(id(row?.id) && ids.delete(row.id) && same(row, {
+          id: row.id, ruleId: rule.ruleId, participantId: referrerParticipantId, type: "cash",
+          amountMinor: amounts[i], currency: "RUB", config: rule.config,
+        }), "invalid frozen reward");
+      }
+      const stored = observed[0] ?? prior;
+      check(ack.duplicate === Boolean(stored) && (!stored || (ack.eventId === stored.eventId &&
+        same([...ack.rewardIds].sort(), [...stored.rewardIds].sort()))), "invalid frozen replay");
+      if (observed.length) {
+        const first = observed[0];
+        check(ack.participantId === first.participantId && ack.referralId === first.referralId &&
+          ack.rewards.every(row => first.rewards.some(original => same(row, original))), "changed frozen replay");
+      }
+      observed.push(ack);
+      if (fault === "lost") throw new Error("lost ACK after commit");
+      if (fault === "extra") return Response.json({ ...ack, unexpected: true });
+      if (fault === "amount") {
+        const invalid = structuredClone(ack);
+        invalid.rewards[0].amountMinor++;
+        return Response.json(invalid);
+      }
+      return new Response(bytes, { headers: { "content-type": "application/json" } });
+    },
+  };
+}
+
+// A fresh merchant project, an enrolled owner with a prior terms version, and
+// one fixed 3.25 RUB cash rule on purchase. No banking or H credentials here.
+export async function operatorIsNotAProvider(f, target) {
+  check(target === admitted || local(target), "operator target must be loopback");
+  const loopback = target === admitted ? undefined : target;
+  const { live, sandbox, foreignKey, workspaceId, adminCookie, ownerCookie, code, termsId, participantId } = f;
+  check([live.productId, live.programId, sandbox.productId, sandbox.programId, workspaceId, termsId, participantId].every(id) &&
+    live.productId !== sandbox.productId && live.programId !== sandbox.programId && live.key && sandbox.key &&
+    foreignKey && new Set([live.key, sandbox.key, foreignKey]).size === 3 &&
+    ownerCookie && adminCookie && ownerCookie !== adminCookie, "invalid operator scopes");
+  const tracking = `${loopback ?? "https://partner.refref.test:4310"}/tracking/v1`;
+  const core = `${loopback ?? "https://core.refref.test:4310"}/apps/v1`;
+  const track = (key, path, body, status) => request(`${tracking}/${path}`, { "x-api-key": key }, body, status);
+  const portal = (path, body) => request(`${core}/partner/programs/${live.programId}/${path}`, { cookie: ownerCookie, origin: app }, body);
+  const merchant = (path, body) => request(`${core}/workspaces/${workspaceId}/projects/${live.productId}/partner/${path}`, { cookie: adminCookie, origin: app }, body);
+  const own = await track(sandbox.key, `programs/${sandbox.programId}`);
+  check(own.success && own.data.id === sandbox.programId && own.data.productId === sandbox.productId, "sandbox read");
+  await track(sandbox.key, `programs/${live.programId}`, undefined, 404);
+  const scope = { productId: live.productId, programId: live.programId };
+  const userId = randomUUID();
+  await track(live.key, "referrals/resolve", { ...scope, code, customerExternalId: userId }, 403);
+  const event = async (type, input) => {
+    const ack = await track(live.key, `track/${type}`, input);
+    check(exact(ack, "success message eventId") && ack.success === true && typeof ack.message === "string" && id(ack.eventId), "classic ACK");
+    return ack;
+  };
+  const signup = await event("signup", { ...scope, timestamp: new Date().toISOString(), payload: { userId, refcode: code } });
+  const order = { ...scope, timestamp: new Date().toISOString(), payload: { userId, orderId: randomUUID(), currency: "RUB", orderAmount: 100 } };
+  const purchase = await event("purchase", order);
+  check(purchase.eventId !== signup.eventId, "classic event collision");
+  const reward = async (status) => {
+    const page = await merchant("rewards?page=1&pageSize=10&sort=createdAt&direction=desc");
+    const row = page.rows[0];
+    check(page.total === 1 && page.rows.length === 1 && id(row.id) && row.eventId === purchase.eventId &&
+      row.productId === live.productId && row.programId === live.programId && row.participantId === participantId &&
+      row.status === status && row.rewardType === "cash" && row.currency === "RUB" && row.amountMinor === "325" &&
+      row.payoutManaged === true && row.disbursedAt === null, "merchant reward projection");
+    return row.id;
+  };
+  const rewardId = await reward("pending_disbursal");
+  await track(foreignKey, "track/purchase", order, 403);
+  await track(sandbox.key, "track/purchase", order, 403);
+  check(same(await event("purchase", order), purchase) && await reward("pending_disbursal") === rewardId, "classic replay");
+  const participation = await portal("participation");
+  check(participation.state === "join" && participation.termsId === termsId, "current terms unavailable");
+  const joined = await portal("join", { termsId, acceptRules: true, code });
+  const reread = await portal("participation");
+  check(joined.participantId === participantId && id(joined.codeId) && reread.state === "joined" && reread.termsId === termsId, "terms not accepted");
+  const decision = await merchant(`commissions/${rewardId}/decision`, { status: "approved" });
+  check(same(decision, { id: rewardId, status: "approved", disbursedAt: null, payoutManaged: true }) &&
+    await reward("approved") === rewardId, "approval must not disburse");
+  return { signup: signup.eventId, purchase: purchase.eventId, reward: rewardId };
+}
+
+// Post-G only: validate isolated P05/P06 exchanges against each other and the
+// independent paid ledger projection. Never send these commands from H's R key.
+export function verifyOffer({ scope, expectedPurchase, steps }) {
+  const require = ok => check(ok, "inconsistent Offer exchange");
+  const minor = n => typeof n === "string" && /^(0|[1-9]\d*)$/.test(n);
+  const instant = s => typeof s === "string" && s.endsWith("Z") && Number.isFinite(Date.parse(s));
+  const opaque = s => typeof s === "string" && s.trim().length && s.length <= 200;
+  require(exact(scope, "productId programId customerExternalId") && Object.values(scope).every(opaque) && guid(scope.customerExternalId));
+  let index = 0;
+  function take(action, fields, responseKeys) {
+    const step = steps[index++];
+    require(step?.action === action && exact(step.request, `productId programId customerExternalId ${fields}`) &&
+      Object.entries(scope).every(([k, v]) => step.request[k] === v) && exact(step.response, responseKeys));
+    for (const [k, v] of Object.entries(step.request)) {
+      if (k.endsWith("Id")) require(opaque(v));
+      if (k.endsWith("At") || k.startsWith("period")) require(instant(v));
+    }
+    return [step.request, step.response];
+  }
+  const [preview, terms] = take("resolve", "code applyAt planVersion periodStart",
+    "codeId canonicalCode referrerParticipantId termsId validFrom validUntil eligiblePlans minMinor combine usage firstPaidOnly meteroidOfferCode accessGrant commission");
+  const { codeId, termsId, accessGrant, meteroidOfferCode } = terms;
+  require([codeId, termsId, terms.referrerParticipantId, preview.planVersion].every(opaque) &&
+    /^[a-z0-9]{3,32}$/.test(terms.canonicalCode) && terms.canonicalCode === preview.code.trim().toLowerCase() &&
+    terms.usage === "oncePerTenantCode" && typeof terms.firstPaidOnly === "boolean" &&
+    ["allow", "exclude"].includes(terms.combine) && (terms.minMinor === null || minor(terms.minMinor)) &&
+    (terms.eligiblePlans === null || (Array.isArray(terms.eligiblePlans) && terms.eligiblePlans.includes(preview.planVersion))) &&
+    (terms.validFrom === null || (instant(terms.validFrom) && Date.parse(terms.validFrom) <= Date.parse(preview.applyAt))) &&
+    (terms.validUntil === null || (instant(terms.validUntil) && Date.parse(terms.validUntil) >= Date.parse(preview.applyAt))) &&
+    (meteroidOfferCode === null || opaque(meteroidOfferCode)) &&
+    (accessGrant === null || (meteroidOfferCode === null && exact(accessGrant, "closedPlanRef benefitTerm") && Object.values(accessGrant).every(opaque))));
+  const [intent, reservation] = take("reserve", "checkoutId codeId termsId applyAt planVersion periodStart consentId paidHistory historyEvidenceId", "reservationId state termsId");
+  const { reservationId } = reservation;
+  require(opaque(reservationId) && reservation.state === "reserved" && reservation.termsId === termsId && intent.termsId === termsId &&
+    intent.codeId === codeId && ["applyAt", "planVersion", "periodStart"].every(k => intent[k] === preview[k]) &&
+    ["none", "paid", "unknown"].includes(intent.paidHistory) && (!terms.firstPaidOnly || intent.paidHistory === "none"));
+  let bind;
+  if (steps[index]?.action === "bind") {
+    const [input, result] = take("bind", "reservationId invoiceId periodStart periodEnd currency agreedMinor", "reservationId invoiceId state");
+    require(!accessGrant && input.reservationId === reservationId && input.invoiceId !== intent.checkoutId &&
+      input.currency === "RUB" && minor(input.agreedMinor) && input.periodStart === intent.periodStart &&
+      Date.parse(input.periodStart) < Date.parse(input.periodEnd) && same(result, { reservationId, invoiceId: input.invoiceId, state: "bound" }));
+    bind = input;
+  }
+  let ack;
+  if (steps[index]?.action === "release") {
+    const [input, result] = take("release", "reservationId closureEvidenceId closedAt unpaid noLiveLink noLiveBenefit noPayableInvoice", "reservationId state");
+    require(input.reservationId === reservationId && ["unpaid", "noLiveLink", "noLiveBenefit", "noPayableInvoice"].every(k => input[k] === true) &&
+      same(result, { reservationId, state: "released" }));
+    ack = result;
+  } else if (accessGrant) {
+    const [input, result] = take("grant", "reservationId assignmentId closedPlanRef startsAt endsAt evidenceId", "reservationId applicationId assignmentId kind duplicate purchase");
+    require(input.reservationId === reservationId && input.closedPlanRef === accessGrant.closedPlanRef &&
+      Date.parse(input.startsAt) < Date.parse(input.endsAt) && opaque(result.applicationId) &&
+      same(result, { reservationId, applicationId: result.applicationId, assignmentId: input.assignmentId, kind: "grant", duplicate: false, purchase: null }));
+    ack = result;
+  } else {
+    const settle = () => take("settle", "reservationId orderId kind currency paidMinor confirmedAt evidenceId", "reservationId orderId codeId termsId applicationId kind duplicate purchase");
+    const [input, result] = settle();
+    const { kind, orderId } = input;
+    require(bind && orderId === bind.invoiceId && input.reservationId === reservationId && input.currency === "RUB" &&
+      input.paidMinor === bind.agreedMinor && kind === (input.paidMinor === "0" ? "zero" : "paid") && opaque(result.applicationId));
+    if (kind === "paid") {
+      const purchase = expectedPurchase;
+      require(opaque(purchase?.eventId) && opaque(purchase.referralId) && purchase.referrerParticipantId === terms.referrerParticipantId &&
+        Array.isArray(purchase.rewards) && purchase.rewards.every(r => opaque(r.id) && r.participantId === terms.referrerParticipantId && minor(r.amountMinor) && r.currency === "RUB") &&
+        new Set(purchase.rewards.map(r => r.id)).size === purchase.rewards.length &&
+        same(purchase.rewards.map(r => r.ruleId).sort(), (terms.commission?.rules ?? []).map(r => r.ruleId).sort()));
+    } else require(expectedPurchase === null);
+    require(same(result, { reservationId, orderId, codeId, termsId, applicationId: result.applicationId, kind, duplicate: false, purchase: expectedPurchase }));
+    const [again, replay] = settle();
+    require(same(input, again) && same(replay, { ...result, duplicate: true }));
+    const operations = new Set(), adjustments = new Set();
+    let refunded = 0n;
+    while (index < steps.length) {
+      const [refund, applied] = take("adjust", "resourceType orderId externalOperationId kind currency amountMinor occurredAt evidenceId", "adjustmentId orderId externalOperationId state duplicate");
+      const { externalOperationId } = refund;
+      require(kind === "paid" && refund.resourceType === "invoice" && refund.orderId === orderId && refund.kind === "refund" &&
+        refund.currency === "RUB" && minor(refund.amountMinor) && refund.amountMinor !== "0" && !operations.has(externalOperationId) &&
+        opaque(applied.adjustmentId) && !adjustments.has(applied.adjustmentId) &&
+        same(applied, { adjustmentId: applied.adjustmentId, orderId, externalOperationId, state: "applied", duplicate: false }));
+      refunded += BigInt(refund.amountMinor);
+      require(refunded <= BigInt(input.paidMinor));
+      operations.add(externalOperationId);
+      adjustments.add(applied.adjustmentId);
+    }
+    ack = result;
+  }
+  require(index === steps.length);
+  return ack;
+}
+
+async function expectCode(promise, code) {
+  try {
+    await promise;
+  } catch (error) {
+    check(error.code === code, "unexpected H failure");
+    return;
+  }
+  throw new Error("H accepted invalid response");
+}
+
+// Runs under H's tsx + tsconfig. Use its services, SQL repository and actual
+// saved paid receipts; never manufacture a payment or feed a webhook to H.
+async function hono(f) {
+  check(/^postgresql:\/\/[a-z0-9_]+:[A-Za-z0-9_-]+@127\.0\.0\.1:5432\/refref_h_test_[a-f0-9]{32}$/.test(f.postgresUrl), "isolated H database required");
+  process.env.POSTGRES_URL = f.postgresUrl;
+  const runtime = name => import(`${hRoot}/packages/runtime/src/${name}.ts`);
+  const { RefrefClient } = await runtime("referrals/refref-client");
+  const { calculateReferralOffer, freezeReferralSnapshot, expectedReferralRewardMinor } = await runtime("referrals/pricing");
+  const { PostgresBillingRepository } = await runtime("billing/repository");
+  const { PostgresPaymentEventRepository } = await runtime("payment-events/repository");
+  const { PaymentEventService } = await runtime("payment-events/service");
+  const { OpenBaoClient } = await runtime("openbao/client");
+  const { getSharedPool } = await runtime("db/pool");
+  const { buildPartnerProgramUrl } = await import("/admission/archives/m/src/config/partnerProgram.ts");
+  const billing = new PostgresBillingRepository();
+  const payments = new PostgresPaymentEventRepository();
+  const bao = new OpenBaoClient({
+    baseUrl: "http://127.0.0.1:8200", token: f.baoToken, requestTimeoutMs: 1000,
+    fetchFn: (url, init) => fetch(url, { ...init, redirect: "error" }),
+  });
+  const result = [];
+  try {
+    for (const kind of ["payable", "buyerOnly", "historical", "noCode"]) {
+      const fixture = f[kind];
+      const { tenantId, checkoutId, productId, programId, secret } = fixture;
+      check(guid(tenantId) && guid(checkoutId) && /^[a-z0-9_-]+$/.test(secret), "invalid H scope");
+      const load = () => billing.getCheckoutSession(tenantId, checkoutId);
+      const checkout = await load();
+      check(checkout && checkout.status === "completed" && checkout.paymentStatus === "paid" &&
+        checkout.paidReceiptId && checkout.paidConfirmedAt && checkout.isFirstPaid && !checkout.refrefEventId, "need unconfirmed paid fixture");
+      const snapshot = checkout.referralSnapshot;
+      verifyPartnerLink(buildPartnerProgramUrl(app, programId), programId);
+      let denied = false, calls = 0, fault;
+      const config = {
+        origin: gateway, productId, programId,
+        apiKey: async signal => {
+          calls++;
+          const path = `kv/service-secrets/data/ai-backend-marketing-agent/referrals/${fault === "secret" ? "denied" : secret}`;
+          try {
+            const record = await bao.readSecret(path, signal);
+            const key = record.data.apiKey;
+            check(typeof key === "string" && key.length > 0 && key.length <= 4096, "invalid secret");
+            return key;
+          } catch (error) {
+            denied = error.code === "OPENBAO_FORBIDDEN";
+            throw error;
+          }
+        },
+      };
+      const client = new RefrefClient(config);
+      if (kind === "noCode") {
+        check(snapshot === null, "unexpected referral");
+        await expectCode(client.resolve(tenantId, "abc123", AbortSignal.abort()), "REFERRAL_UNAVAILABLE");
+        await new PaymentEventService(payments, billing, client).synchronizeCheckout(tenantId, checkoutId);
+        check(!calls && same(checkout, await load()), "no-code checkout changed or attempted referral");
+        continue;
+      }
+      check(snapshot && snapshot.attribution.productId === productId && snapshot.attribution.programId === programId &&
+        fixture.customer.email.endsWith("@example.test"), "saved scope mismatch");
+      const { basis, rules } = snapshot.commission;
+      check(kind === "buyerOnly" ? basis === null && !rules.length && snapshot.pricing.discountAmountMinor > 0 :
+        basis === (kind === "historical" ? "base_amount" : "payable_amount") &&
+        rules.some(rule => rule.config.reward.unit === "percent") && snapshot.pricing.discountAmountMinor > 0, "missing economics case");
+      const code = snapshot.attribution.codeValue;
+      if (kind === "payable") {
+        // Negative control: isolated stock U, never a gateway key.
+        let status;
+        const stock = new RefrefClient({ ...config, origin: "http://127.0.0.1:3001/tracking", apiKey: async () => randomUUID() },
+          async (url, init) => {
+            const response = await fetch(url, init);
+            status = response.status;
+            return response;
+          });
+        await expectCode(stock.resolve(tenantId, code), "REFERRAL_UNAVAILABLE");
+        check(status === 404, "missing U negative control");
+      }
+      if (kind !== "historical") {
+        const resolution = await client.resolve(tenantId, code);
+        const plan = { code: checkout.planCode, price: { version: checkout.priceVersion, amountMinor: checkout.baseAmountMinor, currency: checkout.currency } };
+        const offer = calculateReferralOffer(tenantId, plan, resolution);
+        check(same(freezeReferralSnapshot(offer, resolution, snapshot.acceptedAt), snapshot), "preview does not reproduce accepted terms");
+      } else {
+        check(id(fixture.prior?.eventId) && Array.isArray(fixture.prior.rewardIds) &&
+          same(fixture.prior.snapshot, snapshot) && fixture.prior.checkoutId === checkoutId &&
+          fixture.prior.tenantId === tenantId, "missing accepted P09 obligation");
+      }
+      const saved = {
+        productId, programId, timestamp: checkout.paidConfirmedAt,
+        payload: { userId: tenantId, orderId: checkoutId, orderAmountMinor: checkout.amountMinor, currency: checkout.currency,
+          customer: fixture.customer, referralSnapshot: snapshot },
+      };
+      const probe = frozenBoundary(saved, rules.map(r => expectedReferralRewardMinor(snapshot, r.config.reward)),
+        kind === "historical" ? fixture.prior : undefined, admitted);
+      const observedClient = new RefrefClient(config, (url, init) => probe.send(url, init, fault));
+      const service = new PaymentEventService(payments, billing, observedClient);
+      const faults = kind === "payable" ? ["secret", "lost", "extra", "amount"] : ["lost"];
+      for (fault of faults) {
+        const before = probe.observed.length;
+        await service.synchronizeCheckout(tenantId, checkoutId);
+        check(same(await load(), checkout), "paid checkout changed after failed ACK");
+        check(fault === "secret" ? denied && !probe.observed.length : probe.observed.length === before + 1, "fault window not reached");
+        if (fault === "extra" || fault === "amount") {
+          await expectCode(observedClient.purchase(saved), "REFERRAL_ACK_INVALID");
+        }
+      }
+      fault = undefined;
+      await service.synchronizeCheckout(tenantId, checkoutId);
+      const first = probe.observed[0];
+      check(probe.observed.at(-1).duplicate && same(await load(), { ...checkout, refrefEventId: first.eventId }), "reconciliation failed");
+      result.push({ eventId: first.eventId, rewardIds: first.rewardIds });
+    }
+  } finally {
+    await getSharedPool().end();
+  }
+  check(new Set(result.map(row => row.eventId)).size === 3, "cross-order receipt");
+  return result;
+}
+
+// Replay only independently captured, already committed P05/P06 fixtures on
+// the isolated API listener. The R billing gateway must NOT allow Offer paths.
+export async function offerReplays(f, target) {
+  check(target === admitted || local(target), "Offer target must be loopback");
+  const origin = target === admitted ? "http://127.0.0.1:3001" : target;
+  const receipts = [];
+  for (const kind of ["paid", "zero", "grant", "release"]) {
+    const scenario = f[kind];
+    const ack = verifyOffer(scenario);
+    check((kind === "release" ? ack.state === "released" : ack.kind === kind) &&
+      (kind !== "paid" || scenario.steps.filter(s => s.action === "adjust").length === 2), "missing Offer scenario");
+    for (const { action, request: input, response } of scenario.steps) {
+      if (!["settle", "adjust", "grant", "release"].includes(action) || response.duplicate) continue;
+      const result = await request(`${origin}/tracking/v1/offer/${action}`, { "x-api-key": f.key }, input);
+      check(same(result, action === "release" ? response : { ...response, duplicate: true }), "Offer replay drift");
+      receipts.push(result.adjustmentId ?? result.applicationId ?? result.reservationId);
+    }
+  }
+  return receipts;
+}
+
+const scenarios = { operator: "operatorIsNotAProvider", hono: "frozenConsumer", offer: "postGReplay" };
+
+function fixture(profile) {
+  const fd = openSync(`/run/refref-test/bridge-${profile}.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    check(info.isFile() && info.nlink === 1 && info.uid === process.geteuid() &&
+      (info.mode & 0o7777) === 0o600 && info.size <= 8 * limit, "unsafe fixture file");
+    return JSON.parse(readFileSync(fd, "utf8"));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Only controller-approved, immutable archives, not a path chosen by the test.
+// Child diagnostics (including dependencies' logging) never reach the manifest.
+export async function runIsolated(profile) {
+  check(typeof profile === "string" && Object.hasOwn(scenarios, profile) && process.env.REFREF_BRIDGE_VM === "isolated" &&
+    !process.env.NODE_OPTIONS && !process.env.NODE_USE_ENV_PROXY && !process.env.POSTGRES_URL && !process.env.DATABASE_URL,
+    "explicit isolated P02 profile required");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const env = { PATH: "/usr/bin:/bin", NODE_ENV: "test" };
+  const admission = spawnSync(process.execPath, ["scripts/supply.mjs"], { cwd: root, env, stdio: "ignore" });
+  check(admission.status === 0, "P02 admission required");
+  try {
+    const { revision } = JSON.parse(readFileSync(`/admission/archives/p08-${profile}.json`, "utf8"));
+    check(/^[0-9a-f]{40}$/.test(revision), "missing pinned revision");
+    let result, sideEffects;
+    if (profile === "hono") {
+      const child = spawnSync(process.execPath, ["--import", "tsx", fileURLToPath(import.meta.url), "--h-client"], {
+        cwd: hRoot, timeout: 90000, maxBuffer: limit,
+        env: { ...env, REFREF_BRIDGE_VM: "isolated", TSX_TSCONFIG_PATH: `${hRoot}/tsconfig.json`, TSX_DISABLE_CACHE: "1" },
+        stdio: ["pipe", "ignore", "ignore", "pipe"], input: JSON.stringify(fixture(profile)),
+      });
+      check(child.status === 0, "isolated H failed");
+      result = JSON.parse(child.output[3].toString());
+      sideEffects = { confirmations: result.length, acknowledgedRewards: result.reduce((n, item) => n + item.rewardIds.length, 0) };
+    } else if (profile === "operator") {
+      result = await operatorIsNotAProvider(fixture(profile), admitted);
+      sideEffects = { distinctEvents: new Set([result.signup, result.purchase]).size, approvedRewards: 1 };
+    } else {
+      result = await offerReplays(fixture(profile), admitted);
+      sideEffects = { verifiedReplays: result.length };
+    }
+    const artifactDigest = createHash("sha256").update(JSON.stringify(result)).digest("hex");
+    return { revision, profile, scenario: scenarios[profile], status: "passed", sideEffects, artifactDigest };
+  } catch {
+    throw new Error(`isolated ${profile} contract failed`);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    if (process.argv[2] === "--h-client" && process.env.REFREF_BRIDGE_VM === "isolated" &&
+        process.cwd() === hRoot && process.execArgv.join(" ") === "--import tsx") {
+      writeSync(3, JSON.stringify(await hono(JSON.parse(readFileSync(0, "utf8")))));
+    } else {
+      check(process.argv.length === 3, "one profile required");
+      console.log(JSON.stringify(await runIsolated(process.argv[2])));
+    }
+  } catch {
+    console.error("P08 denied or failed; requires an admitted isolated fixture");
+    process.exitCode = 1;
+  }
+}
