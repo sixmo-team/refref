@@ -1,0 +1,13 @@
+---
+title: Rewards
+description: Distinguish a computed entitlement from an actual payment.
+---
+
+## Follow the evaluation
+Inspect the event and attribution decision, then the rule, recipient, amount and unit. A queued evaluation may not have produced a reward yet. Test with two identities and confirm the intended side.
+
+## Manual fulfillment
+Only an authorized operator should reconcile approved amounts against the ledger, payment history and refunds. Execute outside RefRef using an independently authorized channel. Record the actual result and external reference once, then check the history. A request or reservation is not a transfer. For an uncertain payment, reconcile before retrying.
+
+## Product grants
+For product credit, verify the signed delivery against the original bytes and deduplicate by reward ID. Persist the grant before acknowledging it and record fulfillment through the configured contract. Check revocations separately. The [server guide](/docs/api) is not a payment processor.

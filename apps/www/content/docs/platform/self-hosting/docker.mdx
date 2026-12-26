@@ -1,0 +1,15 @@
+---
+title: Docker Compose
+description: Operate separate private, test and demo profiles from the release directory.
+---
+
+## Private installation
+Provide the release's pinned image digests, REFREF_INSTALLATION_ID and restricted REFREF_SECRET_DIR. Keep administrator, migration and runtime credentials separate. Mount TLS material for the gateway and trust its local CA. Configure exact web, auth, API, core, assets, refer and partner origins. Never disable certificate validation.
+
+Run docker compose -p refref-private -f compose.private.yml --profile private config --quiet before startup. Then run docker compose -p refref-private -f compose.private.yml --profile private up -d --pull never. Check ps, database health, successful migration and backend health. Gateway /healthz is liveness only. Check API /health and an authenticated Console session before opening traffic. Use the release's one-time owner bootstrap procedure with a protected REFREF_OWNER_DIR, not a seeded account.
+
+## Test and demo
+Use docker compose -p refref-test -f compose.test.yml run --rm runner node --version only with the dedicated test mounts. To explore the store use docker compose -f docker-compose.yml --profile demo up -d --pull never with separate demo images and secrets. Keep demo listeners on loopback. Do not use these customers or prices in private.
+
+## Stop safely
+Run docker compose -p refref-private -f compose.private.yml --profile private down to stop private without removing volumes. For demo use docker compose -f docker-compose.yml --profile demo down. Preserve database volumes and [verify a restoration](/docs/platform/self-hosting#restore-a-backup) before replacing any release.

@@ -1,0 +1,13 @@
+---
+title: API reference
+description: Choose one server contract and keep credentials out of the browser.
+---
+
+## Native
+Use [native](/docs/api/native) for Project participants, identification and facts. For a signup, use the verified session ID as externalId and persist the original event key and payload. Pass a browser handle only for identification. A retry is not a second signup.
+
+## Classic and partner
+Use [direct](/docs/api/direct) at the classic origin for legacy tracking, or [partner](/docs/api/partner) on the tracking ingress. Never retry a rejected request against a different profile. A refcode identifies a recommendation, not an authorized reader.
+
+## Server example
+Set the exact profile origin in the merchant server environment. Call recordSignup or recordClassicSignup with a scoped key from your server secret store. Compare the returned eventId with the recorded event and participant. These examples do not verify payment notifications or issue funds.

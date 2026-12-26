@@ -1,0 +1,10 @@
+---
+title: Stripe
+description: How to separate Stripe activity from referral accounting.
+---
+
+## What the setting means
+If your operator offers this onboarding choice, it records a preference only. It does not connect an account or register webhooks. Confirm the active [program and rules](/docs/platform/programs) with the merchant.
+
+## Merchant workflow
+Verify the payment state and reconcile refunds against the original charge. Your backend verifies provider notices independently, then sends a confirmed purchase once under the agreed [server contract](/docs/api). Check [reward fulfillment](/docs/platform/rewards) separately; choosing a provider does not issue funds.

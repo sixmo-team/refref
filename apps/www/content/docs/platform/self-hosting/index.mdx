@@ -1,0 +1,13 @@
+---
+title: Self-hosting
+description: Run the product independently of this optional documentation site.
+---
+
+## Prepare an isolated installation
+Use the release's approved local images, installation UUID, PostgreSQL 16, Docker Compose v2 and the matching migration bundle. Source work requires Node 24 and pnpm 11.20.0 with the verified offline store. If release approval, digests or secret mounts are missing, stop. The site itself needs only Node.
+
+## Separate the profiles
+Private starts without demo identities or ACME. Give it its own project, network, volume, keys and TLS origins. Test uses disposable data; demo is a separate loopback installation with synthetic customers and store prices. Never attach a private database to either. Follow the [Compose instructions](/docs/platform/self-hosting/docker).
+
+## Restore a backup
+Before an upgrade, stop writes and save a consistent database backup, release digests, configuration and protected secret references. Restore into an isolated volume with the matching installation identity and schema. Validate migration state, ownership, readiness and a test referral before switching traffic. Keep the old volume intact. After new writes, reconcile new facts and payments before any cutover; do not blindly revert the database.
