@@ -18,6 +18,13 @@ test("offline Compose config: pinned images, no published database or inherited 
   }
   assert.equal(isolated.database.network_mode, "none");
   assert.equal(isolated.runner.network_mode, "service:database");
+  const input = isolated.runner.volumes.find(volume => volume.target === "/inputs");
+  assert.equal(input.source, "/run/refref-transfer/inputs");
+  assert.equal(input.type, "bind");
+  assert.equal(input.read_only, true);
+  assert.notEqual(input.bind?.create_host_path, true);
+  for (const service of Object.values(privateDB))
+    assert.ok(!service.volumes?.some(volume => volume.target === "/inputs"));
   assert.equal(privateDB.migrate.depends_on.database.condition, "service_healthy");
   assert.equal(isolated.runner.depends_on.database.condition, "service_healthy");
   assert.deepEqual(privateDB.migrate.secrets.map((s) => s.source), ["refref_migrator"]);

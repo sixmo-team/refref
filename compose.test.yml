@@ -61,6 +61,12 @@ services:
     depends_on:
       database: { condition: service_healthy }
     secrets: [refref_test]
+    volumes:
+      - type: bind
+        source: /run/refref-transfer/inputs
+        target: /inputs
+        read_only: true
+        bind: { create_host_path: false }
     environment:
       REFREF_TEST_MARKER: ${REFREF_TEST_MARKER:?fresh test UUID required}
       HOME: /tmp
@@ -71,6 +77,7 @@ services:
       - /bin/sh
       - -ec
       - |
+        /admission/tools/node /repo/scripts/transfer-inputs.mjs --verify
         password=$$(cat /run/secrets/refref_test)
         export TEST_DATABASE_URL="postgres://refref_test:$${password}@127.0.0.1:5432/refref_test"
         exec "$$@"
