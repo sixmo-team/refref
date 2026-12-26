@@ -30,14 +30,29 @@ test("operatorCli: do not activate a stale, incomplete or overridden private ima
   assert.throws(() => verifiedSet(Buffer.concat([report, Buffer.from(" ")]), installation, permit));
 });
 
+test("sourceOffer: no unreviewed archive, mixed commit or shared origin in the gateway", t => {
+  const dir = temporary(t), commit = "a".repeat(40);
+  const offer = { path: `/source/refref-${commit}.tar`, sha256: digest(), rightsReviewed: true, commit };
+  const options = (source, site) => composeOptions(dir, installation, approved(), { site }, { source, commit });
+  for (const change of [{ rightsReviewed: false }, { path: "/source/latest.tar" }, { sha256: "" }, { commit: "b".repeat(40) }])
+    assert.throws(() => options({ ...offer, ...change }));
+  assert.throws(() => options(offer, "https://app.refref.test:4310"));
+  assert.ok(!options(undefined).prefix.includes("compose.source.yml"));
+});
 test("operatorCli: only the reviewed project and immutable targets reach actual Compose config", t => {
   const dir = temporary(t);
   const pins = approved();
-  const { env, prefix } = composeOptions(dir, installation, pins);
+  const commit = "b".repeat(40);
+  const source = { commit, path: `/source/refref-${commit}.tar`, sha256: digest(), rightsReviewed: true };
+  const { env, prefix } = composeOptions(dir, installation, pins, { site: "https://help.internal.test:4310" }, { commit, source });
   assert.ok(env.DOCKER_HOST.endsWith(`/${installation}/engine.sock`));
   env.DOCKER_HOST = "unix://nonexistent";
   const services = JSON.parse(execFileSync("/usr/bin/docker", [...prefix, "config", "--format", "json"], {env}));
   assert.equal(services.name, `private-${installation}`);
+  assert.equal(services.services.backend.environment.DOCS_ORIGIN, "https://help.internal.test:4310");
+  const offers = services.services.gateway.volumes;
+  assert.deepEqual(offers.map(v => v.target).sort(), ["/srv/source/index.html", `/srv/source/refref-${commit}.tar`]);
+  assert.ok(offers.every(v => v.type === "bind" && v.read_only === true && !v.bind?.create_host_path));
   for (const [service, key] of Object.entries({ database: "postgres", migrate: "migrate", backend: "backend",
     assets: "assets", gateway: "gateway", bootstrap: "backend" })) {
     assert.equal(services.services[service].image.split("@sha256:")[1], pins[key]);
@@ -47,6 +62,20 @@ test("operatorCli: only the reviewed project and immutable targets reach actual 
   assert.equal(services.services.bootstrap.volumes[0].source, join(dir, "owner"));
   assert.equal(services.secrets.refref_owner.file, join(dir, "mounts/runtime/refref_owner"));
   assert.throws(() => composeOptions(dir, "shared-prod", pins));
+});
+
+test("operatorCli: operator-only secrets stay out of public build arguments and disabled sinks receive no mount", t => {
+  const dir = temporary(t);
+  const { env, prefix } = composeOptions(dir, installation, approved(), undefined, {
+    diagnostics: true, consoleInvite: { projectId: "operator", programId: "operator-program" }, payoutNamespace: "merchant-1",
+  });
+  assert.ok(prefix.includes("compose.diagnostics.yml"));
+  assert.equal(env.REFREF_DIAGNOSTICS_DIR, join(dir, "diagnostics"));
+  assert.equal(env.CONSOLE_INVITE_PROGRAM_ID, "operator-program");
+  assert.equal(env.PAYOUT_MANUAL_EXECUTION_NAMESPACE, "merchant-1");
+  assert.ok(!composeOptions(dir, installation, approved()).prefix.includes("compose.diagnostics.yml"));
+  for (const change of [{ diagnostics: "true" }, { consoleInvite: { projectId: "only" } }, { payoutNamespace: "a\nb" }])
+    assert.throws(() => composeOptions(dir, installation, approved(), undefined, change));
 });
 
 test("operatorCli: no raw request, env, host or secret ever reaches status or logs", () => {
@@ -93,6 +122,11 @@ test("operatorCli: only an isolated bounded builder may write a candidate, never
     logFiles: 3, privileged: false, exclusive: true, freeBytes: 8 * 1024 ** 3 };
   const args = buildOptions(builder, installation, report, "gateway", "/tmp/operator");
   assert.ok(args.includes("force-network-mode=none"));
+  const featureBuild = buildOptions({ ...builder, diagnostics: true, consoleInvite: true, payoutNamespace: "server-only" },
+    installation, report, "gateway", "/tmp/operator");
+  assert.ok(featureBuild.includes("build-arg:VITE_REFREF_LOCAL_DIAGNOSTICS=true"));
+  assert.ok(featureBuild.includes("build-arg:VITE_CONSOLE_INVITE_ENABLED=true"));
+  assert.ok(!featureBuild.some(arg => arg.includes("server-only")));
   assert.ok(args.includes("attest:provenance=mode=max"));
   assert.ok(args.includes(`build-arg:VERIFIER_SHA256=${builder.verifier}`));
   assert.ok(args.includes("type=oci,dest=/tmp/operator/gateway.oci.tar"));

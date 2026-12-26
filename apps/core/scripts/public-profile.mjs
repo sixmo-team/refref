@@ -30,15 +30,27 @@ export function privateProfile(source) {
   const origins = Object.fromEntries(Object.entries(serviceKeys).map(([name, key]) => [name, source[key]]));
   validateHosts(Object.values(origins));
   const classic = classicOrigins(source);
+  if (source.DOCS_ORIGIN) {
+    validateHosts([...Object.values(origins), ...Object.values(classic ?? {}), source.DOCS_ORIGIN]);
+    origins.site = source.DOCS_ORIGIN;
+  }
   if (source.DISABLE_SIGN_UP !== "true" || source.ENABLE_PASSWORD_AUTH !== "true" ||
       source.ENABLED_SOCIAL_AUTH !== "" || source.ENABLE_MAGIC_LINK_AUTH !== "false" ||
       source.TRUSTED_ORIGINS !== `${origins.app},${origins.auth}`)
     throw new Error("Unsupported private authentication profile");
-  return { origins, classic: classic ?? null, methods: { password: true, signUp: false, magic: false, google: false } };
+  const flag = name => {
+    const value = source[name] ?? "false";
+    if (!["true", "false"].includes(value)) throw new Error("Invalid private feature option");
+    return value === "true";
+  };
+  return { origins, classic: classic ?? null, methods: { password: true, signUp: false, magic: false, google: false },
+    diagnostics: flag("REFREF_LOCAL_DIAGNOSTICS"), consoleInvite: flag("CONSOLE_INVITE_ENABLED") };
 }
 
 export function requireBuildProfile(source, built) {
-  const profile = privateProfile(source);
+  if (!!source.CONSOLE_INVITE_PROJECT_ID !== !!source.CONSOLE_INVITE_PROGRAM_ID)
+    throw new Error("Incomplete invite configuration");
+  const profile = privateProfile({ ...source, CONSOLE_INVITE_ENABLED: String(!!source.CONSOLE_INVITE_PROJECT_ID) });
   if (!isDeepStrictEqual(built, profile)) throw new Error("Runtime differs from the public build");
   return profile;
 }

@@ -9,5 +9,34 @@ Use the release's approved local images, installation UUID, PostgreSQL 16, Docke
 ## Separate the profiles
 Private starts without demo identities or ACME. Give it its own project, network, volume, keys and TLS origins. Test uses disposable data; demo is a separate loopback installation with synthetic customers and store prices. Never attach a private database to either. Follow the [Compose instructions](/docs/platform/self-hosting/docker).
 
+## Local usage and error reporting
+This optional installation report is not program analytics or billing. With both switches unset, Core writes no diagnostic events and the Console makes no diagnostic requests. Leave them unset to opt out. Do not configure PostHog, a collector, shared cookies or an `/ingest` proxy.
+
+To opt in, set `REFREF_LOCAL_DIAGNOSTICS=true` for Core with the installation's `REFREF_INSTALLATION_ID`. Mount a dedicated directory at `/var/lib/refref-diagnostics`, owned by the backend UID 1000, mode 0700, writable only by that installation's single backend. Never share it between installations or profiles. Files are mode 0600. The writer keeps the current and previous UTC day, up to 5 MiB per day; purge the directory after disabling it. Storage failure leaves authentication working but makes the period incomplete. Check for `Local diagnostics unavailable` in the protected backend log.
+
+For browser errors also build the Console with `VITE_REFREF_LOCAL_DIAGNOSTICS=true`. Allow only the installation's Core `/apps/v1/local-diagnostics/frame` in the Console frame policy alongside the existing asset source. Only on error, this short-lived document submits `exception` or `rejection` to its own origin. Core checks the session and current membership, accepting at most five reports per user per minute. No error text, stack, user identity or address enters the journal. Sign-out discards the browser context. Disable both switches and redeploy the Console to stop collection.
+
+### Operator access
+After migrations, have the database administrator provision a dedicated login on this installation, without any role memberships, using a protected PostgreSQL administration session. Never use administrator, app or migration credentials for reporting. Run these statements in the refref database:
+
+`CREATE ROLE refref_usage LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 1;`
+
+`ALTER ROLE refref_usage SET default_transaction_read_only = on; GRANT CONNECT ON DATABASE refref TO refref_usage; GRANT USAGE ON SCHEMA public, partner, refref_guard TO refref_usage;`
+
+`GRANT SELECT (marker) ON refref_guard.installation TO refref_usage; GRANT SELECT (id, created_at, email_verified) ON public."user" TO refref_usage; GRANT SELECT (user_id, created_at, expires_at) ON public.session TO refref_usage; GRANT SELECT (user_id, banned, service) ON partner.account_state TO refref_usage;`
+
+Set a fresh random 32-byte lowercase hex password using the interactive psql `\password refref_usage` command. Mount it only for the reporting process as `/run/secrets/refref_usage` owned by UID 1000, mode 0400. Never put it in a command line, URL or the runtime environment.
+
+### Export daily counts
+Use a one-shot, read-only operator container on this installation's private database network, as UID 1000. Supply only the matching installation UUID as `REFREF_INSTALLATION_ID`, the reporting secret and the read-only journal mount. For a snapshot with collection never enabled, use an empty protected directory. Use the approved Node 24 backend image with its Core dependencies; mount the matching release files `scripts/local-usage.mjs` and `apps/core/src/local-diagnostics.ts` read-only under `/repo` at the same relative paths. Run from `/repo`, not the backend entrypoint, with no inherited PG settings or DATABASE_URL:
+
+`node scripts/local-usage.mjs --from 2026-03-08 --to 2026-03-10`
+
+This writes one JSON line per UTC day, including the first date and excluding the last, for up to 366 days. Add `--workspace ws_vsmpzdtjvqjm8` to export only switches into that Workspace and error counts attributed there. No global user or session counts appear in a Workspace export. Protect the output, check the exit code before using it and discard partial output on failure. Nothing is sent outside the installation.
+
+`registrations`, `sessionsCreated`, `signOuts`, `workspaceChanges` and `clientErrorsByCode` count observed transitions and accepted errors after opt-in. Import and bootstrap are not registrations. Only an uninterrupted closed day can have `complete: true`. For missing, current, interrupted or expired periods, positive counts are lower bounds and absent observations are unknown, not zero.
+
+`accountsCreated` counts remaining verified non-service, non-banned accounts by creation date, including bootstrap or imported accounts. `currentSessionsCreated` counts surviving session rows by creation date for those accounts. `activeUsersWithSession` counts distinct such users whose remaining session lifetime intersects the day, not visits or total logins. Deletion or revocation changes this snapshot; it does not erase previously recorded transitions.
+
 ## Restore a backup
 Before an upgrade, stop writes and save a consistent database backup, release digests, configuration and protected secret references. Restore into an isolated volume with the matching installation identity and schema. Validate migration state, ownership, readiness and a test referral before switching traffic. Keep the old volume intact. After new writes, reconcile new facts and payments before any cutover; do not blindly revert the database.

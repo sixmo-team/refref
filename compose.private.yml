@@ -83,6 +83,10 @@ services:
     environment: &private-env
       NODE_ENV: production
       REFREF_INSTALLATION_ID: ${REFREF_INSTALLATION_ID:?private installation UUID required}
+      REFREF_LOCAL_DIAGNOSTICS: ${REFREF_LOCAL_DIAGNOSTICS:-false}
+      CONSOLE_INVITE_PROJECT_ID: ${CONSOLE_INVITE_PROJECT_ID:-}
+      CONSOLE_INVITE_PROGRAM_ID: ${CONSOLE_INVITE_PROGRAM_ID:-}
+      PAYOUT_MANUAL_EXECUTION_NAMESPACE: ${PAYOUT_MANUAL_EXECUTION_NAMESPACE:-}
       CORE_URL: ${REFREF_CORE_ORIGIN:-https://core.refref.test:4310}
       API_URL: ${REFREF_API_ORIGIN:-https://api.refref.test:4310}
       ASSETS_URL: ${REFREF_ASSETS_ORIGIN:-https://assets.refref.test:4310}
@@ -94,6 +98,7 @@ services:
       AUTH_APP_URL: ${REFREF_AUTH_ORIGIN:-https://auth.refref.test:4310}
       REFERRAL_HOST_URL: ${REFREF_REFER_ORIGIN:-https://refer.refref.test:4310}
       PARTNER_ORIGIN: ${REFREF_PARTNER_ORIGIN:-https://partner.refref.test:4310}
+      DOCS_ORIGIN: ${REFREF_SITE_ORIGIN:-}
       TRUSTED_ORIGINS: ${REFREF_APP_ORIGIN:-https://app.refref.test:4310},${REFREF_AUTH_ORIGIN:-https://auth.refref.test:4310}
       ENABLE_PASSWORD_AUTH: "true"
       ENABLE_MAGIC_LINK_AUTH: "false"

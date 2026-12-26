@@ -65,8 +65,13 @@ function stageTLS(dir, hosts) {
 
 function profile(input = {}) {
   const origins = Object.fromEntries(originNames.map(name => [name, input[name] ?? `https://${name}.refref.test:4310`]));
-  requirePrivate(Object.keys(input).every(key => originNames.includes(key) || key === "classic"));
+  requirePrivate(Object.keys(input).every(key => originNames.includes(key) || key === "classic" || key === "site"));
+  if (input.site !== undefined) {
+    requirePrivate(typeof input.site === "string" && !!input.site);
+    origins.site = input.site;
+  }
   const { classic } = privateProfile({ CORE_URL: origins.core, API_URL: origins.api, ASSETS_URL: origins.assets,
+    DOCS_ORIGIN: origins.site,
     APP_URL: origins.app, AUTH_APP_URL: origins.auth, PARTNER_ORIGIN: origins.partner, REFERRAL_HOST_URL: origins.refer,
     TRUSTED_ORIGINS: `${origins.app},${origins.auth}`, DISABLE_SIGN_UP: "true", ENABLE_PASSWORD_AUTH: "true",
     ENABLED_SOCIAL_AUTH: "", ENABLE_MAGIC_LINK_AUTH: "false", CLASSIC_API_ORIGIN: input.classic?.api,
@@ -96,7 +101,9 @@ export function buildOptions(worker, installation, report, target, out) {
     worker.parallelism === 1 && worker.privileged === false && worker.exclusive === true &&
     worker.logBytes === (10 << 20) && worker.logFiles === 3 && Number.isSafeInteger(worker.freeBytes) &&
     worker.freeBytes >= 8 * 1024 ** 3);
-  const params = { NODE_SHA256: node, NGINX_SHA256: nginx, VERIFIER_SHA256: worker.verifier, ...profile(worker.origins) };
+  requirePrivate([worker.diagnostics, worker.consoleInvite].every(v => v === undefined || typeof v === "boolean"));
+  const params = { NODE_SHA256: node, NGINX_SHA256: nginx, VERIFIER_SHA256: worker.verifier, ...profile(worker.origins),
+    VITE_REFREF_LOCAL_DIAGNOSTICS: String(worker.diagnostics === true), VITE_CONSOLE_INVITE_ENABLED: String(worker.consoleInvite === true) };
   return ["--addr", `unix://${base}/${installation}/buildkit.sock`, "build", "--frontend", "dockerfile.v0",
     "--local", `context=${source}`, "--local", `dockerfile=${source}`, "--local", "admission=/admission",
     "--opt", "context:admission=local:admission", "--opt", "force-network-mode=none", "--opt", `target=${target}`,
@@ -105,14 +112,27 @@ export function buildOptions(worker, installation, report, target, out) {
     "--metadata-file", `${out}/${target}.json`];
 }
 
-export function composeOptions(dir, installation, pins, origins) {
-  requirePrivate(id.test(installation));
+export function composeOptions(dir, installation, pins, origins, release = {}) {
+  const { diagnostics = false, consoleInvite, payoutNamespace, source: offer } = release;
+  if (offer !== undefined) requirePrivate(offer && offer.rightsReviewed === true && digest(offer.sha256) &&
+    typeof offer.commit === "string" && /^[a-f0-9]{40}$/.test(offer.commit) && offer.commit === release.commit &&
+    offer.path === `/source/refref-${offer.commit}.tar`);
+  requirePrivate(id.test(installation) && typeof diagnostics === "boolean");
+  if (consoleInvite !== undefined) requirePrivate(consoleInvite && Object.keys(consoleInvite).length === 2 &&
+    [consoleInvite.projectId, consoleInvite.programId].every(value => typeof value === "string" && /^[a-zA-Z0-9._-]{1,200}$/.test(value)));
+  if (payoutNamespace !== undefined) requirePrivate(typeof payoutNamespace === "string" && /^[a-zA-Z0-9._-]{1,100}$/.test(payoutNamespace));
   const project = `private-${installation}`;
   return { project, prefix: ["compose", "--env-file", "/dev/null", "-p", project, "-f", "compose.private.yml",
+    ...(diagnostics ? ["-f", "compose.diagnostics.yml"] : []),
+    ...(offer ? ["-f", "compose.source.yml"] : []),
     "--profile", "private", "--profile", "tools"], env: {
     PATH: "/usr/bin:/bin", HOME: "/nonexistent", DOCKER_CONFIG: "/nonexistent",
     DOCKER_HOST: `unix://${base}/${installation}/engine.sock`, REFREF_INSTALLATION_ID: installation,
     REFREF_SECRET_DIR: join(dir, "mounts"), REFREF_OWNER_DIR: join(dir, "owner"), ...profile(origins),
+    ...(diagnostics ? { REFREF_LOCAL_DIAGNOSTICS: "true", REFREF_DIAGNOSTICS_DIR: join(dir, "diagnostics") } : {}),
+    ...(consoleInvite ? { CONSOLE_INVITE_PROJECT_ID: consoleInvite.projectId, CONSOLE_INVITE_PROGRAM_ID: consoleInvite.programId } : {}),
+    ...(payoutNamespace ? { PAYOUT_MANUAL_EXECUTION_NAMESPACE: payoutNamespace } : {}),
+    ...(offer ? { REFREF_SOURCE_COMMIT: offer.commit } : {}),
     ...Object.fromEntries(["postgres", ...targets].map(name => [`REFREF_${name.toUpperCase()}_SHA256`, pins[name]])),
   } };
 }
@@ -194,13 +214,15 @@ export async function privateCommand(command, dir, invoke) {
     const release = approved(join(worker, "images.json"));
     const images = verifiedSet(report, installation, release);
     trusted(join(worker, "engine.sock"), "isSocket");
-    const { env, prefix, project } = composeOptions(dir, installation, images, release.origins);
+    const { env, prefix, project } = composeOptions(dir, installation, images, release.origins, release);
     const read = (...args) => execFileSync(docker, [...prefix, ...args], { cwd: source, env,
       stdio: ["ignore", "pipe", "ignore"], timeout: 15_000, encoding: "utf8", maxBuffer: 8 << 20 });
     const ps = () => statusRows(read("ps", "--all", "--format", "json"), project);
     const compose = (...args) => invoke(docker, [...prefix, ...args], env);
     const mounts = join(dir, "mounts");
-    const version = JSON.stringify({ installation, report: release.report, images, origins: profile(release.origins) });
+    const version = JSON.stringify({ installation, report: release.report, images, origins: profile(release.origins),
+      diagnostics: release.diagnostics, consoleInvite: release.consoleInvite, payoutNamespace: release.payoutNamespace,
+      source: release.source });
     let previous;
     try { previous = original(active, 8192); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -244,8 +266,21 @@ export async function privateCommand(command, dir, invoke) {
         { env, timeout: 10_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
       requirePrivate(Array.isArray(names) && names.includes(ref.replace(":16-alpine@", "@")));
     }
+    if (release.diagnostics) privateDirectory(join(dir, "diagnostics"));
     stageSecrets(dir);
     stageTLS(dir, Object.values(profile(release.origins)));
+    if (release.source) {
+      const archive = trusted(join(worker, "source.tar"));
+      requirePrivate(lstatSync(archive).size <= 512 * 1024 * 1024);
+      const bytes = readFileSync(archive);
+      requirePrivate(hash(bytes) === release.source.sha256);
+      const page = `<!doctype html><html lang="en"><title>Corresponding Source</title><a href="${release.source.path}">Download Corresponding Source</a></html>`;
+      for (const [file, content] of [["source.html", page], ["source.tar", bytes]]) {
+        const path = join(mounts, file);
+        writeFileSync(path, content, { flag: "wx", mode: 0o600 });
+        chmodSync(path, 0o444);
+      }
+    }
     await compose("config", "--quiet");
     const start = (...services) => compose("up", "--no-build", "--pull", "never", "-d", "--no-deps",
       "--wait", "--wait-timeout", "120", ...services);

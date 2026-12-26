@@ -3,6 +3,7 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Only operate on a disposable `pnpm deploy --prod` result before COPY.
+const specifications = ["openapi.yaml", "partner-openapi.yaml", "classic-openapi.yaml"];
 const scripts = {
   core: ["bootstrap.mjs", "listeners.mjs", "private-env.mjs", "private.mjs", "public-profile.mjs"],
   api: [], refer: [], coredb: ["migrate.mjs"],
@@ -19,11 +20,11 @@ export function cleanDeployment(directory, service) {
       const file = join(path, name);
       if ((path === root && !["package.json", "node_modules", "dist", "scripts", "LICENSE",
           service === "coredb" ? "drizzle" : "", service === "coredb" ? "partner-drizzle" : "",
-          service === "api" ? "openapi.yaml" : ""].includes(name)) ||
+          ...(service === "api" ? specifications : [])].includes(name)) ||
           (path === join(root, "scripts") && !scripts[service].includes(name)) ||
           /^(?:\.modules\.yaml|\.npmrc|\.pnpm-workspace-state-v1\.json|\.env(?:\..*)?)$|\.map$/.test(name) ||
           (/\/node_modules\/@refref\/[^/]+$/.test(path) && /^(src|tests?|scripts|drizzle|partner-drizzle)$/.test(name)) ||
-          (path.endsWith("/node_modules/@refref/referral/dist") && /^seed\./.test(name))) {
+          (path.endsWith("/node_modules/@refref/referral/dist") && (name === "transfer" || /^seed\./.test(name)))) {
         rmSync(file, { recursive: true });
       } else if (entry.isSymbolicLink()) {
         links.push(file);
@@ -48,7 +49,7 @@ export function cleanDeployment(directory, service) {
   }
   const required = ["node_modules", ...scripts[service].map(file => `scripts/${file}`)];
   if (service !== "coredb") required.push("dist/app.js", "dist/env.js", "dist/index.js");
-  if (service === "api") required.push("openapi.yaml");
+  if (service === "api") required.push(...specifications);
   if (service === "coredb") required.push("drizzle/meta/_journal.json", "partner-drizzle/meta/_journal.json");
   for (const path of required) {
     const entry = lstatSync(join(root, path));

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classicOrigins, privateProfile, requireBuildProfile } from "../apps/core/scripts/public-profile.mjs";
+import { gatewayHosts } from "./gateway-config.mjs";
 
 const env = {
   CORE_URL: "https://core.refref.test:4310", API_URL: "https://api.refref.test:4310",
@@ -12,6 +13,29 @@ const env = {
 };
 const classic = { CLASSIC_REFER_ORIGIN: "https://classic-refer.refref.test:4310",
   CLASSIC_API_ORIGIN: "https://classic-api.refref.test:4310", CLASSIC_ASSETS_ORIGIN: "https://classic-assets.refref.test:4310" };
+
+test("offlineWalk: separate local help origin, no catch-all SPA for source archives", () => {
+  const runtime = { ...env, ...classic, DOCS_ORIGIN: "https://site.refref.test:4310" };
+  const html = { auth: "<script>theme()</script>", app: "<script>theme()</script>" };
+  const hosts = gatewayHosts(privateProfile(runtime), html);
+  assert.ok(hosts.includes("server_name site.refref.test;") && hosts.includes("/srv/site;"));
+  assert.ok(hosts.includes("location = /api/search") && hosts.includes("text/javascript mjs"));
+  assert.ok(hosts.includes("location /source/ { return 404; }") && hosts.includes("/source/refref-[a-f0-9]{40}"));
+  assert.ok(!gatewayHosts(privateProfile(env), html).includes("/srv/site;"));
+  for (const origin of [env.APP_URL, classic.CLASSIC_API_ORIGIN, "https://docs.test/help", "https://docs.test:8080/;"])
+    assert.throws(() => privateProfile({ ...runtime, DOCS_ORIGIN: origin }));
+  assert.throws(() => requireBuildProfile(env, privateProfile(runtime)));
+});
+test("private feature switches are build-bound; operator IDs never appear in the browser profile", () => {
+  const ids = { CONSOLE_INVITE_PROJECT_ID: "only-core", CONSOLE_INVITE_PROGRAM_ID: "private-program" };
+  const enabled = { ...env, REFREF_LOCAL_DIAGNOSTICS: "true", CONSOLE_INVITE_ENABLED: "true" };
+  const built = privateProfile(enabled);
+  assert.equal(requireBuildProfile({ ...enabled, ...ids }, built).diagnostics, true);
+  assert.doesNotMatch(JSON.stringify(built), /only-core|private-program/);
+  for (const settings of [env, enabled, { ...enabled, CONSOLE_INVITE_PROJECT_ID: "partial" },
+    { ...env, ...ids }, { ...enabled, ...ids, REFREF_LOCAL_DIAGNOSTICS: "off" }])
+    assert.throws(() => requireBuildProfile(settings, built));
+});
 
 test("threeOrigins: partial or colliding hosts and prefix URLs fail before a first client request", () => {
   assert.equal(classicOrigins(env), undefined);

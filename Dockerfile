@@ -17,8 +17,11 @@ RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     /admission/tools/pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/admission/store --config.manage-package-manager-versions=false
 
 FROM dependencies AS private-build
-ARG VITE_DOCS_ORIGIN
+ARG REFREF_SITE_ORIGIN
+ARG VITE_DOCS_ORIGIN=${REFREF_SITE_ORIGIN}
 ARG VITE_COMMUNITY_URL
+ARG VITE_REFREF_LOCAL_DIAGNOSTICS=false
+ARG VITE_CONSOLE_INVITE_ENABLED=false
 ARG CLASSIC_API_ORIGIN
 ARG CLASSIC_REFER_ORIGIN
 ARG CLASSIC_ASSETS_ORIGIN
@@ -38,6 +41,7 @@ RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer... \
       --filter=@refref/auth-app... --filter=@refref/webapp... && \
     pnpm -F @refref/assets build:release && \
+    (cd apps/www && node scripts/build.mjs && cp -RL out /tmp/site) && \
     node scripts/gateway-config.mjs && \
     find apps/assets/public apps/auth/dist apps/webapp/dist -name '*.map' -delete && \
     for service in core api refer coredb; do \
@@ -70,6 +74,7 @@ COPY infra/nginx.conf /etc/nginx/nginx.conf
 COPY --from=private-build /tmp/private-hosts.conf /etc/nginx/private-hosts.conf
 COPY --from=private-build /repo/apps/webapp/dist /srv/app
 COPY --from=private-build /repo/apps/auth/dist /srv/auth
+COPY --from=private-build /tmp/site /srv/site
 ENTRYPOINT ["nginx"]
 CMD ["-g", "daemon off;"]
 # Only disposable test and demo images contain the development workspace.

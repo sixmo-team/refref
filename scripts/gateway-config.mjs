@@ -16,7 +16,9 @@ const headers = `add_header X-Content-Type-Options nosniff always;
 
 export function gatewayHosts(profile, html) {
   const { origins, classic } = profile;
-  const blocks = [];
+  // The optional billing listener authenticates its own alias, but the API
+  // accepts only the authority pinned in this immutable public profile.
+  const blocks = [`map $host $refref_partner_authority { default ${new URL(origins.partner).host}; }`];
   function serve(origin, routes, legacy = false) {
     const { host, hostname } = new URL(origin);
     const address = legacy ? "8000" : "8443 ssl";
@@ -59,15 +61,26 @@ export function gatewayHosts(profile, html) {
     return ["/", "/health"].map(path => `location = ${prefix}${path} ${proxy(`${service}${path}`, origin, "none", "if ($request_method != GET) { return 405; }")}`).join("\n");
   }
   const reject = "location / { return 404; }";
+  if (origins.site) serve(origins.site, `root /srv/site;
+    add_header X-Frame-Options DENY always;
+    location = / { try_files /index.html =404; }
+    location ~ \\.mjs$ { ${staticBudget} types { text/javascript mjs; } try_files $uri =404; }
+    location = /api/search { default_type application/json; try_files $uri =404; }
+    location / { ${staticBudget} try_files $uri/index.html $uri =404; }`);
   for (const app of ["app", "auth"]) {
     const hash = cspHash(html[app]);
     const connect = app === "app" ? `${origins.core} ${origins.api} ${origins.assets}` : origins.core;
     serve(origins[app], `root /srv/${app};
     add_header X-Frame-Options DENY always;
-    add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${app === "app" ? ` ${origins.assets}` : ""}; font-src 'self' data:; connect-src 'self' ${connect}; frame-src ${origins.assets}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${app === "app" ? ` ${origins.assets}` : ""}; font-src 'self' data:; connect-src 'self' ${connect}; frame-src ${origins.assets}${app === "app" && profile.diagnostics ? ` ${origins.core}/apps/v1/local-diagnostics/frame` : ""}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
     location ~ ^/(?:api|apps|tracking|v1|openapi|r)(?:/|$) { return 404; }
     location ~ ^/(?:_assets|assets)/ { ${staticBudget} try_files $uri =404; }
     location = /index.html { expires -1; }
+    ${app === "app" ? `location = /source/ { root /srv; try_files /source/index.html =404; }
+    location ~ "^/source/refref-[a-f0-9]{40}\\.tar$" {
+      ${staticBudget} root /srv; types { application/x-tar tar; } try_files $uri =404;
+    }` : ""}
+    location /source/ { return 404; }
     location / { try_files $uri /index.html; }`);
   }
   serve(origins.core, `location = /health ${proxy("core", origins.core, "none")}

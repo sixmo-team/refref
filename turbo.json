@@ -39,6 +39,8 @@
     "VITE_REFER_URL",
     "VITE_ASSETS_URL",
     "VITE_PARTNER_ORIGIN",
+    "VITE_REFREF_LOCAL_DIAGNOSTICS",
+    "VITE_CONSOLE_INVITE_ENABLED",
     "VITE_DOCS_ORIGIN",
     "VITE_COMMUNITY_URL",
     "VITE_ENABLE_MAGIC_LINK_AUTH",
@@ -60,6 +62,8 @@
         "!.next/cache/**",
         "!.next/dev/**",
         "dist/**",
+        "partner-openapi.yaml",
+        "classic-openapi.yaml",
         "out/**"
       ]
     },

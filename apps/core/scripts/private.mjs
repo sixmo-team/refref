@@ -15,7 +15,9 @@ import { listenPrivate } from "./listeners.mjs";
 export async function startPrivate(source, signal) {
   signal?.throwIfAborted();
   const common = privateSettings(source);
-  const env = coreEnv({ ...common, REFREF_MAIL_FILE: source.REFREF_MAIL_FILE });
+  const env = coreEnv({ ...common, REFREF_MAIL_FILE: source.REFREF_MAIL_FILE,
+    REFREF_INSTALLATION_ID: source.REFREF_INSTALLATION_ID, REFREF_LOCAL_DIAGNOSTICS: source.REFREF_LOCAL_DIAGNOSTICS,
+    CONSOLE_INVITE_PROJECT_ID: source.CONSOLE_INVITE_PROJECT_ID, CONSOLE_INVITE_PROGRAM_ID: source.CONSOLE_INVITE_PROGRAM_ID });
   const webhookTransport = webhookTransportFromEnv(env.WEBHOOK_ALLOWED_ORIGINS, false);
   const apiSettings = apiEnv(common);
   const referSettings = referEnv(common);
