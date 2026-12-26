@@ -27,6 +27,16 @@ test("catalog drift refuses missing or disabled indexes and changed constraints,
   assert.throws(() => assertIndexDefinitions(ddl, catalog), /lineage/);
 });
 
+test("PG16 deparses qualified partner predicates without changing their schema or string literals", () => {
+  const ddl = [`CREATE UNIQUE INDEX "active" ON "partner"."reservation" USING btree ("buyer_id") WHERE "partner"."reservation"."phase" <> 'released' AND "partner"."reservation"."id" <> '"reservation".';`];
+  const index = `CREATE UNIQUE INDEX active ON partner.reservation USING btree (buyer_id) WHERE ((phase <> 'released'::text) AND (id <> '"reservation".'::text))`;
+  const check = definition => assertIndexDefinitions(ddl, [{definition, valid: true}]);
+  check(index);
+  assert.throws(() => check(index.replace('partner.', 'public.')), /lineage/);
+  assert.throws(() => check(index.replace('"reservation".', '')), /lineage/);
+  assert.throws(() => check(index.replace('released', 'reserved')), /lineage/);
+});
+
 const guard = fileURLToPath(new URL("../infra/postgres-guard.sh", import.meta.url));
 
 function fixture(t) {

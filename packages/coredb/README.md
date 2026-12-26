@@ -26,7 +26,9 @@ The guard triggers keep accepted history immutable in the database, not only in 
 - Events, Subscription facts, Purchases, touches, identifications, referrals, decisions, evaluations, Rewards, adjustments, and voids are append-only. Only the processing columns of a queued fact and the label of a benefit rule change.
 - A Reward needs its earned evaluation and the beneficiary that its decision credits. A fulfillment record keeps its Reward and a recorded grant.
 
-For standalone upstream development, `pnpm -F @refref/coredb db:generate` and `db:migrate` use the explicitly provisioned development `DATABASE_URL`. Do not use either to manage the private deployment. `drizzle-kit push` skips the guards. Add new migrations rather than editing applied SQL; include trigger changes with the corresponding schema change.
+For standalone development provision `local_source` and its `public` schema under `local_migrator`, plus a separate unprivileged `local_app`. Use independent random 32-byte secrets encoded as lowercase hex. The migrator URL format is `postgres://local_migrator:<password>@127.0.0.1:<port>/local_source`. The PostgreSQL 16 listener must bind only `127.0.0.1` with SCRAM and durability enabled. Set `DATABASE_URL` only in the migration process. `pnpm db:migrate` validates and applies both journals in one locked transaction. Grant `local_app` schema usage, DML on public tables and usage/select on public sequences; the extension journal grants narrower partner privileges. Never run the services as the owner.
+
+`pnpm -F @refref/coredb db:generate` is for the native schema only. Do not use development commands to manage the private deployment. `drizzle-kit push` skips the guards. Add new migrations rather than editing applied SQL; include trigger changes with the corresponding schema change.
 
 ### Private deployment
 

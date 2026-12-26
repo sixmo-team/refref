@@ -146,7 +146,7 @@ DECLARE
 BEGIN
   SELECT d.type INTO event_type FROM partner.event_definition d WHERE d.id=NEW.definition_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unknown event definition' USING ERRCODE='23503'; END IF;
-  IF NEW.status_revision<>0 OR (current_user='refref_app' AND NEW.outcome='unknown') THEN
+  IF NEW.status_revision<>0 OR (current_user IN ('refref_app','refref_demo','local_app') AND NEW.outcome='unknown') THEN
     RAISE EXCEPTION 'Unproven event provenance' USING ERRCODE='23514';
   END IF;
   IF event_type NOT IN ('signup','purchase') AND NOT EXISTS (SELECT FROM partner.project_policy p
@@ -209,9 +209,11 @@ CREATE TRIGGER guard_event_input BEFORE INSERT ON partner.event FOR EACH ROW EXE
 CREATE FUNCTION partner.guard_event_change() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  -- PostgreSQL calculates the stored invoice flag AFTER BEFORE triggers.
+  -- Its sole input (mode) remains immutable.
   IF TG_OP='DELETE' OR OLD.mode<>'classic' OR OLD.outcome='unknown' OR
-    (to_jsonb(NEW)-ARRAY['outcome','status','status_revision','updated_at']) IS DISTINCT FROM
-    (to_jsonb(OLD)-ARRAY['outcome','status','status_revision','updated_at']) THEN
+    (to_jsonb(NEW)-ARRAY['outcome','status','status_revision','updated_at','invoice']) IS DISTINCT FROM
+    (to_jsonb(OLD)-ARRAY['outcome','status','status_revision','updated_at','invoice']) THEN
     RAISE EXCEPTION 'Accepted event facts are immutable' USING ERRCODE='23514';
   END IF;
   IF (NEW.status,NEW.status_revision) IS DISTINCT FROM (OLD.status,OLD.status_revision) THEN
@@ -252,7 +254,7 @@ DECLARE
   fact partner.event%ROWTYPE;
   referrer text;
 BEGIN
-  IF current_user='refref_app' AND (NEW.event_id IS NULL OR NEW.rule_id IS NULL OR NEW.disbursed_at IS NOT NULL
+  IF current_user IN ('refref_app','refref_demo','local_app') AND (NEW.event_id IS NULL OR NEW.rule_id IS NULL OR NEW.disbursed_at IS NOT NULL
       OR NEW.initial_status NOT IN ('pending_disbursal','approved')) THEN
     RAISE EXCEPTION 'A new commission needs a calculation key' USING ERRCODE='23514';
   END IF;
@@ -261,7 +263,7 @@ BEGIN
     AND e.id=NEW.event_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Unknown commission event' USING ERRCODE='23503'; END IF;
   IF fact.outcome='unknown' THEN
-    IF current_user='refref_app' THEN RAISE EXCEPTION 'Unproven history' USING ERRCODE='23514'; END IF;
+    IF current_user IN ('refref_app','refref_demo','local_app') THEN RAISE EXCEPTION 'Unproven history' USING ERRCODE='23514'; END IF;
     RETURN NEW;
   END IF;
   SELECT r.referrer_id INTO referrer FROM partner.referral r WHERE r.project_id=fact.project_id AND r.id=fact.referral_id;

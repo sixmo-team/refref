@@ -1662,12 +1662,12 @@ describe("reward accounting invariants", () => {
       role: string,
       recipient: string,
     ) =>
-      tx`INSERT INTO earned_reward (id,project_id,evaluation_id,participant_id,program_id,rule_id,terms_version_id,beneficiary_role,beneficiary_participant_id,benefit_kind,amount_minor,currency,currency_exponent)
+      tx`INSERT INTO checked_reward (id,project_id,evaluation_id,participant_id,program_id,rule_id,terms_version_id,beneficiary_role,beneficiary_participant_id,benefit_kind,amount_minor,currency,currency_exponent)
         VALUES (${f.key(`checked-reward-${++sequence}`)},${f.projectId},${f.key(`checked-evaluation-${sequence}`)},${f.refereeId},${f.programId},${f.key("rule")},${f.key("terms")},${role},${recipient},'credit',100,'USD',2)`;
-    // Replica mode fires no trigger, so check_earned_reward does not refuse
-    // the rows first, and the CHECK constraints still apply.
+    // Copy the real CHECKs and defaults, not triggers or foreign keys. The
+    // disposable runner must never be able to disable replication guards.
     await rolledBack(async (tx) => {
-      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`CREATE TEMP TABLE checked_reward (LIKE public.earned_reward INCLUDING DEFAULTS INCLUDING CONSTRAINTS) ON COMMIT DROP`;
       // A referee Reward goes to the participant of the Event only.
       await expect(
         tx.savepoint((sp) => insert(sp, "referee", f.referrerId)),

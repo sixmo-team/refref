@@ -23,7 +23,7 @@
   "scripts": {
     "db:generate": "drizzle-kit generate",
     "db:generate:partner": "drizzle-kit generate --config=drizzle.partner.config.ts",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "node scripts/migrate.mjs --local",
     "db:studio": "drizzle-kit studio",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

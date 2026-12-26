@@ -184,7 +184,10 @@ it("classicIsNotNative: B signup, custom admission, web purchases and manual aud
   await sql`INSERT INTO partner.event (id,project_id,definition_id,mode,profile,transport,outcome,status)
     VALUES ('legacy','p1-project','signup-id','classic','partner','api','unknown','processed')`;
   await expect(sql`UPDATE partner.event SET outcome='processed' WHERE id='legacy'`).rejects.toMatchObject({ code: "23514" });
+  await expect(sql`UPDATE partner.event SET business_key='other',outcome='processed' WHERE id='web'`)
+    .rejects.toMatchObject({ code: "23514" });
   await sql`UPDATE partner.event SET outcome='processed' WHERE id='web'`;
+  expect(await sql`SELECT invoice FROM partner.event WHERE id='web'`).toEqual([{ invoice: false }]);
   await expect(sql`UPDATE partner.event SET status='failed' WHERE id='web'`).rejects.toMatchObject({ code: "23514" });
   await expect(sql`UPDATE partner.event SET outcome='pending' WHERE id='web'`).rejects.toMatchObject({ code: "23514" });
   const transition = (actor: string, revision: number) => sql`INSERT INTO partner.event_status_history

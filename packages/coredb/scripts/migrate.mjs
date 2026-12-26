@@ -96,8 +96,12 @@ function indexShape(definition) {
   const target = /^CREATE (?:UNIQUE )?INDEX "?\w+"? ON (?:(?:"?(public|partner)"?)\.)?"?(\w+)"? USING btree /.exec(definition);
   lineage(target);
   const [, schema = "public", table] = target;
+  // Drizzle qualifies extension predicates with both schema and table.
+  // PG drops both qualifiers. Never strip lookalike bytes inside a literal.
+  const qualifier = new RegExp(`'(?:''|[^'])*'|(?:"${schema}"\\.)?"${table}"\\.`, "g");
   const tokens = definition.replace(/ ON .*? USING btree /, ` ON ${schema}.${table} USING btree `)
-    .replace(`"${table}".`, "").match(/'(?:''|[^'])*'|"\w+"|"[^"\n]*"|::text\b|\bDESC NULLS FIRST\b|[\w]+|->>|->|[^();\s]/g);
+    .replace(qualifier, token => token.startsWith("'") ? token : "")
+    .match(/'(?:''|[^'])*'|"\w+"|"[^"\n]*"|::text\b|\bDESC NULLS FIRST\b|[\w]+|->>|->|[^();\s]/g);
   return JSON.stringify(tokens.filter(token => token !== "::text").map(token => {
     if (token.startsWith("'")) return token;
     if (token.startsWith('"')) {
@@ -333,7 +337,8 @@ export async function migrateTestDatabase(database, oid, requireComplete = false
 }
 
 async function migrateChecked(url, marker, database, role, testTarget) {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(marker ?? "") ||
+  const local = role === "local_migrator";
+  if ((!local && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(marker ?? "")) ||
       Object.keys(process.env).some((key) => /^PG[A-Z]/.test(key))) {
     throw new Error("Missing installation marker or inherited PostgreSQL settings");
   }
@@ -363,13 +368,19 @@ async function migrateChecked(url, marker, database, role, testTarget) {
     // must abort, never reconnect on a pool slot without the advisory lock.
     await sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_lock(hashtextextended('refref:migrate', 0))`;
+      const owner = local ? tx`
+          inet_server_addr()='127.0.0.1'::inet AND inet_client_addr()='127.0.0.1'::inet
+          AND current_setting('listen_addresses')='127.0.0.1' AND current_setting('synchronous_commit')='on'
+          AND EXISTS (SELECT FROM pg_roles a WHERE a.rolname='local_app'
+            AND NOT (a.rolsuper OR a.rolcreatedb OR a.rolcreaterole OR a.rolreplication OR a.rolbypassrls)
+            AND NOT pg_has_role(a.oid, r.oid, 'MEMBER'))`
+        : tx`(SELECT marker::text FROM refref_guard.installation)=${marker}`;
       const installation = testing ? tx`
           inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=5432 AND d.oid::text=${testTarget.oid}
           AND current_setting('fsync')='off' AND current_setting('full_page_writes')='off' AND rolcreatedb`
         : tx`
           current_setting('fsync')='on' AND current_setting('full_page_writes')='on' AND NOT rolcreatedb
-          AND (SELECT marker::text FROM refref_guard.installation)=${marker}
-          AND (SELECT nspowner FROM pg_namespace WHERE nspname='public')=r.oid`;
+          AND (${owner}) AND (SELECT nspowner FROM pg_namespace WHERE nspname='public')=r.oid`;
       const [target] = await tx`
         SELECT current_database()=${database} AND current_user=${role}
           AND session_user=current_user AND current_schema()='public'
@@ -396,6 +407,14 @@ async function migrateChecked(url, marker, database, role, testTarget) {
 }
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === "--local") {
+    const url = process.env.DATABASE_URL;
+    if (process.env.NODE_ENV === "production" ||
+        !/^postgres(?:ql)?:\/\/local_migrator:[a-f0-9]{64}@127\.0\.0\.1:[1-9]\d{0,4}\/local_source$/.test(url ?? "")) {
+      throw new Error("Expected the standalone loopback development database");
+    }
+    return migrateChecked(url, undefined, "local_source", "local_migrator");
+  }
   if (process.argv.length === 3 && process.argv[2] === "--demo") {
     const password = process.env.REFREF_DEMO_MIGRATOR;
     if (!/^[0-9a-f]{64}$/.test(password ?? "")) throw new Error("Missing demo credential");
