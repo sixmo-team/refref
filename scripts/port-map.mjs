@@ -16,8 +16,8 @@ const headers = {
 // Pin the reviewed set, not just its size. A change to a requirement, including
 // the removal of one table-driven variant, needs a new review before release.
 const inventory = {
-  'port-map': 'e9c990d3e43f5e11e786a957cf8609d7647f8d1855b54acf5396646294967951',
-  parity: '37f63fa184495c5a295382b7abc4c3bc8d019174e394fb104c9548e859fd6bed',
+  'port-map': 'bf2a15703538a03a2c2ccb214d6fd0e4384a2be73f448119c155499ed30b52c0',
+  parity: '553e51ac71cd31a9bbde49a64edf5dbabca2435003bd521079b4a36128332f88',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const file = s => typeof s === 'string' && !/[\x00-\x1f\\:]/.test(s) &&
@@ -108,30 +108,102 @@ export function register(row) {
 }
 
 import { verifySourceEvidence } from './source-offer.mjs';
-function currentCandidate() {
-  const [commit, tree, ...parents] = git(['show', '-s', '--format=%H %T %P', 'HEAD']).trim().split(' ');
-  if (parents.length === 2 && parents[0] === F) return {commit, tree, revision: 'I'};
-  if (parents.length !== 1 || commit === U) throw Error('Not a port candidate or final integration merge');
-  git(['merge-base', '--is-ancestor', U, commit]);
-  return {commit, tree, revision: 'T'};
+import { checkPort, checkIntegration, git as trustedGit } from './integration-tree.mjs';
+
+// The fixed B/F/U map stays immutable. A later documented F0 has its own
+// independently reviewed blob delta; a product change needs a full rebase of the audit.
+export function identify(cwd, fork, approval, commit) {
+  const { F0, T, treeT, documents = [] } = approval;
+  if (commit === T) checkPort(cwd, approval);
+  else checkIntegration(cwd, approval, commit);
+  trustedGit(cwd, 'merge-base', '--is-ancestor', fork, F0);
+  const changes = trustedGit(cwd, 'diff', '--raw', '--no-abbrev', '--no-renames', '-z', fork, F0, '--').toString().split('\0');
+  if (!Array.isArray(documents) || changes.length !== 2 * documents.length + 1) throw Error('Missing F0 document review');
+  for (const [i, doc] of documents.entries()) {
+    const path = changes[i * 2 + 1];
+    const [before, after, from, to] = changes[i * 2].split(' ');
+    if (!file(path) || !/^(?:docs\/.+|README|CHANGELOG)\.md$/.test(path) || path !== doc.path ||
+        ![':100644', ':000000'].includes(before) || !['100644', '000000'].includes(after) ||
+        doc.from !== from || doc.to !== to || !['archive', 'publish'].includes(doc.decision))
+      throw Error('Unapproved F0 delta');
+    const target = trustedGit(cwd, 'ls-tree', '-z', T, '--', path).toString();
+    if (doc.decision === 'archive' ? target !== '' : target !== `100644 blob ${to}\t${path}\0`)
+      throw Error('Wrong F0 document disposition');
+  }
+  return { commit, tree: treeT, revision: commit === T ? 'T' : 'I' };
 }
 
-export function evidenceFor(dir, {tree, commit, revision}) {
-  if (![tree, commit].every(id => /^[a-f0-9]{40}$/.test(id)) || !['T', 'I'].includes(revision))
+function currentCandidate(dir) {
+  const approval = JSON.parse(readFileSync(join(dir, 'approved-port.json')));
+  if (approval.B !== B || approval.U !== U) throw Error('Unreviewed source baseline');
+  approval.paths = readFileSync(join(dir, 'approved-port.z'));
+  return identify(root, F, approval, git(['rev-parse', 'HEAD']).trim());
+}
+
+const baseline = { H: 'c183924c755c0c8149352948d78aa755e5659969', M: '08daa618fa986e94de3e40b5e9872e444112e339' };
+const pin = id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id);
+const digestOf = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
+const profileFor = row => row.case?.startsWith('[E] ') ? 'E' : 'R';
+const sameCandidate = (entry, candidate) => entry?.tree === candidate.tree && entry?.commit === candidate.commit &&
+  entry?.revision === candidate.revision;
+
+// The external App verifies the signatures before mounting the decisions. E is
+// additive: it cannot substitute for the current H/M consumer or its paid ACK.
+export function decisionsFor(dir, candidate, profile) {
+  const decisions = {};
+  if (!['R', 'E'].includes(profile)) throw Error('Unknown release profile');
+  const checks = {
+    R: ['existing-client', 'frozen-ack', 'checkout-repository', 'paid-reconciliation', 'live-ingress', 'portal', 'mobile-contract'],
+    E: ['O5-G', 'EE-license', 'approved-bank', 'refund', 'entitlements', 'device-M1-M8', 'client-rollback'],
+  };
+  for (const name of profile === 'E' ? ['R', 'E'] : ['R']) {
+    const bytes = readFileSync(join(dir, `${name}.json`));
+    const doc = JSON.parse(bytes);
+    if (!sameCandidate(doc, candidate) || doc.profile !== name || doc.decision !== 'accept' ||
+        !pin(doc.H) || !pin(doc.M) || doc.H === doc.M ||
+        (name === 'R' ? doc.H !== baseline.H || doc.M !== baseline.M :
+          doc.requiresR !== decisions.R.digest || doc.H === baseline.H || doc.M === baseline.M) ||
+        !checks[name].every(key => digestOf(doc.receipts?.[key]))) throw Error(`Incomplete ${name} admission`);
+    for (const key of checks[name]) {
+      const digest = doc.receipts[key];
+      const receipt = readFileSync(join(dir, `${digest}.json`));
+      const entry = JSON.parse(receipt);
+      if (sha256(receipt) !== digest || !sameCandidate(entry, candidate) || entry.profile !== name ||
+          entry.check !== key || entry.H !== doc.H || entry.M !== doc.M || entry.result !== 'passed' ||
+          !Number.isSafeInteger(entry.matched) || entry.matched < 1)
+        throw Error(`Invalid ${name} observation: ${key}`);
+    }
+    decisions[name] = { H: doc.H, M: doc.M, digest: sha256(bytes) };
+  }
+  return decisions;
+}
+
+export function evidenceFor(dir, candidate, decisions) {
+  if (![candidate.tree, candidate.commit].every(pin) || !['T', 'I'].includes(candidate.revision))
     throw Error('Invalid candidate identity');
   const cache = new Map();
   return (row, digest) => {
-    if (!dir || !/^[a-f0-9]{64}$/.test(digest)) return false;
+    if (!dir || !digestOf(digest)) return false;
     if (!cache.has(digest)) {
       const bytes = readFileSync(join(dir, `${digest}.json`));
       if (sha256(bytes) !== digest) return false;
       const proof = JSON.parse(bytes);
-      if (proof.tree !== tree || proof.commit !== commit || proof.revision !== revision || proof.result !== 'passed' ||
-          !Number.isSafeInteger(proof.matched) || proof.matched < 1 ||
-          proof.isolated !== true || !Array.isArray(proof.cases)) return false;
-      cache.set(digest, new Set(proof.cases));
+      if (!sameCandidate(proof, candidate) || proof.result !== 'passed' || proof.isolated !== true ||
+          !['R', 'E'].includes(proof.profile) || !Array.isArray(proof.cases) || !proof.cases.length ||
+          proof.matched !== proof.cases.length) return false;
+      const decision = decisions?.[proof.profile];
+      if (!decision || proof.H !== decision.H || proof.M !== decision.M || proof.admission !== decision.digest) return false;
+      const results = new Map();
+      for (const item of proof.cases) {
+        if (!digestOf(item?.id) || results.has(item.id) || !file(item.suite) || item.status !== 'passed' ||
+            typeof item.test !== 'string' || !item.test.trim() || !Number.isSafeInteger(item.assertions) || item.assertions < 1)
+          return false;
+        results.set(item.id, item.suite);
+      }
+      cache.set(digest, {profile: proof.profile, results});
     }
-    return cache.get(digest).has(register(row));
+    const {profile, results} = cache.get(digest);
+    return profile === profileFor(row) && results.get(register(row)) === (row.targetSuite ?? row.test);
   };
 }
 
@@ -170,6 +242,8 @@ export function checkParity(rows, phase, proof) {
         !file(row.targetSuite) || !plans.test(row.owner)) errors.push(`${key}\tunknown, duplicate or altered scenario`);
     if (phase === 'plan') {
       if (!['planned', 'blocked'].includes(row.status) || row.artifactDigest) errors.push(`${key}\tunverified status`);
+    } else if (proof?.profile === 'R' && profileFor(row) === 'E') {
+      if (!['planned', 'blocked'].includes(row.status) || row.artifactDigest) errors.push(`${key}\tunexpected EE credit`);
     } else if (row.status !== 'passed' || !proof?.files.has(row.targetSuite) || !proof.verify(row, row.artifactDigest)) {
       errors.push(`${key}\tmissing candidate evidence`);
     }
@@ -180,15 +254,19 @@ export function checkParity(rows, phase, proof) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [flag, phase] = process.argv.slice(2);
-  if (flag !== '--phase' || !['plan', 'release'].includes(phase)) throw Error('Expected --phase plan|release');
+  const [flag, phase, option, requested, ...extra] = process.argv.slice(2);
+  if (flag !== '--phase' || !['plan', 'release'].includes(phase) || extra.length ||
+      (option !== undefined && (phase !== 'release' || option !== '--profile' || !['R', 'E'].includes(requested))))
+    throw Error('Expected --phase plan|release [--profile R|E]');
+  const profile = requested ?? 'R';
   const dir = phase === 'release' ? '/evidence/refref' : reports;
   const trees = inputs();
   let proof;
   if (phase === 'release') {
-    const candidate = currentCandidate();
+    const candidate = currentCandidate(dir);
+    const decisions = decisionsFor(dir, candidate, profile);
     verifySourceEvidence(dir, candidate);
-    proof = {files: blobs('HEAD'), verify: evidenceFor(dir, candidate)};
+    proof = {profile, files: blobs('HEAD'), verify: evidenceFor(dir, candidate, decisions)};
   }
   const map = proof ? load('port-map', dir) : dispositions;
   const parity = proof ? load('parity', dir) : reference;
@@ -197,5 +275,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (errors.length) {
     console.error(errors.join('\n'));
     process.exitCode = 1;
-  } else console.log(`${phase}: ${map.length} paths; ${features.size} features; ${parity.length} cases; ${trees.conflicts.size} conflicts`);
+  } else {
+    const scope = proof ? `release ${profile}` : phase;
+    const cases = proof ? parity.filter(row => row.status === 'passed').length : parity.length;
+    console.log(`${scope}: ${map.length} paths; ${features.size} features; ${cases} cases; ${trees.conflicts.size} conflicts`);
+  }
 }

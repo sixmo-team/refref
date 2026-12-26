@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { identify } from "./port-map.mjs";
 import { checkPort, checkIntegration, checkResolution, checkSync } from "./integration-tree.mjs";
 
 // A fresh object database only. Never change a real branch or checkout.
@@ -54,6 +55,22 @@ test("sync: review clean upstream changes even if the fork retains its own behav
   assert.throws(() => checkSync(dir, { ...pins, merge: point(mergedTree, Unext, I) }), /merge parents/);
   assert.throws(() => checkSync(dir, { ...pins, tip: point(result, I, merge) }), /first-parent/);
   assert.throws(() => checkSync(dir, { ...pins, tip: point(mergedTree, merge) }), /tree/);
+});
+test("an approved F0 documents delta is separate from the historical F tree and still pins both merge parents", t => {
+  const { dir, approval, I, point, tree, treeT } = graph(t);
+  const fork = approval.F0;
+  const F0 = point(tree(["old path", "journal.sql", "F-only\npath", "README.md"]), fork);
+  const to = execFileSync("git", ["rev-parse", `${F0}:README.md`], { cwd: dir, encoding: "utf8" }).trim();
+  const reviewed = { ...approval, F0, paths: Buffer.concat([approval.paths, Buffer.from("README.md\0")]),
+    documents: [{ path: "README.md", from: "0".repeat(40), to, decision: "archive" }] };
+  const next = point(treeT, F0, approval.T);
+  assert.equal(identify(dir, fork, reviewed, next).revision, "I");
+  assert.equal(identify(dir, fork, reviewed, approval.T).revision, "T");
+  assert.throws(() => identify(dir, fork, reviewed, I), /parents/);
+  assert.throws(() => identify(dir, fork, reviewed, point(treeT, F0, approval.U)), /parents/);
+  assert.throws(() => identify(dir, fork, { ...reviewed, documents: [] }, next), /document review/);
+  assert.throws(() => identify(dir, fork, { ...reviewed, documents: [{ ...reviewed.documents[0], to: fork }] }, next), /delta/);
+  assert.throws(() => identify(dir, fork, { ...reviewed, documents: [{ ...reviewed.documents[0], decision: "publish" }] }, next), /disposition/);
 });
 test("NUL path approval includes auto-merged journals, renamed and deleted files", t => {
   const { dir, approval } = graph(t);

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  checkMap, checkParity, evidenceFor, inputs, load, parseRows, register,
+  checkMap, checkParity, decisionsFor, evidenceFor, inputs, load, parseRows, register,
 } from './port-map.mjs';
 
 const source = inputs();
@@ -80,6 +80,67 @@ test('orphanClaimsAndFalseGreen: register protects actual effects and variants, 
   assert.ok(checkMap(mapping, source, 'release').length);
 });
 
+test('P10: existing consumers need a frozen ACK, independent E needs both approvals, even on the same tree', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'profiles-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const candidate = {tree: '5'.repeat(40), commit: 'a'.repeat(40), revision: 'T'};
+  const record = (name, value) => {
+    const bytes = JSON.stringify(value);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    writeFileSync(join(dir, `${name || hash}.json`), bytes);
+    return hash;
+  };
+  function approve(profile, H, M, checks, requiresR) {
+    const doc = {...candidate, profile, H, M, decision: 'accept', requiresR, receipts: {}};
+    for (const check of checks) doc.receipts[check] = record(null, {...candidate, profile, H, M, check, result: 'passed', matched: 1});
+    return doc;
+  }
+  const r = approve('R', 'c183924c755c0c8149352948d78aa755e5659969', '08daa618fa986e94de3e40b5e9872e444112e339',
+    ['existing-client', 'checkout-repository', 'paid-reconciliation', 'live-ingress', 'portal', 'mobile-contract', 'frozen-ack']);
+  const rDigest = record('R', r);
+  assert.equal(decisionsFor(dir, candidate, 'R').R.digest, rDigest);
+  assert.throws(() => decisionsFor(dir, candidate, 'E'), /E.json/);
+  const e = approve('E', '7'.repeat(40), '6'.repeat(40),
+    ['O5-G', 'EE-license', 'approved-bank', 'refund', 'entitlements', 'device-M1-M8', 'client-rollback'], rDigest);
+  record('E', e);
+  assert.equal(decisionsFor(dir, candidate, 'E').E.M, e.M);
+  for (const field of ['approved-bank', 'entitlements']) {
+    record('E', {...e, receipts: {...e.receipts, [field]: undefined}});
+    assert.throws(() => decisionsFor(dir, candidate, 'E'), /E admission/);
+    assert.equal(decisionsFor(dir, candidate, 'R').R.M, r.M);
+  }
+  for (const change of [{H: r.H}, {M: r.M}, {requiresR: '9'.repeat(64)}, {M: e.H}, {decision: 'block'}]) {
+    record('E', {...e, ...change});
+    assert.throws(() => decisionsFor(dir, candidate, 'E'), /E admission/);
+  }
+  record('E', e);
+  for (const field of ['frozen-ack', 'checkout-repository', 'live-ingress']) {
+    record('R', {...r, receipts: {...r.receipts, [field]: undefined}});
+    for (const tier of ['R', 'E']) assert.throws(() => decisionsFor(dir, candidate, tier), /R admission/);
+  }
+  record('R', {...r, receipts: {...r.receipts, 'frozen-ack': r.receipts.portal}});
+  assert.throws(() => decisionsFor(dir, candidate, 'R'), /R observation/);
+});
+
+test('standalone R includes H02–H08 current clients but not the EE-only results', () => {
+  const pending = scenarios.filter(row => row.case.startsWith('[E] '));
+  const regular = scenarios.filter(row => !row.case.startsWith('[E] '));
+  assert.deepEqual(new Set(regular.map(r => r.feature)), new Set(scenarios.map(r => r.feature)));
+  assert.ok(pending.some(r => r.feature === 'feature:H08'));
+  const submitted = scenarios.map(row => pending.includes(row) ? row : {...row, status: 'passed', artifactDigest: register(row)});
+  const proof = {profile: 'R', files: new Set(regular.map(r => r.targetSuite)), verify: (r, digest) => register(r) === digest};
+  assert.deepEqual(checkParity(submitted, 'release', proof), []);
+  assert.ok(checkParity(submitted, 'release', {...proof, profile: 'E'}).some(key => key.includes('H08')));
+  assert.ok(checkParity(submitted.filter(r => !r.case.startsWith('[R] current consumer H04')), 'release', proof).length);
+});
+
+test('website scripts resolve to the actual static builder, refusing an obsolete assignment', () => {
+  const old = 'apps/www/scripts/generate-sitemap.mts';
+  const broken = mapping.map(row => row.path === old ? {...row, target: old} : row);
+  assert.deepEqual(paths(checkMap(broken, source, 'plan')), new Set([old]));
+  for (const row of mapping.filter(row => row.target.startsWith('apps/www/')))
+    assert.ok(existsSync(new URL('../' + row.target, import.meta.url)), row.target);
+});
 test('noCreditForCloudOnly: an observed result is scoped to one tree, test, source case and effect', t => {
   const dir = mkdtempSync(join(tmpdir(), 'parity-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
@@ -87,7 +148,10 @@ test('noCreditForCloudOnly: an observed result is scoped to one tree, test, sour
   const row = scenarios.find(r => r.feature === 'selfhost:L08');
   const commit = 'e'.repeat(40);
   const candidate = {tree, commit, revision: 'T'};
-  const pass = {...candidate, matched: 1, result: 'passed', isolated: true, cases: [register(row)]};
+  const approvals = { R: {H: '1'.repeat(40), M: '2'.repeat(40), digest: '5'.repeat(64)} };
+  const item = {id: register(row), suite: row.targetSuite, test: 'deliver only to approved relay', assertions: 3, status: 'passed'};
+  const pass = {...candidate, profile: 'R', H: approvals.R.H, M: approvals.R.M, admission: approvals.R.digest,
+    matched: 1, result: 'passed', isolated: true, cases: [item]};
   const record = (value) => {
     const bytes = JSON.stringify(value);
     const sha = createHash('sha256').update(bytes).digest('hex');
@@ -95,21 +159,34 @@ test('noCreditForCloudOnly: an observed result is scoped to one tree, test, sour
     return sha;
   };
   const digest = record(pass);
+  const other = scenarios.find(r => r.feature === 'selfhost:A25');
+  const separate = {...item, id: register(other), suite: other.targetSuite, test: 'revoke the last sandbox key'};
+  const common = {...pass, cases: [item, separate], matched: 2};
+  const all = record(common);
+  assert.ok(evidenceFor(dir, candidate, approvals)(other, all));
+  for (const change of [{status: 'skipped'}, {status: 'failed'}, {assertions: 0}, {test: ''}, {suite: row.targetSuite}]) {
+    const invalid = record({...common, cases: [item, {...separate, ...change}]});
+    assert.equal(evidenceFor(dir, candidate, approvals)(other, invalid), false);
+  }
+  for (const patch of [{matched: 1}, {profile: 'E'}, {H: '9'.repeat(40)}, {M: undefined}, {cases: [item,item]},
+    {cases: [register(row), register(other)]}, {admission: undefined}]) {
+    assert.equal(evidenceFor(dir, candidate, approvals)(row, record({...common,...patch})), false);
+  }
   const merge = {...candidate, revision: 'I', commit: 'a'.repeat(40)};
-  assert.equal(evidenceFor(dir, merge)(row, digest), false);
-  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, revision: 'I'})), false);
-  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, commit: merge.commit})), false);
-  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, matched: 0})), false);
-  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, commit: undefined})), false);
-  assert.ok(evidenceFor(dir, merge)(row, record({...pass, ...merge})));
-  assert.ok(evidenceFor(dir, candidate)(row, digest));
+  assert.equal(evidenceFor(dir, merge, approvals)(row, digest), false);
+  assert.equal(evidenceFor(dir, candidate, approvals)(row, record({...pass, revision: 'I'})), false);
+  assert.equal(evidenceFor(dir, candidate, approvals)(row, record({...pass, commit: merge.commit})), false);
+  assert.equal(evidenceFor(dir, candidate, approvals)(row, record({...pass, matched: 0})), false);
+  assert.equal(evidenceFor(dir, candidate, approvals)(row, record({...pass, commit: undefined})), false);
+  assert.ok(evidenceFor(dir, merge, approvals)(row, record({...pass, ...merge})));
+  assert.ok(evidenceFor(dir, candidate, approvals)(row, digest));
   for (const partial of [{revision: 'B'}, {revision: 'U'}, {tree:'c'.repeat(40)}, {isolated:false}, {result:'skipped'}, {cases:[]}]) {
-    assert.equal(evidenceFor(dir, candidate)(row, record({...pass, ...partial})), false);
+    assert.equal(evidenceFor(dir, candidate, approvals)(row, record({...pass, ...partial})), false);
   }
   for (const effect of ['log only', 'RefRef Cloud only']) {
-    assert.equal(evidenceFor(dir, candidate)({...row, expected: effect}, digest), false);
+    assert.equal(evidenceFor(dir, candidate, approvals)({...row, expected: effect}, digest), false);
   }
   writeFileSync(join(dir, `${digest}.json`), '{}');
-  assert.equal(evidenceFor(dir, candidate)(row, digest), false);
-  assert.equal(evidenceFor(dir, candidate)(row, '../payload'), false);
+  assert.equal(evidenceFor(dir, candidate, approvals)(row, digest), false);
+  assert.equal(evidenceFor(dir, candidate, approvals)(row, '../payload'), false);
 });
