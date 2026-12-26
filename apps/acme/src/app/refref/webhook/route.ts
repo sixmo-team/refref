@@ -4,8 +4,8 @@ import { revokeRefRefReward } from "@/lib/refref-server";
 import {
   applyRefRefEvent,
   parseRefRefEvent,
-  verifyRefRefSignature,
 } from "@/lib/refref-webhook";
+import { verifyRefRefSignature } from "@/lib/webhook-signature";
 
 /**
  * Receives RefRef webhook events. It verifies the Standard Webhooks

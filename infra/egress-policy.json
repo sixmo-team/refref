@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "default": "deny",
+  "publicDns": false,
+  "metadata": false,
+  "forwardProxy": false,
+  "allowPrivateWebhookTargets": false,
+  "workloads": [
+    "build",
+    "backend",
+    "api",
+    "refer",
+    "worker",
+    "nginx",
+    "assets",
+    "browser",
+    "child"
+  ],
+  "negativeControls": [
+    "dns-udp",
+    "dns-tcp",
+    "doh",
+    "ipv4",
+    "ipv6",
+    "proxy",
+    "metadata",
+    "published-port",
+    "websocket"
+  ],
+  "profiles": {
+    "private": {
+      "outbound": []
+    },
+    "isolation": {
+      "smtp": {
+        "source": "backend",
+        "host": "smtp.refref.test",
+        "address": "192.0.2.11",
+        "ports": [
+          465,
+          587
+        ],
+        "tls": [
+          "implicit",
+          "starttls"
+        ]
+      },
+      "webhook": {
+        "sources": [
+          "backend",
+          "worker",
+          "api"
+        ],
+        "origin": "https://receiver.refref.test:8443",
+        "address": "192.0.2.10",
+        "port": 8443
+      }
+    },
+    "demo": {
+      "httpWebhook": {
+        "sources": [
+          "backend",
+          "worker",
+          "api"
+        ],
+        "origin": "http://acme:3003",
+        "port": 3003
+      }
+    },
+    "postbox": {
+      "source": "backend",
+      "origin": "https://postbox.cloud.yandex.net",
+      "port": 443,
+      "pinAddress": true
+    },
+    "resend": {
+      "source": "backend",
+      "origin": "https://api.resend.com",
+      "port": 443,
+      "pinAddress": true
+    }
+  }
+}

@@ -3,7 +3,7 @@ import { Webhook } from "standardwebhooks";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createUser, clearAllData } from "@/lib/state";
 import { bonusStorage, clearStorageGrants } from "@/lib/storage";
-import { verifyRefRefSignature } from "@/lib/refref-webhook";
+import { verifyRefRefSignature } from "@/lib/webhook-signature";
 
 const secret = `whsec_${Buffer.from("the secret of the ACME test endpoint").toString("base64")}`;
 vi.mock("@/lib/refref-runtime-config", () => ({
