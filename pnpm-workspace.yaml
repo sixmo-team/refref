@@ -1,24 +1,31 @@
 packages:
   - "apps/*"
+  - "!apps/www"
   - "packages/*"
 
 catalog:
   "@typescript/native": npm:typescript@^7.0.2
   typescript: npm:@typescript/typescript6@^6.0.2
 
+injectWorkspacePackages: true
+syncInjectedDepsAfterScripts:
+  - build
+  - build:release
+
 allowBuilds:
   "@prisma/client": false
   "@prisma/engines": false
-  "@swc/core": true
+  "@swc/core": false
   better-sqlite3: false
-  esbuild: true
+  esbuild: false
   prisma: false
-  sharp: true
+  sharp: false
 
 overrides:
   "@esbuild-kit/core-utils>esbuild": "0.25.12"
-  better-call: "1.4.4"
-  happy-dom: "20.8.9"
+  "@react-email/components>@react-email/render": "2.3.2"
+  better-call: "1.4.6"
+  happy-dom: "21.0.4"
 
 publicHoistPattern:
   - "*better-auth*"

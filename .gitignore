@@ -1,6 +1,18 @@
 # Dependencies
 node_modules
 
+# Local operator inputs and private verification output
+.local/
+.superpowers/
+evidence/
+.npmrc
+*.key
+*.p12
+*.pfx
+*.dump
+*.sql.gz
+*.backup
+.pnpm-store/
 # Local env files
 .env
 .env.local

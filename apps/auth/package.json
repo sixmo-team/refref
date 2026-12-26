@@ -15,11 +15,11 @@
     "@refref/types": "workspace:*",
     "@refref/ui": "workspace:*",
     "@tanstack/react-router": "^1.170.40",
-    "better-auth": "^1.7.15",
+    "better-auth": "1.7.32",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "sonner": "^2.0.7",
-    "zod": "^4.5.1"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@refref/eslint-config": "workspace:*",
@@ -31,7 +31,7 @@
     "@typescript/native": "catalog:",
     "@vitejs/plugin-react": "^6.0.5",
     "typescript": "catalog:",
-    "vite": "^8.2.2",
-    "vitest": "^4.1.11"
+    "vite": "8.4.6",
+    "vitest": "4.1.12"
   }
 }

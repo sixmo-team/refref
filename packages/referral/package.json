@@ -30,17 +30,17 @@
     "drizzle-orm": "^0.45.2",
     "effect": "4.0.0-rc.117",
     "jose": "^6.2.8",
-    "zod": "^4.5.1"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@refref/typescript-config": "workspace:*",
     "@types/node": "^24.13.3",
     "@typescript/native": "catalog:",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "fast-check": "^4.10.2",
     "standardwebhooks": "1.1.1",
     "tsx": "^4.23.11",
     "typescript": "catalog:",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   }
 }

@@ -39,6 +39,7 @@ function fixture(t) {
   input('packages/local/src/index.ts', 'export const value = 1;');
   input('pnpm-workspace.yaml', `packages:
   - "apps/*"
+  - "!apps/www"
   - "packages/*"
 catalog:
   "@typescript/native": npm:typescript@^7.0.2
@@ -125,6 +126,11 @@ snapshots:
   return { root, directory, report, host, signed, check, source, versions, input, artifact, lock };
 }
 
+test('a site export must not enter the product even with a digest in the inventory', t => {
+  const { input, check } = fixture(t);
+  input('apps/www/content/page.mdx', 'site only');
+  assert.deepEqual(check(), ['site requires a separate export and admission']);
+});
 test('rejectsReusedAdmission: exact raw signature, UTC validity and every file of the reviewed tree', t => {
   const { check, root, signed, lock, input, report } = fixture(t);
   const approved = signed();

@@ -35,17 +35,17 @@
     "bunchee": "^7.0.0",
     "eslint": "^9.39.5",
     "typescript": "catalog:",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   },
   "dependencies": {
-    "@better-auth/api-key": "^1.7.15",
+    "@better-auth/api-key": "1.7.32",
     "@refref/coredb": "workspace:*",
     "@refref/email-templates": "workspace:*",
     "@refref/id": "workspace:*",
     "@refref/types": "workspace:*",
-    "better-auth": "^1.7.15",
-    "better-call": "1.4.4",
+    "better-auth": "1.7.32",
+    "better-call": "1.4.6",
     "drizzle-orm": "0.45.2",
-    "zod": "^4.5.1"
+    "zod": "4.6.7"
   }
 }

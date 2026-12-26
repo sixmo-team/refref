@@ -12,6 +12,7 @@
     "test:db": "turbo run test:db --concurrency=1",
     "db:migrate": "pnpm --filter @refref/coredb db:migrate",
     "demo:setup": "pnpm --filter @refref/core demo:setup",
+    "dev:local": "node scripts/dev.mjs",
     "demo:check": "node scripts/demo-check.mjs"
   },
   "devDependencies": {

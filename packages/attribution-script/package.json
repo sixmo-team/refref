@@ -43,8 +43,8 @@
     "jsdom": "^30.0.1",
     "@typescript/native": "catalog:",
     "typescript": "catalog:",
-    "vite": "^8.2.2",
+    "vite": "8.4.6",
     "vite-plugin-dts": "^5.0.3",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   }
 }

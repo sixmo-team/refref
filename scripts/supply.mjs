@@ -66,6 +66,7 @@ function compareTree(root, expected, bundle = false) {
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const name = entry.name;
       const path = join(dir, name);
+      if (!bundle) requireThat(path !== 'apps/www', 'site requires a separate export and admission');
       requireThat(!/[\x00-\x1f\\\ufffd]/.test(name), 'invalid path');
       if (bundle) {
         if (path === 'report.json' || path === 'report.sig') continue;
@@ -127,7 +128,7 @@ function pnpmFile(root, name) {
 function checkWorkspace(root, report, lock) {
   const config = pnpmFile(root, 'pnpm-workspace.yaml');
   fields(config, ['packages', 'catalog', 'publicHoistPattern', 'injectWorkspacePackages', 'syncInjectedDepsAfterScripts', 'allowBuilds', 'overrides'], 'workspace settings', false);
-  requireThat(isDeepStrictEqual(config.packages, ['apps/*', 'packages/*']) &&
+  requireThat(isDeepStrictEqual(config.packages, ['apps/*', '!apps/www', 'packages/*']) &&
     isDeepStrictEqual(config.catalog, policy.catalog) && isDeepStrictEqual(config.publicHoistPattern, policy.publicHoistPattern) &&
     config.injectWorkspacePackages === 'true' && isDeepStrictEqual(config.syncInjectedDepsAfterScripts, ['build', 'build:release']), 'workspace settings');
   for (const allowed of Object.values(config.allowBuilds ?? {})) requireThat(allowed === 'false', 'build hook');

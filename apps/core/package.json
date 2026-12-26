@@ -14,6 +14,7 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "@aws-sdk/client-sesv2": "3.1197.0",
     "@fastify/cors": "^11.3.0",
     "@refref/api-contracts": "workspace:*",
     "@refref/auth": "workspace:*",
@@ -21,13 +22,13 @@
     "@refref/referral": "workspace:*",
     "@refref/types": "workspace:*",
     "@refref/utils": "workspace:*",
-    "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "effect": "4.0.0-rc.117",
-    "fastify": "^5.12.1",
+    "fastify": "5.12.10",
     "fastify-type-provider-zod": "^7.0.0",
+    "nodemailer": "11.3.0",
     "postgres": "^3.4.9",
-    "zod": "^4.5.1"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@refref/typescript-config": "workspace:*",
@@ -35,6 +36,6 @@
     "@typescript/native": "catalog:",
     "tsx": "^4.23.11",
     "typescript": "catalog:",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   }
 }

@@ -33,6 +33,6 @@
     "@typescript/native": "catalog:",
     "bunchee": "^7.0.0",
     "typescript": "catalog:",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   }
 }

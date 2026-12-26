@@ -15,7 +15,22 @@ apps/assets/public/*.js
 apps/assets/public/*.map
 apps/assets/public/app
 apps/assets/public/_headers
+apps/www
 
+# Operator inputs and offline verification output
+**/.local
+**/.npmrc
+**/.pnpm-store
+**/.superpowers
+**/evidence
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.pem
+**/*.dump
+**/*.sql.gz
+**/*.backup
+**/.cache
 # Environment files
 **/.env
 **/.env.*

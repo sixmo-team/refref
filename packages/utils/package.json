@@ -13,6 +13,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./runtime-env": {
+      "types": "./dist/runtime-env.d.ts",
+      "import": "./dist/runtime-env.js"
+    },
     "./plugins/coredb": {
       "types": "./dist/plugins/coredb.d.ts",
       "import": "./dist/plugins/coredb.js"
@@ -33,7 +37,7 @@
     "@refref/api-contracts": "workspace:*",
     "@refref/coredb": "workspace:*",
     "@refref/id": "workspace:*",
-    "fastify": "^5.12.1",
+    "fastify": "5.12.10",
     "fastify-plugin": "^6.0.0"
   },
   "devDependencies": {
