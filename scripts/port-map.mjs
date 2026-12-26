@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -253,6 +253,47 @@ export function checkParity(rows, phase, proof) {
   return errors;
 }
 
+// Validate the anchors themselves, not just the hash of the list pointing at them.
+// This proves reachability of source and test files, never that a case passed.
+export function checkTraceability(trees, present = path => lstatSync(join(root, path), {throwIfNoEntry: false})?.isFile(), matrices = {}) {
+  const anchors = new Map(), targets = new Set(), suites = new Set(), errors = new Set();
+  for (const [prefix, name] of [['feature', 'matrix'], ['selfhost', 'selfhost']]) {
+    const doc = `2026-12-26-refref-${name}.md`;
+    const lines = (matrices[prefix] ?? readFileSync(join(reports, doc), 'utf8')).split('\n');
+    for (const [i, line] of lines.entries()) {
+      const match = /^\| ([A-Z]\d+[a-z]?) \|/.exec(line);
+      if (!match) continue;
+      const key = `${prefix}:${match[1]}`;
+      if (anchors.has(key) || !features.has(key)) errors.add(`${key}\tunmapped or duplicate matrix entry`);
+      anchors.set(key, `${doc}:${i + 1}`);
+    }
+  }
+  const sources = {B: 'base', F: 'fork', U: 'core'};
+  const mapped = new Set();
+  for (const {feature, sourceSuite, targetSuite, case: label} of reference) {
+    suites.add(targetSuite);
+    const original = /^(?:source:)?([BFU]):(.+)$/.exec(sourceSuite);
+    if (original) {
+      const blob = trees.paths.get(original[2])?.[sources[original[1]]];
+      if (!blob || blob === '-') errors.add(`${sourceSuite}\tmissing historical source`);
+      continue;
+    }
+    if (anchors.get(feature) !== sourceSuite) errors.add(`${feature}\twrong matrix anchor: ${sourceSuite}`);
+    if (label.replace(/^\[E\] /, '').startsWith(`${feature.split(':')[1]}: `)) {
+      mapped.add(feature);
+      targets.add(label.slice(label.lastIndexOf(' → ') + 3));
+    }
+  }
+  for (const key of features) if (!mapped.has(key)) errors.add(`${key}\tmissing implementation link`);
+  for (const row of dispositions) {
+    suites.add(row.test);
+    targets.add(row.target);
+  }
+  for (const path of targets) if (!file(path) || !present(path)) errors.add(`${path}\tmissing implementation`);
+  for (const path of suites) if (!present(path)) errors.add(`${path}\tmissing assigned test`);
+  return [...errors];
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [flag, phase, option, requested, ...extra] = process.argv.slice(2);
   if (flag !== '--phase' || !['plan', 'release'].includes(phase) || extra.length ||
@@ -270,7 +311,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const map = proof ? load('port-map', dir) : dispositions;
   const parity = proof ? load('parity', dir) : reference;
-  const errors = [...checkMap(map, trees, phase, proof), ...checkParity(parity, phase, proof)];
+  const errors = [...checkMap(map, trees, phase, proof), ...checkParity(parity, phase, proof),
+    ...checkTraceability(trees, proof && (path => proof.files.has(path)))];
   if (features.size !== 318 || required.size !== reference.length || trees.paths.size !== 1376 || trees.conflicts.size !== 193) errors.push('Incomplete source inventory');
   if (errors.length) {
     console.error(errors.join('\n'));

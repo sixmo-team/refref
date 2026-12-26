@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
-  checkMap, checkParity, decisionsFor, evidenceFor, inputs, load, parseRows, register,
+  checkMap, checkParity, checkTraceability, decisionsFor, evidenceFor, inputs, load, parseRows, register,
 } from './port-map.mjs';
 
 const source = inputs();
@@ -28,6 +28,20 @@ test('all three Git trees and both rename-aware deltas have an owner', () => {
   for (const [rev, count] of [['B', 18], ['F', 37], ['U', 128]]) {
     assert.equal(new Set(scenarios.map(r => r.sourceSuite).filter(s => s.startsWith(`${rev}:`))).size, count);
   }
+});
+
+test('a complete TSV cannot hide a moved matrix entry, a deleted implementation or a missing consumer test', () => {
+  const absent = new Set(['apps/core/src/resend.ts', 'apps/core/test/mail.db.test.ts']);
+  const target = scenarios.find(row => row.feature === 'selfhost:A01').case.split(' → ').at(-1);
+  absent.add(target);
+  const errors = checkTraceability(source, path => !absent.has(path), { selfhost: '| A01 | different line |' });
+  assert.ok(errors.some(error => error.includes('selfhost:A01') && error.includes('matrix')));
+  assert.ok(errors.some(error => error.includes(target) && error.includes('implementation')));
+  assert.ok(errors.some(error => error.includes('apps/core/test/mail.db.test.ts')));
+  const trees = { paths: new Map(source.paths) };
+  const path = 'packages/auth/src/index.ts';
+  trees.paths.set(path, { ...trees.paths.get(path), base: '-' });
+  assert.ok(checkTraceability(trees).some(error => error.includes(`source:B:${path}`)));
 });
 
 test('missingCleanJournalAndRename', () => {
