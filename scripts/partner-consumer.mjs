@@ -1,14 +1,20 @@
 // P08 consumer probes. No credentials, targets or loaders from the operator's
 // environment. The H client and its dependencies live in a separate signed tree.
-import { spawnSync } from "node:child_process";
+import { fork, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync, writeSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual as same } from "node:util";
 
 const app = "https://app.refref.test:4310";
 const gateway = "http://refref-gateway:8080/tracking";
-const hRoot = "/admission/archives/h";
+const consumers = "/admission/consumers";
+const hRoot = `${consumers}/h`;
+const source = "/run/refref-source";
+const controller = `${source}/scripts/partner-consumer.mjs`;
+const node = "/opt/refref/bin/node";
+const env = { PATH: "/usr/bin:/bin", NODE_ENV: "test" };
+const childEnv = { ...env, REFREF_BRIDGE_VM: "isolated", TSX_TSCONFIG_PATH: `${hRoot}/tsconfig.json`, TSX_DISABLE_CACHE: "1" };
 const admitted = Symbol("admitted");
 const limit = 256 * 1024;
 const id = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(value);
@@ -68,8 +74,38 @@ export function frozenBoundary(saved, amounts, prior, mode) {
   check(prior || snapshot.commission.basis !== "base_amount" ||
     !rules.some(rule => rule.config.reward.unit === "percent"), "historical percentage requires prior evidence");
   const observed = [];
+  function rewards(receipt, stored) {
+    check(Array.isArray(receipt.rewardIds) && Array.isArray(receipt.rewards), "invalid reward lists");
+    const ids = new Set(receipt.rewardIds);
+    check(ids.size === rules.length && receipt.rewardIds.length === ids.size && receipt.rewards.length === ids.size, "invalid reward set");
+    for (const [i, rule] of rules.entries()) {
+      const row = receipt.rewards.find(r => r.ruleId === rule.ruleId);
+      check(id(row?.id) && ids.delete(row.id) && same(row, {
+        id: row.id, ruleId: rule.ruleId, participantId: referrerParticipantId, type: "cash",
+        amountMinor: amounts[i], currency: "RUB", config: rule.config,
+      }), "invalid frozen reward");
+      if (stored) check(stored.rewards.find(r => r.ruleId === rule.ruleId)?.id === row.id, "changed frozen replay");
+    }
+  }
+  if (prior) {
+    check([prior.eventId, prior.participantId, prior.referralId].every(id) &&
+      prior.participantId !== referrerParticipantId, "invalid prior F receipt");
+    rewards(prior);
+  }
+  function verify(ack) {
+    check(exact(ack, "success message eventId productId programId orderId participantId referralId referrerParticipantId customerExternalId codeId rewardIds rewards duplicate") &&
+      ack.success === true && typeof ack.message === "string" && ack.message.length <= 512 &&
+      [ack.eventId, ack.participantId, ack.referralId].every(id) && ack.participantId !== referrerParticipantId &&
+      ack.productId === productId && ack.programId === programId && ack.customerExternalId === userId &&
+      ack.codeId === codeId && ack.referrerParticipantId === referrerParticipantId && ack.orderId === orderId, "invalid frozen ACK");
+    const stored = prior ?? observed[0];
+    check(ack.duplicate === Boolean(stored) && (!stored || (ack.eventId === stored.eventId &&
+      ack.participantId === stored.participantId && ack.referralId === stored.referralId)), "invalid frozen replay");
+    rewards(ack, stored);
+    return ack;
+  }
   return {
-    observed,
+    observed, verify,
     async send(url, init, fault) {
       const target = new URL(url);
       check((mode === admitted ? target.origin === "http://refref-gateway:8080" : local(target.origin)) &&
@@ -77,31 +113,7 @@ export function frozenBoundary(saved, amounts, prior, mode) {
         init.signal && init.headers["x-api-key"] && init.headers["content-type"] === "application/json" &&
         same(JSON.parse(init.body), saved), "drift from saved purchase");
       const { bytes, value: ack } = await readJson(await fetch(url, init));
-      check(exact(ack, "success message eventId productId programId orderId participantId referralId referrerParticipantId customerExternalId codeId rewardIds rewards duplicate") &&
-        ack.success === true && typeof ack.message === "string" && ack.message.length <= 512 &&
-        [ack.eventId, ack.participantId, ack.referralId].every(id) && ack.participantId !== referrerParticipantId &&
-        ack.productId === productId && ack.programId === programId && ack.customerExternalId === userId &&
-        ack.codeId === codeId && ack.referrerParticipantId === referrerParticipantId && ack.orderId === orderId, "invalid frozen ACK");
-      check(Array.isArray(ack.rewardIds) && Array.isArray(ack.rewards), "invalid reward lists");
-      const ids = new Set(ack.rewardIds);
-      check(ids.size === rules.length &&
-        ack.rewardIds.length === ids.size && ack.rewards.length === ids.size, "invalid reward set");
-      for (const [i, rule] of rules.entries()) {
-        const row = ack.rewards.find(r => r.ruleId === rule.ruleId);
-        check(id(row?.id) && ids.delete(row.id) && same(row, {
-          id: row.id, ruleId: rule.ruleId, participantId: referrerParticipantId, type: "cash",
-          amountMinor: amounts[i], currency: "RUB", config: rule.config,
-        }), "invalid frozen reward");
-      }
-      const stored = observed[0] ?? prior;
-      check(ack.duplicate === Boolean(stored) && (!stored || (ack.eventId === stored.eventId &&
-        same([...ack.rewardIds].sort(), [...stored.rewardIds].sort()))), "invalid frozen replay");
-      if (observed.length) {
-        const first = observed[0];
-        check(ack.participantId === first.participantId && ack.referralId === first.referralId &&
-          ack.rewards.every(row => first.rewards.some(original => same(row, original))), "changed frozen replay");
-      }
-      observed.push(ack);
+      observed.push(verify(ack));
       if (fault === "lost") throw new Error("lost ACK after commit");
       if (fault === "extra") return Response.json({ ...ack, unexpected: true });
       if (fault === "amount") {
@@ -170,11 +182,16 @@ export async function operatorIsNotAProvider(f, target) {
 
 // Post-G only: validate isolated P05/P06 exchanges against each other and the
 // independent paid ledger projection. Never send these commands from H's R key.
-export function verifyOffer({ scope, expectedPurchase, steps }) {
+export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
   const require = ok => check(ok, "inconsistent Offer exchange");
-  const minor = n => typeof n === "string" && /^(0|[1-9]\d*)$/.test(n);
-  const instant = s => typeof s === "string" && s.endsWith("Z") && Number.isFinite(Date.parse(s));
-  const opaque = s => typeof s === "string" && s.trim().length && s.length <= 200;
+  const minor = n => typeof n === "string" && n.length <= 19 && /^(0|[1-9]\d*)$/.test(n) && BigInt(n) <= 9223372036854775807n;
+  // Match referralInstantSchema without loading packages in this controller.
+  const instant = s => {
+    if (typeof s !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(s)) return false;
+    const date = new Date(s);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === s.slice(0, 19);
+  };
+  const opaque = s => typeof s === "string" && s.trim().length && s.length <= 200 && !s.includes("\0");
   require(exact(scope, "productId programId customerExternalId") && Object.values(scope).every(opaque) && guid(scope.customerExternalId));
   let index = 0;
   function take(action, fields, responseKeys) {
@@ -220,8 +237,12 @@ export function verifyOffer({ scope, expectedPurchase, steps }) {
     ack = result;
   } else if (accessGrant) {
     const [input, result] = take("grant", "reservationId assignmentId closedPlanRef startsAt endsAt evidenceId", "reservationId applicationId assignmentId kind duplicate purchase");
+    // The independently captured agreement supplies the calendar end for
+    // this benefitTerm. Do not infer a number of days from an opaque term.
     require(input.reservationId === reservationId && input.closedPlanRef === accessGrant.closedPlanRef &&
-      Date.parse(input.startsAt) < Date.parse(input.endsAt) && opaque(result.applicationId) &&
+      input.startsAt === intent.periodStart && same(expectedGrant, {
+        ...accessGrant, periodStart: intent.periodStart, periodEnd: input.endsAt,
+      }) && Date.parse(input.startsAt) < Date.parse(input.endsAt) && opaque(result.applicationId) &&
       same(result, { reservationId, applicationId: result.applicationId, assignmentId: input.assignmentId, kind: "grant", duplicate: false, purchase: null }));
     ack = result;
   } else {
@@ -283,7 +304,7 @@ async function hono(f) {
   const { PaymentEventService } = await runtime("payment-events/service");
   const { OpenBaoClient } = await runtime("openbao/client");
   const { getSharedPool } = await runtime("db/pool");
-  const { buildPartnerProgramUrl } = await import("/admission/archives/m/src/config/partnerProgram.ts");
+  const { buildPartnerProgramUrl } = await import(`${consumers}/m/src/config/partnerProgram.ts`);
   const billing = new PostgresBillingRepository();
   const payments = new PostgresPaymentEventRepository();
   const bao = new OpenBaoClient({
@@ -352,8 +373,7 @@ async function hono(f) {
         const offer = calculateReferralOffer(tenantId, plan, resolution);
         check(same(freezeReferralSnapshot(offer, resolution, snapshot.acceptedAt), snapshot), "preview does not reproduce accepted terms");
       } else {
-        check(id(fixture.prior?.eventId) && Array.isArray(fixture.prior.rewardIds) &&
-          same(fixture.prior.snapshot, snapshot) && fixture.prior.checkoutId === checkoutId &&
+        check(same(fixture.prior?.snapshot, snapshot) && fixture.prior.checkoutId === checkoutId &&
           fixture.prior.tenantId === tenantId, "missing accepted P09 obligation");
       }
       const saved = {
@@ -394,12 +414,15 @@ export async function offerReplays(f, target) {
   check(target === admitted || local(target), "Offer target must be loopback");
   const origin = target === admitted ? "http://127.0.0.1:3001" : target;
   const receipts = [];
-  for (const kind of ["paid", "zero", "grant", "release"]) {
+  const kinds = ["paid", "zero", "grant", "release"];
+  for (const kind of kinds) {
     const scenario = f[kind];
     const ack = verifyOffer(scenario);
     check((kind === "release" ? ack.state === "released" : ack.kind === kind) &&
       (kind !== "paid" || scenario.steps.filter(s => s.action === "adjust").length === 2), "missing Offer scenario");
-    for (const { action, request: input, response } of scenario.steps) {
+  }
+  for (const kind of kinds) {
+    for (const { action, request: input, response } of f[kind].steps) {
       if (!["settle", "adjust", "grant", "release"].includes(action) || response.duplicate) continue;
       const result = await request(`${origin}/tracking/v1/offer/${action}`, { "x-api-key": f.key }, input);
       check(same(result, action === "release" ? response : { ...response, duplicate: true }), "Offer replay drift");
@@ -411,62 +434,80 @@ export async function offerReplays(f, target) {
 
 const scenarios = { operator: "operatorIsNotAProvider", hono: "frozenConsumer", offer: "postGReplay" };
 
-function fixture(profile) {
+export function verifyFixture(profile, manifest, bytes) {
+  check(typeof profile === "string" && Object.hasOwn(scenarios, profile) &&
+    exact(manifest, "profile revision fixtureSha256") && manifest.profile === profile &&
+    typeof manifest.revision === "string" && /^[0-9a-f]{40}$/.test(manifest.revision) &&
+    manifest.fixtureSha256 === createHash("sha256").update(bytes).digest("hex"), "invalid P08 manifest");
+  return JSON.parse(bytes.toString("utf8"));
+}
+
+// Both processes check the clean export, not the installed working tree.
+function admit(profile) {
+  check(typeof profile === "string" && Object.hasOwn(scenarios, profile) && process.env.REFREF_BRIDGE_VM === "isolated" &&
+    process.execPath === node && !process.execArgv.length && !process.env.NODE_OPTIONS && !process.env.NODE_USE_ENV_PROXY &&
+    !process.env.POSTGRES_URL && !process.env.DATABASE_URL, "explicit isolated P02 profile required");
+  const mounts = readFileSync("/proc/self/mountinfo", "utf8").split("\n").map(line => line.split(" "))
+    .filter(row => row[4] === source || row[4]?.startsWith(`${source}/`));
+  check(mounts.some(row => row[4] === source) && mounts.every(row => row[5].split(",").includes("ro")) &&
+    readFileSync(controller).equals(readFileSync(new URL(import.meta.url))), "read-only P08 source required");
+  const admission = spawnSync(node, ["/opt/refref/scripts/supply.mjs"], { cwd: source, env, stdio: "ignore" });
+  check(admission.status === 0, "P02 admission required");
+  const manifest = JSON.parse(readFileSync(`${consumers}/p08-${profile}.json`, "utf8"));
   const fd = openSync(`/run/refref-test/bridge-${profile}.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
     check(info.isFile() && info.nlink === 1 && info.uid === process.geteuid() &&
       (info.mode & 0o7777) === 0o600 && info.size <= 8 * limit, "unsafe fixture file");
-    return JSON.parse(readFileSync(fd, "utf8"));
+    return { manifest, data: verifyFixture(profile, manifest, readFileSync(fd)) };
   } finally {
     closeSync(fd);
   }
 }
 
-// Only controller-approved, immutable archives, not a path chosen by the test.
-// Child diagnostics (including dependencies' logging) never reach the manifest.
+// Only the signed manifest crosses into H. The child independently reloads
+// the protected fixture. Dependency diagnostics never reach the controller.
 export async function runIsolated(profile) {
-  check(typeof profile === "string" && Object.hasOwn(scenarios, profile) && process.env.REFREF_BRIDGE_VM === "isolated" &&
-    !process.env.NODE_OPTIONS && !process.env.NODE_USE_ENV_PROXY && !process.env.POSTGRES_URL && !process.env.DATABASE_URL,
-    "explicit isolated P02 profile required");
-  const root = fileURLToPath(new URL("../", import.meta.url));
-  const env = { PATH: "/usr/bin:/bin", NODE_ENV: "test" };
-  const admission = spawnSync(process.execPath, ["scripts/supply.mjs"], { cwd: root, env, stdio: "ignore" });
-  check(admission.status === 0, "P02 admission required");
   try {
-    const { revision } = JSON.parse(readFileSync(`/admission/archives/p08-${profile}.json`, "utf8"));
-    check(/^[0-9a-f]{40}$/.test(revision), "missing pinned revision");
+    const { manifest, data } = admit(profile);
+    const { revision } = manifest;
     let result, sideEffects;
     if (profile === "hono") {
-      const child = spawnSync(process.execPath, ["--import", "tsx", fileURLToPath(import.meta.url), "--h-client"], {
-        cwd: hRoot, timeout: 90000, maxBuffer: limit,
-        env: { ...env, REFREF_BRIDGE_VM: "isolated", TSX_TSCONFIG_PATH: `${hRoot}/tsconfig.json`, TSX_DISABLE_CACHE: "1" },
-        stdio: ["pipe", "ignore", "ignore", "pipe"], input: JSON.stringify(fixture(profile)),
+      const child = fork(controller, ["--h-client"], {
+        execPath: node, execArgv: [], cwd: source, timeout: 90000, env: childEnv,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
-      check(child.status === 0, "isolated H failed");
-      result = JSON.parse(child.output[3].toString());
+      child.once("message", receipts => { result = receipts; });
+      child.send(manifest);
+      const [status] = await once(child, "close");
+      check(status === 0 && Array.isArray(result) && result.length === 3, "isolated H failed");
       sideEffects = { confirmations: result.length, acknowledgedRewards: result.reduce((n, item) => n + item.rewardIds.length, 0) };
     } else if (profile === "operator") {
-      result = await operatorIsNotAProvider(fixture(profile), admitted);
+      result = await operatorIsNotAProvider(data, admitted);
       sideEffects = { distinctEvents: new Set([result.signup, result.purchase]).size, approvedRewards: 1 };
     } else {
-      result = await offerReplays(fixture(profile), admitted);
+      result = await offerReplays(data, admitted);
       sideEffects = { verifiedReplays: result.length };
     }
     const artifactDigest = createHash("sha256").update(JSON.stringify(result)).digest("hex");
     return { revision, profile, scenario: scenarios[profile], status: "passed", sideEffects, artifactDigest };
   } catch {
-    throw new Error(`isolated ${profile} contract failed`);
+    throw new Error("isolated P08 contract failed");
   }
 }
 
 if (import.meta.main) {
   try {
-    if (process.argv[2] === "--h-client" && process.env.REFREF_BRIDGE_VM === "isolated" &&
-        process.cwd() === hRoot && process.execArgv.join(" ") === "--import tsx") {
-      writeSync(3, JSON.stringify(await hono(JSON.parse(readFileSync(0, "utf8")))));
+    check(process.argv.length === 3, "one profile required");
+    if (process.argv[2] === "--h-client") {
+      check(process.connected && process.send && process.cwd() === source && same({ ...process.env }, childEnv), "controller required");
+      const [pin] = await once(process, "message");
+      const { manifest, data } = admit("hono");
+      check(same(pin, manifest), "changed H admission");
+      process.chdir(hRoot);
+      await import(`${hRoot}/node_modules/tsx/dist/loader.mjs`);
+      process.send(await hono(data));
     } else {
-      check(process.argv.length === 3, "one profile required");
       console.log(JSON.stringify(await runIsolated(process.argv[2])));
     }
   } catch {

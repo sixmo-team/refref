@@ -1,11 +1,13 @@
 // Default: Node built-ins and ephemeral loopback sockets ONLY. Select exactly
 // one admitted service profile with REFREF_BRIDGE_PROFILE=operator|hono|offer.
 import assert from "node:assert/strict";
-import { randomUUID as id } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID as id } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
-import { frozenBoundary, offerReplays, operatorIsNotAProvider, runIsolated, verifyOffer, verifyPartnerLink } from "./partner-consumer.mjs";
+import { fileURLToPath } from "node:url";
+import { frozenBoundary, offerReplays, operatorIsNotAProvider, runIsolated, verifyFixture, verifyOffer, verifyPartnerLink } from "./partner-consumer.mjs";
 
 async function listen(t, respond) {
   const requests = [];
@@ -97,17 +99,41 @@ if (profile !== undefined) {
       const { purchase, ack } = frozen(basis);
       ack.duplicate = true;
       const { origin } = await listen(t, () => [200, ack]);
-      const prior = { eventId: ack.eventId, rewardIds: ack.rewardIds };
+      const prior = structuredClone(ack);
       if (basis) assert.throws(() => frozenBoundary(purchase, [51]), /historical/);
       const response = await frozenBoundary(purchase, amounts, prior).send(...post(origin, purchase));
       assert.deepEqual(await response.json(), ack);
       await assert.rejects(frozenBoundary(purchase, amounts, { ...prior, eventId: id() }).send(...post(origin, purchase)), /replay/);
-      if (basis) await assert.rejects(frozenBoundary(purchase, [25], prior).send(...post(origin, purchase)), /reward/);
+      if (basis) assert.throws(() => frozenBoundary(purchase, [25], prior), /reward/);
       else {
         ack.rewardIds.push(id());
         await assert.rejects(frozenBoundary(purchase, [], prior).send(...post(origin, purchase)), /reward/);
       }
     }
+  });
+
+  test("local proof: the first replay preserves F buyer, referral and rule-to-reward links, not row order", () => {
+    const { purchase, ack } = frozen("base_amount");
+    const rules = purchase.payload.referralSnapshot.commission.rules;
+    rules.push({ ...rules[0], priority: 2, ruleId: "second-rule" });
+    ack.rewards.push({ ...ack.rewards[0], id: "second-reward", ruleId: "second-rule" });
+    ack.rewardIds.push("second-reward");
+    const prior = structuredClone(ack);
+    const amounts = [51, 51];
+    const { verify } = frozenBoundary(purchase, amounts, prior);
+    ack.duplicate = true;
+    ack.rewards.reverse();
+    assert.equal(verify(ack).eventId, prior.eventId);
+    ack.rewardIds.reverse();
+    assert.equal(verify(ack).referralId, prior.referralId);
+    for (const key of ["eventId", "participantId", "referralId"]) {
+      assert.throws(() => verify({ ...ack, [key]: "different" }), /replay/);
+      assert.throws(() => frozenBoundary(purchase, amounts, { ...prior, [key]: undefined }), /prior/);
+    }
+    const [a, b] = ack.rewards;
+    assert.throws(() => verify({ ...ack, rewards: [{ ...a, id: b.id }, { ...b, id: a.id }] }), /replay/);
+    assert.throws(() => frozenBoundary(purchase, amounts, { ...prior, rewards: undefined }), /reward/);
+    assert.throws(() => frozenBoundary(purchase, amounts, { ...prior, rewards: [a, a] }), /reward/);
   });
 
   test("local frozenConsumer: HTTP 200 cannot confirm a mismatched or expanded ACK", async (t) => {
@@ -212,6 +238,26 @@ if (profile !== undefined) {
     await assert.rejects(runIsolated("other"), /isolated/);
   });
 
+  test("local proof: a signed profile pins exact fixture bytes, not just parsed JSON", () => {
+    const bytes = Buffer.from('{"synthetic":true}');
+    const manifest = { profile: "hono", revision: "a".repeat(40), fixtureSha256: createHash("sha256").update(bytes).digest("hex") };
+    assert.deepEqual(verifyFixture("hono", manifest, bytes), { synthetic: true });
+    assert.throws(() => verifyFixture("operator", manifest, bytes), /manifest/);
+    assert.throws(() => verifyFixture("hono", { ...manifest, revision: "unpinned" }, bytes), /manifest/);
+    assert.throws(() => verifyFixture("hono", { ...manifest, path: "/tmp/other" }, bytes), /manifest/);
+    assert.throws(() => verifyFixture("hono", manifest, Buffer.from(`${bytes}\n`)), /manifest/);
+  });
+
+  test("local proof: direct H child invocation cannot supply a fixture via stdin", () => {
+    const script = fileURLToPath(new URL("./partner-consumer.mjs", import.meta.url));
+    const child = spawnSync(process.execPath, [script, "--h-client"], {
+      env: { REFREF_BRIDGE_VM: "isolated" }, input: '{"postgresUrl":"never-print-this"}', encoding: "utf8",
+    });
+    assert.equal(child.status, 1);
+    assert.equal(child.stdout, "");
+    assert.match(child.stderr, /^P08 denied or failed; requires an admitted isolated fixture\n$/);
+  });
+
   test("local partner link: no product bearer, query, fragment, downgraded or alternate host", () => {
     const program = id(), url = `https://app.refref.test:4310/participant-portal/join/${program}`;
     assert.equal(verifyPartnerLink(url, program), url);
@@ -236,6 +282,42 @@ if (profile !== undefined) {
       assert.throws(() => verifyOffer(f), /offer/i, Object.keys(change).join());
       for (const key of Object.keys(change)) delete where[key];
       Object.assign(where, before);
+    }
+  });
+
+  test("local proof: a grant uses the independently agreed term and calendar, not just positive duration", () => {
+    const f = offerFixture("grant");
+    const grant = f.steps.at(-1).request;
+    assert.equal(verifyOffer(f).kind, "grant");
+    for (const change of [
+      { startsAt: "2026-01-04T00:00:00.000Z" },
+      { endsAt: "2026-01-04T00:00:00.000Z" },
+      { endsAt: "2027-01-03T00:00:00.000Z" },
+    ]) {
+      const altered = structuredClone(f);
+      Object.assign(altered.steps.at(-1).request, change);
+      assert.throws(() => verifyOffer(altered), /offer/i);
+    }
+    assert.throws(() => verifyOffer({ ...f, expectedGrant: null }), /offer/i);
+    f.steps[0].response.accessGrant.benefitTerm = "P1Y";
+    assert.throws(() => verifyOffer(f), /offer/i);
+    f.steps[0].response.accessGrant.benefitTerm = "P1M";
+    grant.startsAt = f.steps[0].request.periodStart = f.steps[1].request.periodStart = "2026-01-04T00:00:00.000Z";
+    grant.endsAt = "2026-02-04T00:00:00.000Z";
+    assert.throws(() => verifyOffer(f), /offer/i);
+  });
+
+  test("local proof: adjustment instants must be real UTC seconds at most millisecond precision", () => {
+    const f = offerFixture("paid");
+    const refund = f.steps.at(-1).request;
+    for (const suffix of ["", ".1", ".12", ".123"]) {
+      refund.occurredAt = `2028-02-29T23:59:59${suffix}Z`;
+      assert.equal(verifyOffer(f).kind, "paid");
+    }
+    for (const invalid of ["2026-01-03T00:00:00.1234Z", "2026-02-29T00:00:00Z", "2026-01-03T24:00:00Z",
+      "2026-01-03T00:00Z", "2026-01-03T00:00:00+00:00", "2026-01-03 00:00:00Z"]) {
+      refund.occurredAt = invalid;
+      assert.throws(() => verifyOffer(f), /offer/i, invalid);
     }
   });
 
@@ -315,5 +397,9 @@ function offerFixture(kind) {
       add("adjust", { resourceType: "invoice", orderId, externalOperationId, kind: "refund", currency: "RUB", amountMinor, occurredAt: timestamp, evidenceId: id() }, { adjustmentId: id(), orderId, externalOperationId, state: "applied", duplicate: false });
     }
   }
-  return { scope: seller, expectedPurchase, steps };
+  const expectedGrant = kind === "grant" ? {
+    closedPlanRef: terms.accessGrant.closedPlanRef, benefitTerm: "P1M",
+    periodStart: "2026-01-03T00:00:00.000Z", periodEnd: "2026-02-03T00:00:00.000Z",
+  } : null;
+  return { scope: seller, expectedPurchase, expectedGrant, steps };
 }
