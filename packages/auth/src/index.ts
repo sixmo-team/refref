@@ -841,7 +841,9 @@ export function getAuth(config: AuthConfig): Auth {
     disabledPaths: ["/organization/leave", "/organization/update-member-role", "/organization/remove-member"],
     // A failed social sign-in returns to the callback page of the auth app,
     // not to the error page of core.
-    onAPIError: { errorURL: `${linkBaseURL}/callback` },
+    // Prevent better-call's last-resort console.error from printing provider
+    // errors and SQL parameters. Typed API errors retain their HTTP mapping.
+    onAPIError: { errorURL: `${linkBaseURL}/callback`, throw: true },
     advanced: {
       backgroundTasks: { handler },
       database: { generateId: generateBetterAuthId },
@@ -1112,7 +1114,16 @@ export function getAuth(config: AuthConfig): Auth {
       },
     },
   }) as unknown as BetterAuthInstance<RefRefAuthOptions>;
+  const handle = instance.handler;
   const auth: Auth = Object.assign(instance, {
+    handler: async (request: Request) => {
+      try {
+        return await handle(request);
+      } catch {
+        logger?.error("Authentication request failed");
+        return new Response(null, { status: 500, headers: { "cache-control": "no-store" } });
+      }
+    },
     drainMail,
     enablePersonalWorkspace,
     ensureDefaultOrganization,

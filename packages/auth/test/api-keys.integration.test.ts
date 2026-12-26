@@ -288,10 +288,15 @@ describe("Personal Workspace", () => {
     const email = nextEmail();
     const body = { email, password, name: "Failed Sign-up" };
 
-    const signUpResponse = await post(auth, "/sign-up/email", body);
-
-    // The hook rethrows the error. Better Auth answers an error that is not
-    // an APIError with an empty 500 and no session cookie.
+    // better-call's fallback logger writes directly to stderr, outside the
+    // configured logger. Assert on the bytes sent to the process too.
+    const writes: string[] = [];
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      writes.push(Buffer.from(chunk).toString());
+      return true;
+    });
+    const signUpResponse = await post(auth, "/sign-up/email", body).finally(() => stderr.mockRestore());
+    expect(writes.join("")).not.toMatch(/do-not-log|private@example\.test|token=/);
     expect(signUpResponse.status).toBe(500);
     expect(await signUpResponse.text()).toBe("");
     expect(signUpResponse.headers.getSetCookie()).toEqual([]);
@@ -1270,7 +1275,7 @@ describe("Prefixed Better Auth IDs", () => {
       value: "value",
       expiresAt: new Date(Date.now() + 60_000),
     });
-    expect(verification.id).toMatch(prefixedId("vrf"));
+    expect(verification?.id).toMatch(prefixedId("vrf"));
     const apiKey = await auth.api.createApiKey({
       body: { organizationId, name: "ids", configId: "live" },
       headers: owner.headers,
