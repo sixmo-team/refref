@@ -1,11 +1,15 @@
 {
-  "schema": 1,
+  "schema": 2,
   "platform": "linux-x64-glibc",
   "nodeMajor": 24,
   "pnpm": "11.20.0",
   "maxAgeHours": 24,
   "sources": ["npm-bulk", "osv"],
-  "images": ["node", "postgres", "nginx"],
+  "images": {
+    "node": "NODE_SHA256",
+    "postgres": "REFREF_POSTGRES_SHA256",
+    "nginx": "NGINX_SHA256"
+  },
   "catalog": {
     "@typescript/native": "npm:typescript@^7.0.2",
     "typescript": "npm:@typescript/typescript6@^6.0.2"

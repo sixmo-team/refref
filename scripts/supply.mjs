@@ -1,7 +1,10 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, createReadStream, lstatSync, openSync, readFileSync, readdirSync, readSync } from 'node:fs';
 import { dirname, join, normalize } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { Worker, workerData, isMainThread } from 'node:worker_threads';
+import { createGunzip } from 'node:zlib';
 
 // The controller runs its own immutable copy of this module AND policy, never
 // the candidate's copy. No package manager, YAML package or project imports.
@@ -56,6 +59,197 @@ function digest(path, archiveHash) {
   } finally {
     closeSync(fd);
   }
+}
+
+const MiB = 1024 * 1024;
+function readPart(path, offset, size, reason) {
+  requireThat(size > 0 && size <= MiB, reason);
+  const bytes = Buffer.allocUnsafe(size);
+  const fd = openSync(path, 'r');
+  try {
+    requireThat(readSync(fd, bytes, 0, size, offset) === size, reason);
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// ELF64 little-endian x86-64 ET_EXEC/ET_DYN. Require actual file-backed
+// executable code, not just a machine tag or an incomplete program table.
+function checkElf(path) {
+  const reason = 'native architecture';
+  const size = BigInt(lstatSync(path).size);
+  const h = readPart(path, 0, 64, reason);
+  const count = h.readUInt16LE(56), offset = h.readBigUInt64LE(32);
+  const sections = h.readUInt16LE(60), start = h.readBigUInt64LE(40);
+  requireThat(h.toString('hex', 0, 7) === '7f454c46020101' && [0, 3].includes(h[7]) &&
+    [2, 3].includes(h.readUInt16LE(16)) && h.readUInt16LE(18) === 62 && h.readUInt32LE(20) === 1 &&
+    h.readUInt16LE(52) === 64 && h.readUInt16LE(54) === 56 && offset >= 64n && offset + BigInt(count * 56) <= size &&
+    (sections ? h.readUInt16LE(58) === 64 && start >= 64n && start + BigInt(sections * 64) <= size : !start), reason);
+  const table = readPart(path, Number(offset), count * 56, reason);
+  let executable = false;
+  for (let i = 0; i < table.length; i += 56) {
+    const file = table.readBigUInt64LE(i + 8), length = table.readBigUInt64LE(i + 32);
+    requireThat(file + length <= size, reason);
+    if (table.readUInt32LE(i) !== 1) continue;
+    requireThat(length <= table.readBigUInt64LE(i + 40), reason);
+    const address = table.readBigUInt64LE(i + 16), entry = h.readBigUInt64LE(24);
+    if ((table.readUInt32LE(i + 4) & 1) && length &&
+        ((!entry && h.readUInt16LE(16) === 3) || (entry >= address && entry < address + length))) executable = true;
+  }
+  requireThat(executable, reason);
+}
+
+function octal(header, start, end) {
+  const value = header.toString('latin1', start, end);
+  requireThat(/^ *[0-7]+[\0 ]*$/.test(value), 'tar number');
+  return parseInt(value, 8);
+}
+
+// No extraction. Only ordinary USTAR members can supply metadata or binaries.
+// Layer payloads are opaque to the verifier, including links inside a rootfs.
+async function scanTar(path, { gzip, start = 0, size = lstatSync(path).size, layer = false }) {
+  const limit = layer ? 2048 * MiB : gzip ? 512 * MiB : 4096 * MiB;
+  requireThat(size > 0 && size <= limit, 'archive size');
+  const files = new Map(), block = Buffer.allocUnsafe(512);
+  const diff = layer && createHash('sha256');
+  let total = 0, used = 0, left = 0, pad = 0, zeros = 0, count = 0, payload = false, file;
+  await pipeline(createReadStream(path, { start, end: start + size - 1 }), ...(gzip ? [createGunzip()] : []), async chunks => {
+    for await (const chunk of chunks) {
+      requireThat(total + chunk.length <= limit, 'expanded archive size');
+      if (layer) diff.update(chunk);
+      for (let pos = 0; pos < chunk.length;) {
+        const n = Math.min(left || pad || 512 - used, chunk.length - pos);
+        const part = chunk.subarray(pos, pos + n);
+        pos += n;
+        total += n;
+        if (left) {
+          left -= n;
+          if (!layer) {
+            file.hash.update(part);
+            file.body?.set(part, file.size - left - n);
+            if (!left) file.digest = file.hash.digest('hex');
+          }
+          continue;
+        }
+        if (pad) {
+          requireThat(!part.some(Boolean), 'tar padding');
+          pad -= n;
+          continue;
+        }
+        block.set(part, used);
+        used += n;
+        if (used !== 512) continue;
+        used = 0;
+        if (!block.some(Boolean)) { zeros++; continue; }
+        requireThat(!zeros && ++count <= (layer ? 500000 : 20000), 'tar entries');
+        const checksum = octal(block, 148, 156);
+        block.fill(32, 148, 156);
+        requireThat(block.toString('latin1', 257, 262) === 'ustar' &&
+          block.reduce((sum, byte) => sum + byte, 0) === checksum, 'tar header');
+        left = octal(block, 124, 136);
+        requireThat(total + left <= limit, 'tar member size');
+        pad = (512 - left % 512) % 512;
+        const regular = block[156] === 0 || block[156] === 48;
+        if (regular && left) payload = true;
+        if (layer) continue;
+        const directory = block[156] === 53 && !left;
+        requireThat(regular || directory, 'unsupported tar member');
+        const name = block.toString('utf8', 0, 100).replace(/\0+$/, '');
+        const prefix = block.toString('utf8', 345, 500).replace(/\0+$/, '');
+        const key = (prefix ? `${prefix}/${name}` : name).replace(/^\.\//, '');
+        if (directory && (!key || key === '.')) continue;
+        requireThat(key && !/^[\/]|[\x00-\x1f\\\ufffd]|(?:^|\/)\.\.?(?:\/|$)|\/\//.test(key) &&
+          (directory || !key.endsWith('/')) && !files.has(key), 'tar member path');
+        if (directory) continue;
+        file = { offset: total, size: left, hash: createHash('sha256') };
+        if (gzip && key === 'package/package.json') {
+          requireThat(left && left <= MiB, 'package metadata');
+          file.body = Buffer.allocUnsafe(left);
+        }
+        files.set(key, file);
+      }
+    }
+  });
+  requireThat(!used && !left && !pad && zeros >= 2, 'truncated tar');
+  return layer ? { digest: `sha256:${diff.digest('hex')}`, payload, total } : files;
+}
+
+const jsonText = new TextDecoder('utf-8', { fatal: true });
+async function checkPackage(job) {
+  const files = await scanTar(job.path, { gzip: true });
+  const pkg = JSON.parse(jsonText.decode(files.get('package/package.json')?.body));
+  requireThat(pkg.name === job.name && pkg.version === job.version, 'package coordinate');
+  for (const key of ['cpu', 'os', 'libc']) {
+    requireThat(isDeepStrictEqual(pkg[key], job.selectors[key]), 'package platform');
+  }
+  if (job.member) requireThat(files.get(job.member)?.digest === job.hash, 'native member');
+  if (job.loader) requireThat(satisfies(job.selected, pkg.optionalDependencies?.[job.loader]), 'native loader version');
+}
+
+const oci = 'application/vnd.oci.image.';
+async function checkImage(path, name, pin, node) {
+  const files = await scanTar(path, {});
+  const used = new Set(['oci-layout', 'index.json']);
+  function json(file) {
+    return JSON.parse(jsonText.decode(readPart(path, file.offset, file.size, 'OCI metadata')));
+  }
+  function blob(descriptor, type) {
+    const { digest, size, mediaType } = descriptor;
+    requireThat(mediaType === oci + type && /^sha256:[0-9a-f]{64}$/.test(digest) &&
+      !('urls' in descriptor || 'data' in descriptor || 'artifactType' in descriptor), 'OCI descriptor');
+    const key = `blobs/sha256/${digest.slice(7)}`;
+    const file = files.get(key);
+    requireThat(file && size > 0 && size === file.size && file.digest === digest.slice(7), 'OCI blob');
+    used.add(key);
+    return file;
+  }
+  requireThat(json(files.get('oci-layout')).imageLayoutVersion === '1.0.0', 'OCI layout');
+  const index = json(files.get('index.json'));
+  requireThat(index.schemaVersion === 2 && (!index.mediaType || index.mediaType === oci + 'index.v1+json') &&
+    Array.isArray(index.manifests) && index.manifests.length === 1, 'OCI index');
+  const selected = index.manifests[0];
+  const platform = p => p.os === 'linux' && p.architecture === 'amd64' && (!p.variant || p.variant === 'v1');
+  const ref = selected.annotations['org.opencontainers.image.ref.name'].replace(/^docker\.io\/library\//, '');
+  requireThat(selected.digest === `sha256:${pin}` && platform(selected.platform) &&
+    (name === 'postgres' ? ref === 'postgres:16-alpine' : ref.startsWith(`${name}:`) && /^[\w.-]+:[\w.-]+$/.test(ref)), 'OCI selection');
+  const manifest = json(blob(selected, 'manifest.v1+json'));
+  requireThat(manifest.schemaVersion === 2 && manifest.mediaType === oci + 'manifest.v1+json' &&
+    !('artifactType' in manifest || 'subject' in manifest) && Array.isArray(manifest.layers) &&
+    manifest.layers.length && manifest.layers.length <= 128, 'OCI manifest');
+  const config = json(blob(manifest.config, 'config.v1+json'));
+  const ids = config.rootfs.diff_ids;
+  requireThat(platform(config) && config.rootfs.type === 'layers' && Array.isArray(ids) &&
+    ids.length === manifest.layers.length && Array.isArray(config.config.Env), 'OCI config');
+  const variable = { node: 'NODE_VERSION', postgres: 'PG_MAJOR', nginx: 'NGINX_VERSION' }[name];
+  const values = config.config.Env.filter(v => v.startsWith(`${variable}=`));
+  const value = values[0]?.slice(variable.length + 1);
+  requireThat(values.length === 1 && (name === 'nginx' ? version.test(value) : value === (name === 'node' ? node : '16')), 'OCI profile');
+  let total = 0, payload = false;
+  for (const [i, descriptor] of manifest.layers.entries()) {
+    const gzip = descriptor.mediaType === oci + 'layer.v1.tar+gzip';
+    const file = blob(descriptor, gzip ? 'layer.v1.tar+gzip' : 'layer.v1.tar');
+    const data = await scanTar(path, { gzip, start: file.offset, size: file.size, layer: true });
+    total += data.total;
+    requireThat(total <= 4096 * MiB && data.digest === ids[i], 'OCI layer');
+    payload ||= data.payload;
+  }
+  requireThat(payload && used.size === files.size, 'OCI contents');
+}
+
+// Keep the synchronous pre-install API. A single trusted worker streams all
+// archives with backpressure, bounded inflation and a batch deadline.
+function checkArchives(packages, { directory, images, node }) {
+  const status = new Int32Array(new SharedArrayBuffer(4));
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { status, packages, directory, images, node }, env: {}, execArgv: [],
+  });
+  if (Atomics.wait(status, 0, 0, 120000) === 'timed-out') {
+    worker.terminate();
+    throw new Error('archive timeout');
+  }
+  const result = Atomics.load(status, 0);
+  requireThat(result === 1, result === 2 ? 'native archive' : 'OCI image');
 }
 
 // Both roots are immutable, clean exports. Don't follow links or read devices.
@@ -125,6 +319,45 @@ function pnpmFile(root, name) {
   return block(0);
 }
 
+// Only the range grammar admitted below: no tags, unions or arbitrary expressions.
+function satisfies(resolved, spec) {
+  function parse(text) {
+    if (typeof text !== 'string' || text.length > 256) return;
+    const match = /^([~^]?)(\d+(?:\.\d+){0,2})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(text);
+    if (!match) return;
+    const parts = match[2].split('.');
+    const pre = match[3]?.split('.') ?? [];
+    if ((pre.length && parts.length !== 3) || parts.some(p => !Number.isSafeInteger(+p)) ||
+        [...parts, ...pre].some(p => /^0\d+$/.test(p))) return;
+    return { op: match[1], parts: parts.map(Number), pre };
+  }
+  const actual = parse(resolved);
+  if (!actual || actual.op || actual.parts.length !== 3) return false;
+  if (spec === '*') return !actual.pre.length;
+  const floor = parse(spec);
+  if (!floor) return false;
+  const { op, parts, pre } = floor;
+  let fixed = parts.length;
+  if (op === '~') fixed = Math.min(fixed, 2);
+  if (op === '^') fixed = parts[0] ? 1 : parts[1] ? 2 : fixed;
+  for (let i = 0; i < 3; i++) {
+    const delta = actual.parts[i] - (parts[i] ?? 0);
+    if (delta) return i >= fixed && delta > 0 && !actual.pre.length;
+  }
+  if (!op) return isDeepStrictEqual(actual.pre, pre);
+  if (!actual.pre.length) return true;
+  if (!pre.length) return false;
+  for (let i = 0; i < pre.length; i++) {
+    const a = actual.pre[i], b = pre[i];
+    if (!a) return false;
+    if (a === b) continue;
+    const numeric = /^\d+$/.test(a);
+    if (numeric !== /^\d+$/.test(b)) return !numeric;
+    return numeric && a.length !== b.length ? a.length > b.length : a > b;
+  }
+  return true;
+}
+
 function checkWorkspace(root, report, lock) {
   const config = pnpmFile(root, 'pnpm-workspace.yaml');
   fields(config, ['packages', 'catalog', 'publicHoistPattern', 'injectWorkspacePackages', 'syncInjectedDepsAfterScripts', 'allowBuilds', 'overrides'], 'workspace settings', false);
@@ -182,7 +415,8 @@ function checkWorkspace(root, report, lock) {
       for (const [name, spec] of Object.entries(dependencies)) {
         const entry = importer[group][name];
         fields(entry, ['specifier', 'version'], 'importer dependency');
-        requireThat(entry.specifier === spec, 'specifier');
+        const override = overrides[`${pkg.name}>${name}`] ?? overrides[name];
+        requireThat(entry.specifier === spec || (override && entry.specifier === override && spec !== 'workspace:*' && spec !== 'catalog:'), 'specifier');
         if (entry.version.startsWith('link:')) {
           const target = normalize(join(dir, entry.version.slice(5)));
           requireThat(spec === 'workspace:*' && manifests.get(target)?.name === name, 'workspace link');
@@ -190,6 +424,8 @@ function checkWorkspace(root, report, lock) {
           if (spec === 'catalog:') {
             const alias = policy.catalog[name].slice(4).split('@^')[0];
             requireThat(entry.version.split('(', 1)[0] === `${alias}@${lock.catalogs.default[name].version}`, 'catalog alias');
+          } else if (spec !== 'workspace:*') {
+            requireThat(satisfies(entry.version.split('(', 1)[0], override ?? spec), 'resolved dependency range');
           }
           const id = spec === 'catalog:' ? entry.version : `${name}@${entry.version}`;
           requireThat((spec === 'workspace:*') === entry.version.startsWith('file:') && Object.hasOwn(lock.snapshots, id), 'importer snapshot');
@@ -200,7 +436,7 @@ function checkWorkspace(root, report, lock) {
   return manifests;
 }
 
-function checkGraph(root, report) {
+function checkGraph(root, report, checks) {
   const lock = pnpmFile(root, 'pnpm-lock.yaml');
   fields(lock, ['lockfileVersion', 'settings', 'catalogs', 'overrides', 'importers', 'packages', 'snapshots'], 'lock keys', false);
   requireThat(lock.lockfileVersion === '9.0' && isDeepStrictEqual(lock.settings, {
@@ -211,7 +447,8 @@ function checkGraph(root, report) {
     fields(lock.catalogs.default, Object.keys(policy.catalog), 'catalog', false);
     for (const [name, entry] of Object.entries(lock.catalogs.default)) {
       fields(entry, ['specifier', 'version'], 'catalog entry');
-      requireThat(entry.specifier === policy.catalog[name] && version.test(entry.version), 'catalog entry');
+      requireThat(entry.specifier === policy.catalog[name] && version.test(entry.version) &&
+        satisfies(entry.version, entry.specifier.slice(entry.specifier.lastIndexOf('@') + 1)), 'catalog entry');
     }
   }
   const manifests = checkWorkspace(root, report, lock);
@@ -248,24 +485,28 @@ function checkGraph(root, report) {
     const path = `archives/${hash}.tgz`;
     requireThat(Object.hasOwn(report.artifacts, path), 'missing archive');
     archives.add(path);
+    const selectors = {};
     let constrained = false, matches = true;
     for (const [key, target] of [['os', 'linux'], ['cpu', 'x64'], ['libc', 'glibc']]) {
       if (!(key in pkg)) continue;
       requireThat(/^\[[\w-]+(?:, [\w-]+)*\]$/.test(pkg[key]), 'platform selectors');
       constrained = true;
-      if (!pkg[key].slice(1, -1).split(', ').includes(target)) matches = false;
+      selectors[key] = pkg[key].slice(1, -1).split(', ');
+      if (!selectors[key].includes(target)) matches = false;
     }
+    const loader = policy.nativeLoaders[name];
+    const job = { path: join(report.directory, path), name, version: v, selectors, loader };
     if (constrained && matches) {
-      requireThat(typeof review.native === 'string' && review.native.startsWith('store/') && Object.hasOwn(report.artifacts, review.native), 'native binary');
-      const fd = openSync(join(report.directory, review.native), 'r');
-      try {
-        requireThat(readSync(fd, buffer, 0, 20) === 20 && buffer.toString('hex', 0, 6) === '7f454c460201'
-          && buffer.readUInt16LE(18) === 62, 'native architecture');
-      } finally {
-        closeSync(fd);
-      }
+      fields(review.native, ['store', 'member'], 'native binary');
+      const { store, member } = review.native;
+      requireThat(typeof store === 'string' && store.startsWith('store/') && Object.hasOwn(report.artifacts, store) &&
+        typeof member === 'string' && member.startsWith('package/'), 'native binary');
+      checkElf(join(report.directory, store));
+      job.member = member;
+      job.hash = report.artifacts[store];
       binaries.add(id);
     } else requireThat(review.native === null, 'unexpected native binary');
+    if (job.member || loader) checks.set(id, job);
   }
   requireThat(ids.length && authVersions.size <= 1, 'inconsistent authentication group');
   fields(report.reviews, ids, 'archive coverage');
@@ -280,8 +521,12 @@ function checkGraph(root, report) {
         requireThat(npmName.test(name) && (Object.hasOwn(lock.snapshots, `${name}@${ref}`) || Object.hasOwn(lock.snapshots, ref)), 'snapshot edge');
       }
     }
-    const required = policy.nativeLoaders[id.slice(0, id.lastIndexOf('@'))];
-    if (required) requireThat(binaries.has(`${required}@${entry.optionalDependencies?.[required]}`), 'native loader fallback');
+    const job = checks.get(id);
+    if (job?.loader) {
+      const selected = entry.optionalDependencies?.[job.loader];
+      requireThat(binaries.has(`${job.loader}@${selected}`) && (!job.selected || job.selected === selected), 'native loader fallback');
+      job.selected = selected;
+    }
   }
   requireThat(!packageIds.size, 'missing snapshot');
   for (const path of Object.keys(report.artifacts)) {
@@ -346,6 +591,7 @@ function trustedHost() {
   requireThat(lstatSync(keyPath).isFile(), 'external key');
   return {
     directory: admission, publicKey: createPublicKey(readFileSync(keyPath)), nodePath: process.execPath,
+    imagePins: Object.fromEntries(Object.entries(policy.images).map(([name, key]) => [name, process.env[key]])),
     node: process.versions.node, undici: process.versions.undici,
     platform: `${process.platform}-${process.arch}-${process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'unknown'}`,
   };
@@ -358,7 +604,7 @@ export function checkAdmission(root, envelope, now, host) {
     host ??= trustedHost();
     requireThat(host.publicKey.asymmetricKeyType === 'ed25519' && verify(null, envelope.bytes, host.publicKey, envelope.signature), 'signature');
     const report = document(envelope.bytes);
-    fields(report, ['schema', 'issuedAt', 'expiresAt', 'platform', 'node', 'pnpm', 'undici', 'inputs', 'artifacts', 'reviews', 'overrides', 'exceptions'], 'report fields');
+    fields(report, ['schema', 'issuedAt', 'expiresAt', 'platform', 'node', 'pnpm', 'undici', 'inputs', 'artifacts', 'images', 'reviews', 'overrides', 'exceptions'], 'report fields');
     const issued = timestamp(report.issuedAt), expires = timestamp(report.expiresAt);
     requireThat(report.schema === policy.schema && Number.isFinite(now) && issued <= now && now < expires && expires - issued <= maxAge, 'report validity');
     requireThat(report.platform === policy.platform && report.platform === host.platform && report.node === host.node &&
@@ -369,22 +615,44 @@ export function checkAdmission(root, envelope, now, host) {
     requireThat(readFileSync(join(root, '.node-version'), 'utf8').trim() === host.node, 'Node pin');
     report.directory = host.directory;
     compareTree(host.directory, report.artifacts, true);
-    const required = ['tools/node', 'tools/pnpm', ...policy.images.map(name => `images/${name}.oci.tar`), ...policy.sources.map(name => `sources/${name}.json`)];
+    const images = Object.keys(policy.images);
+    fields(report.images, images, 'image selection');
+    for (const name of images) {
+      const pin = report.images[name], selected = host.imagePins?.[name];
+      requireThat(typeof pin === 'string' && /^[a-f0-9]{64}$/.test(pin) &&
+        (selected === undefined || selected === pin), 'image selection');
+    }
+    const required = ['tools/node', 'tools/pnpm', ...images.map(name => `images/${name}.oci.tar`), ...policy.sources.map(name => `sources/${name}.json`)];
     const paths = Object.keys(report.artifacts);
     const rehearsal = rehearsalInputs(report);
     requireThat(required.every(path => paths.includes(path)) && paths.some(path => path.startsWith('store/')) &&
       paths.every(path => path.startsWith('store/') || path.startsWith('archives/') || required.includes(path) ||
         rehearsal.has(path)), 'artifact inventory');
     requireThat(digest(host.nodePath) === report.artifacts['tools/node'], 'Node executable');
-    const versions = checkGraph(root, report);
+    const checks = new Map();
+    const versions = checkGraph(root, report, checks);
     checkSources(report, versions, issued, expires);
+    checkArchives([...checks.values()], report);
     return [];
   } catch (error) {
     return [error.message || 'invalid admission'];
   }
 }
 
-if (import.meta.main !== false) {
+if (!isMainThread && workerData?.status instanceof Int32Array) {
+  const { status, packages, directory, images, node } = workerData;
+  let stage = 2;
+  try {
+    for (const job of packages) await checkPackage(job);
+    stage = 3;
+    for (const [name, pin] of Object.entries(images)) await checkImage(join(directory, `images/${name}.oci.tar`), name, pin, node);
+    Atomics.store(status, 0, 1);
+  } catch {
+    // Surface only the failed stage, never paths or untrusted metadata.
+    Atomics.store(status, 0, stage);
+  }
+  Atomics.notify(status, 0);
+} else if (import.meta.main !== false) {
   try {
     requireThat(process.argv.length === 2 && !process.execArgv.length && !process.env.NODE_OPTIONS, 'unexpected options');
     const host = trustedHost();

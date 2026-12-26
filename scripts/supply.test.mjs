@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { checkAdmission } from './supply.mjs';
 
 const now = Date.parse('2026-12-26T00:00:00.000Z');
@@ -14,7 +15,71 @@ const coordinate = '@esbuild/linux-x64@0.28.2';
 const finding = 'GHSA-1234-5678-abcd';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function fixture(t) {
+function tar(files) {
+  const blocks = [];
+  for (const [name, data] of files) {
+    const bytes = Buffer.from(data);
+    const header = Buffer.alloc(512);
+    header.write(name);
+    header.write('0000755\0' + '0000000\0'.repeat(2), 100);
+    header.write(bytes.length.toString(8).padStart(11, '0'), 124);
+    header.write('00000000000\0        0', 136);
+    header.write('ustar\x0000', 257);
+    header.write(header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148);
+    blocks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
+  }
+  return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+}
+
+// A sectionless ELF64 executable with a single RX load segment. Never run.
+function elf(machine = 62, code = 0xc3) {
+  const bytes = Buffer.alloc(121);
+  bytes.write('7f454c46020101', 'hex');
+  bytes.writeUInt16LE(2, 16);
+  bytes.writeUInt16LE(machine, 18);
+  bytes.writeUInt32LE(1, 20);
+  bytes.writeBigUInt64LE(0x400078n, 24);
+  bytes.writeBigUInt64LE(64n, 32);
+  bytes.writeUInt16LE(64, 52);
+  bytes.writeUInt16LE(56, 54);
+  bytes.writeUInt16LE(1, 56);
+  bytes.writeUInt32LE(1, 64);
+  bytes.writeUInt32LE(5, 68);
+  bytes.writeBigUInt64LE(0x400000n, 80);
+  bytes.writeBigUInt64LE(121n, 96);
+  bytes.writeBigUInt64LE(121n, 104);
+  bytes.writeBigUInt64LE(4096n, 112);
+  bytes[120] = code;
+  return bytes;
+}
+
+function imageArchive(name, options = {}) {
+  const refs = { node: 'node:24.18.0', postgres: 'postgres:16-alpine', nginx: 'nginx:1.28.0' };
+  const env = { node: 'NODE_VERSION=24.18.0', postgres: 'PG_MAJOR=16', nginx: 'NGINX_VERSION=1.28.0' };
+  const files = [['oci-layout', '{"imageLayoutVersion":"1.0.0"}']];
+  function blob(type, bytes) {
+    const hash = sha256(bytes);
+    files.push([`blobs/sha256/${hash}`, bytes]);
+    return { mediaType: `application/vnd.oci.image.${type}`, digest: `sha256:${hash}`, size: Buffer.byteLength(bytes) };
+  }
+  const layer = options.layer ?? tar([['etc/profile', name]]);
+  const contents = blob('layer.v1.tar+gzip', gzipSync(layer));
+  const config = blob('config.v1+json', JSON.stringify({
+    architecture: 'amd64', os: 'linux', config: { Env: [env[name]] },
+    rootfs: { type: 'layers', diff_ids: [`sha256:${sha256(layer)}`] }, ...options.config,
+  }));
+  const descriptor = blob('manifest.v1+json', JSON.stringify({
+    schemaVersion: 2, mediaType: 'application/vnd.oci.image.manifest.v1+json', config, layers: [contents], ...options.manifest,
+  }));
+  descriptor.platform = options.platform ?? { os: 'linux', architecture: 'amd64' };
+  descriptor.annotations = { 'org.opencontainers.image.ref.name': options.ref ?? refs[name] };
+  files.push(['index.json', JSON.stringify({ schemaVersion: 2, manifests: [descriptor] })]);
+  if (options.omitLayer) files.splice(1, 1);
+  if (options.corruptConfig) files[2][1] += ' ';
+  return { bytes: tar(files), pin: descriptor.digest.slice(7) };
+}
+
+function fixture(t, options = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'refref-admission-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const root = join(tmp, 'checkout');
@@ -52,10 +117,18 @@ syncInjectedDepsAfterScripts:
   - build
   - build:release
 `);
+  const binary = options.binary ?? elf();
   for (const id of ['esbuild@0.28.2', coordinate, 'resend@1.0.0']) {
-    const hash = createHash('sha512').update(id).digest();
-    artifact(`archives/${hash.toString('hex')}.tgz`, id);
-    reviews[id] = { integrity: `sha512-${hash.toString('base64')}`, lifecycle: 'disabled', native: id === coordinate ? 'store/esbuild' : null };
+    const pkg = { name: id.slice(0, id.lastIndexOf('@')), version: id.slice(id.lastIndexOf('@') + 1) };
+    if (pkg.name === 'esbuild') pkg.optionalDependencies = { '@esbuild/linux-x64': options.loaderVersion ?? '0.28.2' };
+    const native = id === coordinate ? { store: 'store/esbuild', member: 'package/bin/esbuild' } : null;
+    if (native) Object.assign(pkg, { os: ['linux'], cpu: ['x64'] }, options.pkg);
+    const files = [['package/package.json', JSON.stringify(pkg)]];
+    if (native) files.push([native.member, binary], ...(options.extraFiles ?? []));
+    const archive = native && options.archive ? options.archive : gzipSync(tar(files));
+    const hash = createHash('sha512').update(archive).digest();
+    artifact(`archives/${hash.toString('hex')}.tgz`, archive);
+    reviews[id] = { integrity: `sha512-${hash.toString('base64')}`, lifecycle: 'disabled', native };
   }
   const lock = `lockfileVersion: '9.0'
 settings:
@@ -102,9 +175,14 @@ snapshots:
   input('pnpm-lock.yaml', lock);
   artifact('tools/node', 'trusted node');
   artifact('tools/pnpm', 'reviewed pnpm');
-  // Synthetic ELF64 little-endian e_machine=EM_X86_64; never executed.
-  artifact('store/esbuild', Buffer.from('7f454c4602010100000000000000000002003e00', 'hex'));
-  for (const image of ['node', 'postgres', 'nginx']) artifact(`images/${image}.oci.tar`, image);
+  artifact('store/esbuild', binary);
+  const images = {};
+  for (const name of ['node', 'postgres', 'nginx']) {
+    const { bytes, pin } = imageArchive(name);
+    artifact(`images/${name}.oci.tar`, bytes);
+    images[name] = pin;
+  }
+  host.imagePins = { ...images };
   const versions = Object.fromEntries([...Object.keys(reviews), 'pnpm@11.20.0', 'undici@7.25.0'].map(id => [id, {}]));
   versions[coordinate][finding] = 'moderate';
   function source(name, data = versions) {
@@ -113,7 +191,7 @@ snapshots:
   source('osv');
   source('npm-bulk');
   const report = {
-    schema: 1, issuedAt: new Date(now).toISOString(), expiresAt,
+    schema: 2, images, issuedAt: new Date(now).toISOString(), expiresAt,
     platform: host.platform, node: host.node, pnpm: '11.20.0', undici: host.undici,
     inputs, artifacts, reviews, overrides: {},
     exceptions: { [`${coordinate}#${finding}`]: { decision: 'unreachable', owner: 'test-team', test: 'synthetic isolation case', expiresAt } },
@@ -177,10 +255,42 @@ test('a peer auto-installed by pnpm must match the declared range; explicit dev 
   assert.deepEqual(check(), []);
   input('pnpm-lock.yaml', withPeer.replace('specifier: ^0.28.0', 'specifier: ^0.27.0'));
   assert.notDeepEqual(check(), []);
+  input('packages/local/package.json', JSON.stringify({ ...local, peerDependencies: { esbuild: '^0.27.0' } }));
+  assert.deepEqual(check(), ['resolved dependency range']);
   input('packages/local/package.json', JSON.stringify({ ...local, devDependencies: { esbuild: '0.28.2' } }));
   input('pnpm-lock.yaml', withPeer.replace('packages/local:\n    dependencies:', 'packages/local:\n    devDependencies:')
     .replace('specifier: ^0.28.0', 'specifier: 0.28.2'));
   assert.deepEqual(check(), []);
+});
+
+test('matching importer text is insufficient for exact, partial, caret, tilde and catalog ranges', t => {
+  const { root, lock, input, check } = fixture(t);
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json')));
+  for (const [spec, allowed] of [['^0.27.0', false], ['^0.28.3', false], ['^0.28', true], ['^0', true],
+    ['~0.27', false], ['~0.28.1', true], ['0.27', false], ['0.28.1', false], ['0.28.2-rc.1', false]]) {
+    pkg.devDependencies.esbuild = spec;
+    input('package.json', JSON.stringify(pkg));
+    input('pnpm-lock.yaml', lock.replace('specifier: 0.28.2', `specifier: ${spec}`));
+    assert.deepEqual(check(), allowed ? [] : ['resolved dependency range'], spec);
+  }
+  input('pnpm-lock.yaml', lock + 'catalogs:\n  default:\n    typescript:\n      specifier: npm:@typescript/typescript6@^6.0.2\n      version: 7.0.2\n');
+  assert.deepEqual(check(), ['catalog entry']);
+});
+
+test('out-of-range selection requires the reviewed exact override for this importer', t => {
+  const { root, lock, input, check, report } = fixture(t);
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json')));
+  pkg.devDependencies.esbuild = '^0.27.0';
+  input('package.json', JSON.stringify(pkg));
+  const workspace = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
+  for (const [selector, value, allowed] of [['unrelated>esbuild', '0.28.2', false], ['esbuild', '0.28.1', false],
+    ['refref>esbuild', '0.28.2', true], ['esbuild', '0.28.2', true]]) {
+    const override = `overrides:\n  ${selector}: ${value}\n`;
+    input('pnpm-workspace.yaml', workspace + override);
+    input('pnpm-lock.yaml', lock.replace('specifier: 0.28.2', 'specifier: ^0.27.0') + override);
+    report.overrides = { [selector]: { reason: 'security update', test: 'binary selection', removeWhen: 'parent updated' } };
+    assert.deepEqual(check(), allowed ? [] : ['resolved dependency range'], selector);
+  }
 });
 
 test('a signed check must expire no later than its oldest source and every exception', t => {
@@ -262,9 +372,10 @@ test('unsupported toolchains, native fallback, mutable stores and absent images 
   report.pnpm = '11.20.1';
   assert.ok(check().length);
   report.pnpm = '11.20.0';
+  const native = report.reviews[coordinate].native;
   report.reviews[coordinate].native = null;
   assert.ok(check().length);
-  report.reviews[coordinate].native = 'store/esbuild';
+  report.reviews[coordinate].native = native;
   input('pnpm-lock.yaml', lock.replace('[x64]', '[arm64]'));
   assert.ok(check().length);
   input('pnpm-lock.yaml', lock);
@@ -285,8 +396,49 @@ test('even a reviewed store path must contain the selected native architecture',
   const { artifact, check } = fixture(t);
   artifact('store/empty-file', '');
   assert.deepEqual(check(), []);
-  artifact('store/esbuild', Buffer.from('7f454c460201010000000000000000000200b700', 'hex'));
+  artifact('store/esbuild', elf(62, 0x90));
+  assert.deepEqual(check(), ['native archive']);
+  for (const binary of [elf(183), elf().subarray(0, 20), elf().subarray(0, 120)]) {
+    assert.deepEqual(fixture(t, { binary }).check(), ['native architecture']);
+  }
+});
+
+test('signed native bytes belong to the selected archive, platform, loader and version', t => {
+  for (const options of [{ pkg: { name: 'other' } }, { pkg: { version: '0.27.0' } }, { pkg: { cpu: ['arm64'] } },
+    { pkg: { libc: ['musl'] } }, { loaderVersion: '0.28.1' }, { archive: gzipSync(tar([])) },
+    { archive: gzipSync(tar([['package/bin/esbuild', elf()]])).subarray(0, -3) },
+    { extraFiles: [['package/bin/esbuild', elf()]] }, { extraFiles: [['package/../bin/esbuild', elf()]] }]) {
+    assert.deepEqual(fixture(t, options).check(), ['native archive']);
+  }
+});
+
+test('the selected OCI digest must bind one complete image of the right role and platform', t => {
+  const { check, artifact, host, report } = fixture(t);
+  const path = 'images/node.oci.tar';
+  const original = imageArchive('node');
+  for (const bytes of [Buffer.alloc(0), Buffer.from('node'), tar([]), original.bytes.subarray(0, -512),
+    imageArchive('nginx').bytes]) {
+    artifact(path, bytes);
+    assert.ok(check().length);
+  }
+  artifact(path, original.bytes);
+  host.imagePins.node = '0'.repeat(64);
   assert.ok(check().length);
+  host.imagePins.node = original.pin;
+  report.images.node = '0'.repeat(64);
+  delete host.imagePins.node;
+  assert.ok(check().length);
+  report.images.node = original.pin;
+  assert.deepEqual(check(), []);
+  for (const options of [{ platform: { os: 'linux', architecture: 'arm64' } }, { config: { architecture: 'arm64' } },
+    { config: { os: 'windows' } }, { ref: 'postgres:16-alpine' }, { config: { config: { Env: ['NODE_VERSION=22.0.0'] } } },
+    { manifest: { layers: [] } }, { corruptConfig: true }, { omitLayer: true }, { layer: tar([]) },
+    { config: { rootfs: { type: 'layers', diff_ids: [`sha256:${'0'.repeat(64)}`] } } }]) {
+    const { bytes, pin } = imageArchive('node', options);
+    artifact(path, bytes);
+    report.images.node = host.imagePins.node = pin;
+    assert.deepEqual(check(), ['OCI image']);
+  }
 });
 
 test('rejects alternate dependency sources in peer metadata and catalog aliases', t => {
@@ -339,7 +491,7 @@ test('unverified archive bytes, lifecycle and coverage cannot be replaced by a s
   report.reviews[id] = { ...review, lifecycle: 'allow' };
   assert.ok(check().length);
   report.reviews[id] = review;
-  const hash = createHash('sha512').update(id).digest('hex');
+  const hash = Buffer.from(review.integrity.slice(7), 'base64').toString('hex');
   artifact(`archives/${hash}.tgz`, 'other bytes');
   assert.ok(check().length);
 });
