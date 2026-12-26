@@ -12,7 +12,8 @@ import {
 import { FieldError } from "@refref/ui/components/ui/field";
 import { Input } from "@refref/ui/components/ui/input";
 import { Spinner } from "@refref/ui/components/ui/spinner";
-import { httpUrl } from "@refref/types";
+import type { ConsoleRequest } from "@refref/api-contracts/apps/v1";
+import { appTypes, goals, providers, projectWebsite } from "../lib/project-onboarding";
 import {
   projectHref,
   useConsoleMutation,
@@ -20,7 +21,8 @@ import {
 } from "../lib/console";
 import { Field } from "./form-field";
 
-const projectUrlSchema = httpUrl();
+type Answers = NonNullable<ConsoleRequest<"project.create">["onboarding"]>;
+const optionClass = "flex items-center gap-3 rounded-lg border px-3 py-2 text-sm has-checked:border-primary";
 
 /**
  * Creates a Project: the Live Project and its Sandbox. The name is required;
@@ -34,78 +36,126 @@ export function CreateProjectDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        {open && <ProjectForm close={() => onOpenChange(false)} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ProjectForm({ close }: { close: () => void }) {
   const workspaceId = useUrlWorkspaceId();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [urlError, setUrlError] = useState<string>();
+  const [step, setStep] = useState(0);
+  const [useCase, setGoals] = useState<Answers["useCase"]>([]);
+  const [appType, setType] = useState<Answers["appType"]>();
+  const [paymentProvider, setProvider] = useState<Answers["paymentProvider"]>();
+  const [other, setOther] = useState("");
   const create = useConsoleMutation("project.create", {
     invalidates: ["project.getAll"],
     onSuccess: (project) => {
-      onOpenChange(false);
-      void navigate({
-        to: projectHref(workspaceId, project.id, "programs"),
-      });
+      close();
+      void navigate({ to: projectHref(workspaceId, project.id, "programs") });
     },
   });
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const website = url.trim();
-    const result = website ? projectUrlSchema.safeParse(website) : undefined;
-    setUrlError(result?.error?.issues[0]?.message);
-    if (result?.error) return;
-    create.mutate({ name, ...(website && { url: website }) });
+    if (!name.trim() || create.isPending) return;
+    const website = projectWebsite(url);
+    if (website === null) {
+      setUrlError("Enter a hostname or an HTTP or HTTPS address without credentials.");
+      return;
+    }
+    setUrlError(undefined);
+    if (step === 0 && (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "details") {
+      setStep(1);
+      return;
+    }
+    const project = { name: name.trim(), ...(website && { url: website }) };
+    if (step === 0) return create.mutate(project);
+    if (!useCase.length) return;
+    if (step === 1) return setStep(2);
+    if (!appType) return;
+    if (step === 2) return setStep(3);
+    if (!paymentProvider || (paymentProvider === "other" && !other.trim())) return;
+    create.mutate({ ...project, onboarding: {
+      appType, useCase, paymentProvider,
+      ...(paymentProvider === "other" && { otherPaymentProvider: other.trim() }),
+    } });
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <form className="grid gap-4" onSubmit={submit}>
-          <DialogHeader>
-            <DialogTitle>Create a Project</DialogTitle>
-            <DialogDescription>
-              A Project is one product: its own credentials, Programs, and
-              customers, with a Sandbox to test in.
-            </DialogDescription>
-          </DialogHeader>
-          <Field id="project-name" label="Name">
-            <Input
-              id="project-name"
-              required
-              maxLength={100}
-              placeholder="Acme"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </Field>
-          <Field id="project-url" label="Website" optional error={urlError}>
-            <Input
-              id="project-url"
-              inputMode="url"
-              placeholder="https://example.com"
-              aria-invalid={urlError !== undefined}
-              aria-describedby={urlError ? "project-url-help" : undefined}
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-            />
-          </Field>
-          <FieldError>{create.error?.message}</FieldError>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" disabled={create.isPending}>
-              {create.isPending && <Spinner />}
-              Create Project
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <form className="grid gap-4" onSubmit={submit}>
+      <DialogHeader>
+        <DialogTitle>{step ? `About ${name.trim()}` : "Create a Project"}</DialogTitle>
+        <DialogDescription aria-live="polite">
+          {step === 0 ? "Create a Live Project and a Sandbox. Product details are optional."
+            : `Product details · ${step} of 3. Answers won't change billing or activate any services.`}
+        </DialogDescription>
+      </DialogHeader>
+      {step === 0 && <>
+        <Field id="project-name" label="Name">
+          <Input id="project-name" required maxLength={100} placeholder="Acme" value={name}
+            onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field id="project-url" label="Website" optional error={urlError}>
+          <Input id="project-url" inputMode="url" placeholder="https://example.com" value={url}
+            aria-invalid={urlError !== undefined} aria-describedby={urlError ? "project-url-help" : undefined}
+            onChange={(event) => setUrl(event.target.value)} />
+        </Field>
+      </>}
+      {step === 1 && <fieldset className="grid gap-2">
+        <legend className="mb-2 text-sm font-medium">Goals (choose one or both)</legend>
+        {(Object.keys(goals) as (keyof typeof goals)[]).map(goal => (
+          <label key={goal} className={optionClass}>
+            <input id={`goal-${goal}`} type="checkbox" checked={useCase.includes(goal)}
+              onChange={(event) => setGoals(event.target.checked ? [...useCase, goal] : useCase.filter(g => g !== goal))} />
+            {goals[goal]}
+          </label>
+        ))}
+      </fieldset>}
+      {step === 2 && <fieldset className="grid gap-2">
+        <legend className="mb-2 text-sm font-medium">Product type</legend>
+        {(Object.keys(appTypes) as (keyof typeof appTypes)[]).map(type => (
+          <label key={type} className={optionClass}>
+            <input id={`app-${type}`} type="radio" name="app-type" checked={appType === type} onChange={() => setType(type)} />
+            {appTypes[type]}
+          </label>
+        ))}
+      </fieldset>}
+      {step === 3 && <fieldset className="grid gap-2">
+        <legend className="mb-2 text-sm font-medium">Payment provider</legend>
+        {(Object.keys(providers) as (keyof typeof providers)[]).map(key => (
+          <label key={key} className={optionClass}>
+            <input id={`provider-${key}`} type="radio" name="provider" checked={paymentProvider === key}
+              onChange={() => setProvider(key)} />
+            {providers[key]}
+          </label>
+        ))}
+        {paymentProvider === "other" && <Field id="project-provider" label="Provider name">
+          <Input id="project-provider" required value={other} onChange={event => setOther(event.target.value)} />
+        </Field>}
+      </fieldset>}
+      <FieldError>{create.error?.message}</FieldError>
+      <DialogFooter>
+        <Button type="button" variant="outline" disabled={create.isPending} onClick={() => step === 0 ? close() : setStep(step - 1)}>
+          {step === 0 ? "Cancel" : "Back"}
+        </Button>
+        <Button type="submit" disabled={create.isPending || !name.trim() || (step === 1 && !useCase.length) ||
+          (step === 2 && !appType) || (step === 3 && (!paymentProvider || (paymentProvider === "other" && !other.trim())))}>
+          {create.isPending && <Spinner />}
+          {step === 1 || step === 2 ? "Next" : "Create Project"}
+        </Button>
+        {step === 0 && <Button type="submit" value="details" variant="outline" disabled={create.isPending || !name.trim()}>
+          Add details
+        </Button>}
+      </DialogFooter>
+    </form>
   );
 }

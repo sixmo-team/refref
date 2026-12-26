@@ -1,4 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useConsoleQuery } from "../../../../../../lib/console";
+import { projectAnswers } from "../../../../../../lib/project-onboarding";
 import { MobileAppCard } from "../../../../../../components/settings/mobile-app-card";
 import { ProjectBrandCard } from "../../../../../../components/settings/project-brand-card";
 import { QualifyingEventsCard } from "../../../../../../components/settings/qualifying-events-card";
@@ -10,10 +12,23 @@ export const Route = createFileRoute(
 )({
   component: function ProjectGeneralSettings() {
     const { projectId } = Route.useParams();
+    const { data } = useConsoleQuery("project.get", {}, projectId);
+    const answers = projectAnswers(data?.metadata ?? null);
     return (
       <div className="flex flex-col gap-4">
         <UpdateProjectNameCard projectId={projectId} />
-        <UpdateProjectUrlCard projectId={projectId} />
+        <UpdateProjectUrlCard key={projectId} projectId={projectId} />
+        {answers && (
+          <section className="rounded-xl border bg-card p-6 text-sm">
+            <h2 className="text-base font-medium">Product details</h2>
+            <p className="text-muted-foreground">Setup answers only. These do not connect a payment service.</p>
+            <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2">
+              <dt>Product type</dt><dd>{answers.type}</dd>
+              <dt>Goals</dt><dd>{answers.use}</dd>
+              <dt>Payment provider</dt><dd className="break-all">{answers.provider}</dd>
+            </dl>
+          </section>
+        )}
         <ProjectBrandCard projectId={projectId} />
         <MobileAppCard projectId={projectId} />
         <QualifyingEventsCard projectId={projectId} />

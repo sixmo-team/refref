@@ -119,7 +119,7 @@ const project = (slug: string, name: string) => ({
   logoDark: null,
   icon: null,
   brandColor: null,
-  url: `https://${slug}.example.test`,
+  url: `https://${slug}.example.test` as string | null,
   playPackageName: null,
   appStoreId: null,
   androidRedirect: false,
@@ -142,7 +142,7 @@ const projectsPath = `${appsV1Prefix}${consoleRoutes["project.getAll"].path}`;
  * Core: the Console routes of the shell. The path names the Workspace, and
  * core refuses one of which the user is not a member.
  */
-const fetch = vi.fn(async (input: URL | RequestInfo) => {
+const fetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
   const url = urlOf(input);
   const workspaceId = /^\/apps\/v1\/workspaces\/([^/]+)/.exec(
     url.pathname,
@@ -152,6 +152,10 @@ const fetch = vi.fn(async (input: URL | RequestInfo) => {
       error: { code: "NOT_FOUND", message: "Workspace not found." },
     });
   const inWorkspace = projects[workspaceId ?? ""] ?? [];
+  if (init?.method === "POST" && url.pathname === projectsPath.replace(":workspaceId", workspaceId ?? "")) {
+    // Keep the dialog open; the PostgreSQL scenario exercises the success path.
+    return json(409, { error: { code: "CONFLICT", message: "Choose another name." } });
+  }
   if (url.pathname === projectsPath.replace(":workspaceId", workspaceId ?? ""))
     return json(
       200,
@@ -166,6 +170,13 @@ const fetch = vi.fn(async (input: URL | RequestInfo) => {
     return json(404, {
       error: { code: "NOT_FOUND", message: "Project not found." },
     });
+  if (url.pathname.endsWith("/referral-links")) return json(200, []);
+  if (init?.method === "PATCH" && url.pathname.endsWith(`/projects/${found.id}`)) {
+    if (fetch.mock.calls.filter(([, options]) => options?.method === "PATCH").length === 1)
+      return json(409, { error: { code: "CONFLICT", message: "Fix the link destination first." } });
+    found.url = null;
+    return json(200, found);
+  }
   if (url.pathname.endsWith("/secrets"))
     return auth.state.role === "member"
       ? json(403, {
@@ -451,6 +462,87 @@ describe("Console root", () => {
 });
 
 describe("Projects page", () => {
+  const button = (label: string, scope: ParentNode = document) => {
+    const node = [...scope.querySelectorAll("button")].find(candidate => candidate.textContent?.trim() === label);
+    if (!node) throw new Error(`Missing button: ${label}`);
+    return node;
+  };
+  const enter = (id: string, value: string) => {
+    const field = document.getElementById(id);
+    if (!(field instanceof HTMLInputElement)) throw new Error(`Missing input: ${id}`);
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const press = async (label: string) => {
+    await act(async () => button(label, document.querySelector('[role="dialog"]') ?? document).click());
+  };
+  function writes(method: string) {
+    return fetch.mock.calls.flatMap(([input, init]) => init?.method === method
+      ? [{ path: urlOf(input).pathname, body: JSON.parse(String(init.body)) as unknown }] : []);
+  }
+  async function beginProject() {
+    await open("/ws_a/projects");
+    await waitFor(() => expect(text()).toContain("Zeta"));
+    await press("Create Project");
+    await waitFor(() => expect(document.getElementById("project-name")).not.toBeNull());
+    enter("project-name", "Acme Plus");
+  }
+
+  it("Анкета: back keeps answers, invalid custom provider cannot submit, hostname becomes HTTPS", async () => {
+    await beginProject();
+    enter("project-url", "shop.test/cart");
+    await press("Add details");
+    const choose = (id: string) => act(() => document.getElementById(id)!.click());
+    choose("goal-referrals");
+    choose("goal-affiliates");
+    await press("Next");
+    choose("app-mobile_app");
+    await press("Next");
+    choose("provider-other");
+    enter("project-provider", "    ");
+    await press("Create Project");
+    expect(writes("POST")).toEqual([]);
+    enter("project-provider", " Local ");
+    await press("Back");
+    expect((document.getElementById("app-mobile_app") as HTMLInputElement).checked).toBe(true);
+    await press("Next");
+    await press("Create Project");
+    await waitFor(() => expect(writes("POST")).toEqual([{
+      path: "/apps/v1/workspaces/ws_a/projects",
+      body: { name: "Acme Plus", url: "https://shop.test/cart", onboarding: {
+        appType: "mobile_app", useCase: ["referrals", "affiliates"], paymentProvider: "other", otherPaymentProvider: "Local",
+      } },
+    }]));
+  });
+
+  it("Проект без сайта: quick creation sends neither details nor URL", async () => {
+    await beginProject();
+    await press("Create Project");
+    await waitFor(() => expect(writes("POST")).toEqual([{
+      path: "/apps/v1/workspaces/ws_a/projects", body: { name: "Acme Plus" },
+    }]));
+  });
+
+  it("Снять URL: require confirmation, show an unresolved dependency, retry only on request", async () => {
+    await open("/ws_a/prj_acme/settings/general");
+    await waitFor(() => expect(text()).toContain("Remove website"));
+    await press("Remove website");
+    await press("Keep website");
+    expect(writes("PATCH")).toEqual([]);
+    await press("Remove website");
+    await press("Confirm removal");
+    await waitFor(() => expect(text()).toContain("Review link destinations"));
+    expect(inputs()).toContain("https://acme.example.test");
+    expect(writes("PATCH")).toEqual([{
+      path: "/apps/v1/workspaces/ws_a/projects/prj_acme", body: { url: null },
+    }]);
+    await press("Remove website");
+    await press("Confirm removal");
+    await waitFor(() => expect(text()).not.toContain("Remove website"));
+    await waitFor(() => expect(inputs()).not.toContain("https://acme.example.test"));
+  });
   it("lists the Projects of the Workspace of the URL, and an owner can create one", async () => {
     await open("/ws_a/projects");
     await waitFor(() => expect(text()).toContain("Zeta"));
