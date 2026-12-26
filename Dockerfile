@@ -1,37 +1,87 @@
-# syntax=docker/dockerfile:1
-#
-# Images of the local RefRef stack (see docker-compose.yml). They are for a
-# local run and for reading, not a hardened production setup.
-#
-#   workspace  The built pnpm workspace. One image runs the migration job, the
-#              demo setup, core, the API, the redirect service, the Assets
-#              server, and the demo store; each compose service sets its own
-#              working directory and command.
-#   web        nginx with the static files of the Console and the auth app.
+# Build only on the admitted, networkless builder. Each digest and the
+# read-only `admission` context come from the external verifier, not the PR.
+ARG NODE_SHA256
+ARG NGINX_SHA256
+ARG VERIFIER_SHA256
+FROM node@sha256:${NODE_SHA256} AS runtime
+ENV NODE_ENV=production BETTER_AUTH_TELEMETRY=false DO_NOT_TRACK=1 NEXT_TELEMETRY_DISABLED=1
+USER node
 
-FROM node:24-slim AS workspace
-ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true NEXT_TELEMETRY_DISABLED=1
-# pnpm comes from the `packageManager` field of package.json.
-RUN corepack enable
+FROM local/refref-verifier@sha256:${VERIFIER_SHA256} AS dependencies
+ENV PATH=/admission/tools:/opt/refref/bin:/usr/bin:/bin CI=true NEXT_TELEMETRY_DISABLED=1 TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 BETTER_AUTH_TELEMETRY=false COREPACK_ENABLE_NETWORK=0 NPM_CONFIG_USERCONFIG=/dev/null
 WORKDIR /repo
-COPY . .
-RUN --mount=type=cache,id=refref-pnpm-store,target=/pnpm/store \
-    pnpm config set store-dir /pnpm/store && \
-    pnpm install --frozen-lockfile
+COPY --chown=1000:1000 . .
+USER 1000:1000
+RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
+    /opt/refref/bin/node /opt/refref/scripts/supply.mjs && \
+    /admission/tools/pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/admission/store --config.manage-package-manager-versions=false
 
-# The browser reaches every service on localhost, so the browser builds keep
-# their defaults (see the `.env.example` of apps/webapp and apps/auth). The
-# browser bundles of the Assets server call this API when a page names none.
-ARG VITE_REFREF_API_ENDPOINT=http://localhost:3001
-ENV VITE_REFREF_API_ENDPOINT=$VITE_REFREF_API_ENDPOINT
-# The Turborepo cache keeps the outputs of unchanged packages between image
-# builds. The Assets server gets the production bundles of the landing script
-# and the Widget (`build:release` builds both packages for production).
-RUN --mount=type=cache,id=refref-turbo,target=/repo/.turbo/cache \
-    pnpm turbo run build --filter='!@refref/assets' && \
+FROM dependencies AS private-build
+ARG CLASSIC_API_ORIGIN
+ARG CLASSIC_REFER_ORIGIN
+ARG CLASSIC_ASSETS_ORIGIN
+ARG REFREF_APP_ORIGIN=https://app.refref.test:4310
+ARG REFREF_CORE_ORIGIN=https://core.refref.test:4310
+ARG REFREF_AUTH_ORIGIN=https://auth.refref.test:4310
+ARG REFREF_API_ORIGIN=https://api.refref.test:4310
+ARG REFREF_ASSETS_ORIGIN=https://assets.refref.test:4310
+ARG REFREF_REFER_ORIGIN=https://refer.refref.test:4310
+ARG REFREF_PARTNER_ORIGIN=https://partner.refref.test:4310
+ENV VITE_APP_URL=$REFREF_APP_ORIGIN VITE_CORE_URL=$REFREF_CORE_ORIGIN VITE_AUTH_APP_URL=$REFREF_AUTH_ORIGIN \
+    VITE_API_URL=$REFREF_API_ORIGIN VITE_REFREF_API_ENDPOINT=$REFREF_API_ORIGIN VITE_ASSETS_URL=$REFREF_ASSETS_ORIGIN \
+    VITE_REFER_URL=$REFREF_REFER_ORIGIN VITE_PARTNER_ORIGIN=$REFREF_PARTNER_ORIGIN \
+    VITE_TRUSTED_ORIGINS=$REFREF_APP_ORIGIN,$REFREF_AUTH_ORIGIN VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" \
+    VITE_DISABLE_SIGN_UP=true VITE_ENABLE_MAGIC_LINK_AUTH=false
+RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
+    pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer... \
+      --filter=@refref/auth-app... --filter=@refref/webapp... && \
+    pnpm -F @refref/assets build:release && \
+    node scripts/gateway-config.mjs && \
+    find apps/assets/public apps/auth/dist apps/webapp/dist -name '*.map' -delete && \
+    for service in core api refer coredb; do \
+      pnpm --filter "@refref/$service" deploy --offline --prod --ignore-scripts --store-dir=/admission/store "/tmp/deployed/$service" || exit 1; \
+    done && node scripts/runtime-files.mjs
+
+FROM runtime AS backend
+WORKDIR /repo/apps/core
+COPY --from=private-build /tmp/deployed/core /repo/apps/core
+COPY --from=private-build /tmp/public-profile.json /repo/apps/core/public-profile.json
+COPY --from=private-build /tmp/deployed/api /repo/apps/api
+COPY --from=private-build /tmp/deployed/refer /repo/apps/refer
+CMD ["node", "scripts/private.mjs"]
+
+FROM runtime AS migrate
+WORKDIR /repo/packages/coredb
+COPY --from=private-build /tmp/deployed/coredb /repo/packages/coredb
+CMD ["node", "scripts/migrate.mjs"]
+
+FROM runtime AS assets
+WORKDIR /repo/apps/assets
+COPY --from=private-build /repo/apps/assets/package.json ./
+COPY --from=private-build /repo/apps/assets/src/server.ts ./src/
+COPY --from=private-build /repo/apps/assets/public ./public/
+CMD ["node", "src/server.ts"]
+
+FROM nginx@sha256:${NGINX_SHA256} AS gateway
+USER 101:101
+COPY infra/nginx.conf /etc/nginx/nginx.conf
+COPY --from=private-build /tmp/private-hosts.conf /etc/nginx/private-hosts.conf
+COPY --from=private-build /repo/apps/webapp/dist /srv/app
+COPY --from=private-build /repo/apps/auth/dist /srv/auth
+ENTRYPOINT ["nginx"]
+CMD ["-g", "daemon off;"]
+# Only disposable test and demo images contain the development workspace.
+FROM dependencies AS runner
+COPY --from=admission /tools/ /admission/tools/
+RUN --network=none pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer...
+
+FROM dependencies AS workspace
+COPY --from=admission /tools/ /admission/tools/
+ENV VITE_REFREF_API_ENDPOINT=http://localhost:3001 VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" VITE_DISABLE_SIGN_UP=false VITE_ENABLE_MAGIC_LINK_AUTH=false
+RUN --network=none pnpm turbo run build --filter='!@refref/assets' && \
     pnpm -F @refref/assets build:release
 
-FROM nginx:1-alpine AS web
+FROM nginx@sha256:${NGINX_SHA256} AS web
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=workspace /repo/apps/webapp/dist /usr/share/nginx/html/console
 COPY --from=workspace /repo/apps/auth/dist /usr/share/nginx/html/auth

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Proves the referral flow of a running local RefRef with its demo setup
-// (`docker compose up`, or `pnpm dev` after `pnpm demo:setup`):
+// Run against the explicitly selected local demo only.
 //
 //   1. A referrer signs up in the demo store and reads its share link from
 //      Widget init.
@@ -11,20 +10,17 @@
 //   4. The referee buys a plan: a qualifying `purchase` Event.
 //   5. The `/v1` API shows the referral and the earned Reward of the referrer.
 //
-// Node 24 only, no dependency. Each URL and credential has the default of
-// the demo setup; set the variable to use another value.
+import { demoDestination, demoOrigins } from "./demo-origins.mjs";
 import { randomUUID } from "node:crypto";
 
 const env = (name, fallback) => process.env[name] || fallback;
-const urls = {
-  api: env("REFREF_API_URL", "http://localhost:3001"),
-  refer: env("REFREF_REFER_URL", "http://localhost:3002"),
-  store: env("REFREF_STORE_URL", "http://localhost:3003"),
-  core: env("REFREF_CORE_URL", "http://localhost:3004"),
-};
-const projectId = env("REFREF_PROJECT_ID", "prj_refref_demo");
-const apiKey = env("REFREF_API_KEY", "refref-demo-api-key-for-local-use-only");
+const urls = demoOrigins(process.env);
+const projectId = "prj_refref_demo";
+const apiKey = process.env.REFREF_DEMO_API_KEY || process.env.REFREF_API_KEY;
 const timeoutMs = Number(env("DEMO_CHECK_TIMEOUT_MS", "60000"));
+if (!apiKey || apiKey.length < 32 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 ||
+    timeoutMs > 300_000 || (process.env.REFREF_PROJECT_ID && process.env.REFREF_PROJECT_ID !== projectId))
+  throw new Error("Missing demo key or invalid demo options");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (text) => console.log(`\n== ${text}`);
@@ -35,12 +31,12 @@ function check(condition, text) {
 
 /** A request with a JSON answer. A status outside `expect` is an error. */
 async function call(url, { expect = [200], ...init } = {}) {
-  const response = await fetch(url, { redirect: "manual", ...init });
+  const response = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  if (!expect.includes(response.status)) {
+    await response.body?.cancel();
+    throw new Error(`Unexpected HTTP status ${response.status}`);
+  }
   const text = await response.text();
-  if (!expect.includes(response.status))
-    throw new Error(
-      `${init.method ?? "GET"} ${url} answered ${response.status}: ${text.slice(0, 300)}`,
-    );
   let body;
   try {
     body = JSON.parse(text);
@@ -96,7 +92,11 @@ async function main() {
     core: `${urls.core}/health`,
     "demo store": `${urls.store}/signup`,
   })) {
-    await eventually(`${name} at ${url}`, async () => (await fetch(url)).ok);
+    await eventually(name, async () => {
+      const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+      await response.body?.cancel();
+      return response.ok;
+    });
     ok(`${name} answers`);
   }
   // The demo setup is complete when the API key reads the demo Project.
@@ -107,7 +107,7 @@ async function main() {
 
   step("Referrer: sign-up in the demo store");
   const referrer = await storeSignup("Riley");
-  ok(`participant individual:${referrer.id} is enrolled and has a code`);
+  ok("referrer enrolled");
   const { body: token } = await call(`${urls.store}/api/refref/token`, {
     headers: { Cookie: referrer.session },
   });
@@ -117,17 +117,16 @@ async function main() {
   });
   const link = init.referralLinks?.[0]?.url;
   check(link, "Widget init gave no share link.");
-  ok(`Widget init gives the share link ${link}`);
+  ok("Widget init returned a share link");
 
   step("Click: the share link on the redirect service");
-  // The share link uses the public origin of the redirect service; this
-  // script may reach the service at another address.
-  const click = new URL(new URL(link).pathname, urls.refer);
+  const click = demoDestination(link, urls.refer);
   const { response: redirect } = await call(click, { expect: [307] });
-  const landing = new URL(redirect.headers.get("location"));
+  const landing = demoDestination(redirect.headers.get("location"), urls.store, "/signup");
   const handoffToken = landing.searchParams.get("refref_handoff");
   check(handoffToken, "The redirect carries no handoff.");
-  ok(`307 to ${landing.origin}${landing.pathname} with a handoff`);
+  await call(landing);
+  ok("the issued 307 opens the local signup page");
   // The landing script of the page does this exchange in a browser.
   const { body: capture } = await call(
     `${urls.api}/v1/capture`,
@@ -141,9 +140,7 @@ async function main() {
     "Sam",
     `refref_handle=${encodeURIComponent(capture.handle)}`,
   );
-  ok(
-    `participant individual:${referee.id} signed up; the signup identifies the handle`,
-  );
+  ok("referee signed up with the handle");
 
   step("Referee: a purchase (Pro plan, USD 29.99)");
   const { body: purchase } = await call(
@@ -153,7 +150,7 @@ async function main() {
       { Cookie: referee.session },
     ),
   );
-  ok(`purchase Event ${purchase.eventId} (${purchase.invoiceId})`);
+  ok("purchase Event recorded");
 
   step("Result: the referral and the Reward, from the /v1 API");
   // RefRef names each participant by the external ID that the store sent.
@@ -176,9 +173,7 @@ async function main() {
     referral.referrerParticipantId === ids.referrer,
     "The referral names another referrer.",
   );
-  ok(
-    `referral ${referral.id}: ${ids.referrer} referred ${ids.referee} (touch kind ${referral.touchKind})`,
-  );
+  ok("referral belongs to the expected referrer");
   const reward = await eventually("the Reward of the purchase", async () => {
     const { rewards } = await v1(`/rewards?projectId=${projectId}`);
     return rewards.find((row) => row.eventId === purchase.eventId);
@@ -191,15 +186,14 @@ async function main() {
   // The demo Program pays its referrer 20% of each sale: 20% of 2999 is 600.
   check(
     reward.money?.amountMinor === "600" && reward.money.currency === "USD",
-    `The Reward amount is ${JSON.stringify(reward.money)}, not USD 6.00.`,
+    "The Reward is not USD 6.00.",
   );
-  ok(
-    `Reward ${reward.id}: ${reward.benefitKind}, USD 6.00 (20% of 29.99) for the referrer; delivery ${reward.delivery.method}, ${reward.delivery.status}`,
-  );
+  ok("USD 6.00 (20% of 29.99) rewarded to the referrer");
   console.log("\nDemo check passed.");
 }
 
 main().catch((error) => {
-  console.error(`\nDemo check failed: ${error.message}`);
+  const status = /^Unexpected HTTP status [1-5][0-9]{2}$/.test(error?.message) ? error.message : "step failed";
+  console.error(`Demo check failed: ${status}`);
   process.exitCode = 1;
 });

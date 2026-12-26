@@ -52,7 +52,8 @@ CORS reflects every origin and allows no credentials, because browsers call the 
 | `NODE_ENV`                      | `development`           | `development`, `test`, or `production`                                                                                                                                                                                     |
 | `REFERRAL_HOST_URL`             | `http://localhost:3002` | The redirect service: the origin of the share links of the Widget                                                                                                                                                          |
 | `TRUST_PROXY`                   | `false`                 | `true` behind a reverse proxy: the client IP comes from the forwarding headers                                                                                                                                             |
-| `WEBHOOK_ALLOW_PRIVATE_TARGETS` | `false`                 | Lets a webhook endpoint use an http URL or a private address; production refuses `true`                                                                                                                                    |
+| `WEBHOOK_ALLOWED_ORIGINS` | (none) | Comma-separated HTTPS origins allowed for both creation and delivery. Keep Core and API in sync. |
+| `WEBHOOK_ALLOW_PRIVATE_TARGETS` | `false` | Isolated demo only, never production; does not replace the origin allowlist. |
 | The auth variables of core      |                         | `CORE_URL`, `APP_URL`, `AUTH_APP_URL`, `TRUSTED_ORIGINS`, `AUTH_COOKIE_SAME_SITE`, `BETTER_AUTH_SECRET`, `ENABLE_PASSWORD_AUTH`, `ENABLED_SOCIAL_AUTH`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`: use the values of core |
 
 The API writes JSON log lines to stdout with the Fastify (pino) logger. A request line has the path without its query string.
@@ -69,7 +70,8 @@ pnpm -F @refref/api build && pnpm -F @refref/api start
 pnpm -F @refref/api type:check
 pnpm -F @refref/api lint
 pnpm -F @refref/api test:run
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/refref_test pnpm -F @refref/api test:db
+# In the disposable test runner only (packages/coredb/README.md):
+pnpm -F @refref/api test:db
 ```
 
 `test:run` runs the unit tests on a mock database, with the OpenAPI contract test: it compares `openapi.yaml` with the registered routes, the Zod contracts, and real responses. `test:db` runs the request limits and the Widget token checks on PostgreSQL.

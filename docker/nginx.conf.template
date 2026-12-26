@@ -4,6 +4,10 @@
 # reads the path.
 server {
   listen ${PORT};
+  access_log off;
+  error_log /dev/null emerg;
+  add_header Referrer-Policy no-referrer always;
+  add_header X-Content-Type-Options nosniff always;
   root /usr/share/nginx/html/${APP};
 
   location / {
@@ -13,5 +17,7 @@ server {
   # The file names of a build hold a content hash; `index.html` does not.
   location = /index.html {
     add_header Cache-Control "no-cache";
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Content-Type-Options nosniff always;
   }
 }

@@ -2,7 +2,7 @@
 
 RefRef runs referral and loyalty programs for your product. Your backend sends RefRef its signups and purchases. RefRef decides which referral each one belongs to, earns the Rewards that your Program defines, and tells your product about them.
 
-This repository is the **core edition** of RefRef: the open-source engine, its APIs, the Console, the Referral Widget, and a demo store. You can run it on your machine with one command and read how a referral is decided.
+This integration branch starts from the self-hosted **core edition**. Use an admitted build and disposable infrastructure. Do not install the original lock, reuse a live database or treat this branch as a released distribution.
 
 [Website](https://refref.ai) · [Documentation](https://refref.ai/docs) · [Concepts](docs/concepts.md)
 
@@ -21,7 +21,7 @@ This repository is the **core edition** of RefRef: the open-source engine, its A
 
 ## Core edition and RefRef Cloud
 
-The core edition is a complete referral engine that you host yourself. [RefRef Cloud](https://refref.ai) is the hosted product. It adds features that this repository does not contain:
+The table compares upstream Core with its hosted product, **not** feature gates for this fork. This fork has its own mail transports and separate Better Auth SDKs. RefRef Cloud is not the mail relay.
 
 | Area                  | Only in RefRef Cloud                                                        |
 | --------------------- | --------------------------------------------------------------------------- |
@@ -68,15 +68,19 @@ flowchart LR
 
 The API and core call the same services of [`packages/referral`](packages/referral), so each rule lives in one place. The API stores a fact and answers at once. The referral worker in core then decides attribution, earns Rewards, applies adjustments, and sends webhooks.
 
-## Quick start with Docker
+## Local setup and isolated demo
 
-You need Docker with Compose. Clone this repository, then run this command in its folder:
+Use the Node version from `.node-version` and the package manager pinned in `package.json`. Run the supply verifier **outside the checkout** against the exact export, signed `/admission` bundle, platform and offline store. A missing, stale or incomplete admission stops preparation. Do not use a network install, Corepack fallback or an unverified runtime.
+
+Private and demo profiles have separate credentials and Compose projects. Run `node scripts/dev.mjs init` for private files under `.local` (including `credentials.txt`); never expose this directory to a build or commit it. [PostgreSQL](packages/coredb/README.md) and [Core](apps/core/README.md) describe migrations, role separation and the mail file. Never use demo setup on a private installation.
+
+After admission, `node scripts/dev.mjs init-demo` creates `.local/demo.env` (0600). Keep the original file with that disposable project. Supply `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` for preloaded approved images and `REFREF_DEMO_MAIL_FILE` for an isolated receiver. Use a clean environment with no inherited Compose options or overriding credentials:
 
 ```bash
-docker compose up --build
+docker compose --env-file .local/demo.env -p refref-demo -f docker-compose.yml --profile demo up --no-build --pull never
 ```
 
-The first build takes a few minutes. The stack starts PostgreSQL 16, applies the migrations, prepares the demo, and starts every service:
+The demo uses loopback HTTP ports, not a published PostgreSQL port:
 
 | Service          | URL                   | What it is                                    |
 | ---------------- | --------------------- | --------------------------------------------- |
@@ -88,7 +92,7 @@ The first build takes a few minutes. The stack starts PostgreSQL 16, applies the
 | Assets           | http://localhost:3005 | The landing script and the Widget bundle      |
 | Auth app         | http://localhost:3006 | Sign-in and sign-up                           |
 
-If port 5432 is in use on your machine, set another host port for PostgreSQL: `POSTGRES_PORT=5434 docker compose up --build`. The other ports are fixed, because the browser apps are built with them.
+These ports must be free. Do not expose the demo to a shared network.
 
 ### See a referral and a Reward
 
@@ -98,61 +102,35 @@ The demo setup creates a Console user, the ACME Project with a Live API key and 
 2. On the dashboard, open the Referral Widget and copy the share link.
 3. Open the share link in a private window. The redirect service records the click and opens the signup page of the store. Sign up as a second user. This user is the referee.
 4. Buy a plan as the second user.
-5. Open the Console at http://localhost:3000 and sign in with `demo@example.com` and the password `refref-demo-password`. The ACME Project shows the referral and the Reward of the referrer. The Widget of the first user shows them too.
+5. Sign in at http://localhost:3000 with `demo@refref.invalid` (or `REFREF_DEMO_EMAIL`) and the `REFREF_DEMO_PASSWORD` in the private demo file. Compare the referral and Reward in the Console with the first user’s Widget.
 
 To do the same steps with a script, run the demo check while the stack runs (Node 24, no install):
 
 ```bash
-node scripts/demo-check.mjs
+node --env-file=.local/demo.env scripts/demo-check.mjs
 ```
 
 It signs up a referrer and a referee in the demo store, opens the share link, sends a purchase, and reads the referral and the earned Reward from the `/v1` API.
 
-### Your own Console account
+### Accounts and shutdown
 
-Sign up at http://localhost:3006/sign-up. The core edition sends no email: core writes each email to its log. Open the verification link from the log:
+When signup is enabled, verify an account using the configured mail receiver. Do not search logs for links or use public mail services in a demo. Stop with the same project and inputs, replacing `up --no-build --pull never` with `down`. Preserve the volumes and all credentials together. Only destroy volumes for an intentionally discarded demo.
 
-```bash
-docker compose logs core | grep "Email not sent"
-```
+### Optional private billing link
 
-Your account gets its own Workspace. Create a Project and a Program there, and a Workspace API key on the Developers page.
-
-### Stop and reset
-
-```bash
-docker compose down      # stop; the database stays
-docker compose down -v   # stop and delete the database
-```
-
-The secrets in [`docker-compose.yml`](docker-compose.yml) are defaults for a local run. Change each value that has a "CHANGE THIS" comment before another person can reach the services.
-
+No billing network is needed for standalone use. On the isolated test engine, `node scripts/billing-network.mjs <bridge-id> [approved-container-id ...]` verifies the exact internal bridge and membership. Use only its successful result for `REFREF_BILLING_NETWORK`, recheck membership and enforce interface filtering outside the containers. Never attach a live network for tests. The `docker-compose.referrals.yml` overlay adds only the gateway. Port 8080 is internal: it forwards keyed JSON POSTs for `/tracking/v1/referrals/resolve` and `/tracking/v1/track/purchase`, with no path rewriting. This neither grants a key nor enables the partner domain by itself. Do not route billing traffic until the API, isolation and settlement checks pass.
 ## Local development with pnpm
 
-You need Node.js 24 and pnpm 11 (`corepack enable` installs the pnpm version of `package.json`).
+Work only in an admitted offline workspace. `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` require the independent verifier in the isolated worker. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
+
+For source development without Docker, reserve the local ports and use a **new disposable** PostgreSQL 16 cluster on loopback with durability enabled and separate migration and application users. Use `pnpm db:migrate` only with the migration URL of this empty database. Switch to the application role before starting services. Provide application-specific settings from each `.env.example`, the same explicit origins for both SPAs and their servers, a new auth secret, an isolated mail receiver and the desired sign-in policy. Use the same terminal environment across restarts; never share test secrets with production.
 
 ```bash
-pnpm install
-
-# PostgreSQL 16 from the compose file, on localhost:5432.
-docker compose up -d postgres
-
-# The environment of each server; the defaults work for a local run.
-cp apps/core/.env.example apps/core/.env
-cp apps/api/.env.example apps/api/.env
-cp apps/refer/.env.example apps/refer/.env
-cp apps/acme/.env.example apps/acme/.env.local
-
-# The schema and the demo (the same setup as the Docker stack).
-export DATABASE_URL=postgres://postgres:postgres@localhost:5432/refref
-pnpm db:migrate
-pnpm demo:setup
-
-# Every app in watch mode, on the ports of the table above.
-pnpm dev
+pnpm dev --filter=@refref/core --filter=@refref/api --filter=@refref/refer --filter=@refref/auth --filter=@refref/webapp --filter=@refref/assets
+# Stop dev first. Preview the built Console without the demo store.
+pnpm -F @refref/webapp build
+pnpm -F @refref/webapp preview
 ```
-
-The Console and the auth app need no `.env` file: their defaults are the local ports. `pnpm demo:setup` is repeatable. `node scripts/demo-check.mjs` works against this setup too.
 
 | Command             | Result                                                     |
 | ------------------- | ---------------------------------------------------------- |
@@ -213,18 +191,8 @@ pnpm lint
 pnpm test:run
 ```
 
-The database tests run the engine, the schema guards, Better Auth, and the HTTP routes on a real PostgreSQL 16 or later. They need a disposable local server with `fsync` off (never the database of your data) and an existing database on it:
-
-```bash
-docker run -d --name refref-test-db -p 5433:5432 -e POSTGRES_PASSWORD=postgres \
-  postgres:16 -c fsync=off -c full_page_writes=off
-docker exec refref-test-db createdb -U postgres refref_test
-
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/refref_test pnpm test:db
-```
-
-The harness creates its own databases next to `refref_test` and drops them afterwards ([test databases](packages/coredb/README.md#test-databases)). Each package README lists its own commands.
+Use only the [disposable PostgreSQL 16 test stack](packages/coredb/README.md#test-databases) for database tests. The runner receives a separate test role and checks the target before creating or deleting any test databases. Do not override `TEST_DATABASE_URL` with an application URL.
 
 ## License
 
-The repository is licensed under the [GNU Affero General Public License v3.0](LICENSE). The Better Auth plugin in [`packages/refref-better-auth`](packages/refref-better-auth) is licensed under the [MIT License](packages/refref-better-auth/LICENSE), so that you can use it in a product with any license.
+The repository is licensed under the [GNU Affero General Public License v3.0](LICENSE). The [Core](packages/refref-better-auth/LICENSE) and [classic](packages/classic-better-auth/package.json) Better Auth SDKs declare MIT. Preserve the licenses of any other code you distribute.

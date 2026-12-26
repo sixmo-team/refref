@@ -91,9 +91,10 @@ async function exchange(authority, action, scope, extra) {
 
 /** The provisioner owns cleanup on disconnect/TTL as well as explicit release. */
 export async function withIsolation(options, run) {
-  const { project, mail, webhook: enabled } = options;
+  const { project, mail, webhook: enabled, profile = "private" } = options;
   if (!/^[a-z][a-z0-9-]{1,23}-[0-9a-f-]{36}$/.test(project) || !uuid.test(project.slice(-36)) ||
       !["off", "smtp"].includes(mail) || typeof enabled !== "boolean" ||
+      !["private", "signup"].includes(profile) || (profile === "signup" && mail !== "smtp") ||
       (options.smtpPort !== undefined && (mail === "off" || !smtp.ports.includes(options.smtpPort))))
     throw new Error("Invalid isolation request");
   const root = lstatSync(guardRoot);
@@ -105,7 +106,7 @@ export async function withIsolation(options, run) {
     sockets.add(stat.ino);
   }
   requireEvidence(sockets.size === 3);
-  const scope = { project, lease: randomUUID(), mail, webhook: enabled,
+  const scope = { project, lease: randomUUID(), mail, webhook: enabled, profile,
     smtpPort: mail === "smtp" ? options.smtpPort ?? 465 : null };
   const trace = async () => {
     const [enforcement, observation] = await Promise.all([
@@ -120,6 +121,10 @@ export async function withIsolation(options, run) {
     requireEvidence(watching.sensor === "on" && watching.lost === 0);
     const started = await exchange("stand", "start", scope);
     requireEvidence(started.admitted === true && started.fresh === true && started.durable === true);
+    // The signup fixture uses separate admitted SPA/server builds, not a
+    // flag override in the closed private image.
+    requireEvidence(started.profile === profile && started.DISABLE_SIGN_UP === String(profile === "private") &&
+      started.VITE_DISABLE_SIGN_UP === started.DISABLE_SIGN_UP);
     const origins = Object.fromEntries(localServices.map(name => [name, `https://${name}.refref.test:4310`]));
     const caFile = `${guardRoot}/${scope.lease}/ca.pem`;
     requireEvidence(new X509Certificate(readFileSync(caFile)).ca);

@@ -1,0 +1,9 @@
+services:
+  backend:
+    environment:
+      REFREF_MAIL_FILE: /run/secrets/refref-mail.json
+    secrets:
+      - { source: refref_mail, target: refref-mail.json }
+secrets:
+  refref_mail:
+    file: ${REFREF_MAIL_FILE:?one admitted 0400 Core mail profile required}

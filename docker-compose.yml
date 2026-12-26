@@ -1,204 +1,183 @@
-# A local RefRef: PostgreSQL, the services, and a demo store.
-#
-#   docker compose up --build
-#
-# Then open the demo store at http://localhost:3003 and the Console at
-# http://localhost:3000 (README.md, "Quick start"). Every value below is a
-# default for a local run. The services listen on the ports that the browser
-# apps were built with, so only the host port of PostgreSQL can change:
-#
-#   POSTGRES_PORT=5434 docker compose up --build
-
-name: refref
+# Separate opt-in demonstration. Use an isolated project and admitted images.
+name: refref-demo
 
 x-workspace: &workspace
-  image: refref-workspace:local
+  image: local/refref-demo@sha256:${REFREF_DEMO_SHA256:?admitted demo workspace required}
+  profiles: [demo]
+  pull_policy: never
+  restart: "no"
   init: true
-  restart: unless-stopped
+  user: "1000:1000"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  mem_limit: 512m
+  memswap_limit: 512m
+  cpus: 1
+  logging: { driver: local, options: { max-size: 5m, max-file: "2" } }
 
 x-web: &web
-  image: refref-web:local
-  restart: unless-stopped
+  profiles: [demo]
+  image: local/refref-demo-web@sha256:${REFREF_DEMO_WEB_SHA256:?admitted demo nginx required}
+  pull_policy: never
+  restart: "no"
+  security_opt: [no-new-privileges:true]
+  mem_limit: 96m
+  pids_limit: 64
 
-x-database-url: &database-url postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/refref
-
-# The environment of core, the API, and the demo setup. The servers listen on
-# 0.0.0.0 by default.
+x-database-url: &database-url postgres://refref_demo:${REFREF_DEMO_DB:?fresh demo app password required}@postgres:5432/refref_demo
 x-server-environment: &server-environment
+  NODE_ENV: development
   DATABASE_URL: *database-url
-  LOG_LEVEL: ${LOG_LEVEL:-info}
-  # The origins that a browser uses.
   CORE_URL: http://localhost:3004
   APP_URL: http://localhost:3000
   AUTH_APP_URL: http://localhost:3006
   REFERRAL_HOST_URL: http://localhost:3002
-  # CHANGE THIS for anything other than a local run: it signs the sessions.
-  # Generate one with: openssl rand -base64 32
-  BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-change-me-local-development-secret}
-  # Lets a webhook endpoint use http and a private address, such as the
-  # demo store at http://acme:3003/refref/webhook. For a local run only.
+  ENABLE_PASSWORD_AUTH: "true"
+  ENABLED_SOCIAL_AUTH: ""
+  DISABLE_SIGN_UP: "false"
+  ENABLE_MAGIC_LINK_AUTH: "false"
+  BETTER_AUTH_SECRET: ${REFREF_DEMO_AUTH_SECRET:?fresh demo auth secret required}
+  BETTER_AUTH_TELEMETRY: "false"
   WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
+  WEBHOOK_ALLOWED_ORIGINS: http://acme:3003
 
-# The demo credentials: the demo setup stores them and the demo store uses
-# them. CHANGE THESE for anything other than a local run (each one has at
-# least 32 characters).
-x-demo-api-key: &demo-api-key ${REFREF_DEMO_API_KEY:-refref-demo-api-key-for-local-use-only}
-x-demo-client-secret: &demo-client-secret ${REFREF_DEMO_CLIENT_SECRET:-refref-demo-client-secret-for-local-use-only}
+x-demo-api-key: &demo-api-key ${REFREF_DEMO_API_KEY:?fresh demo API key required}
+x-demo-client-secret: &demo-client-secret ${REFREF_DEMO_CLIENT_SECRET:?fresh demo client secret required}
 
 services:
   postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
+    profiles: [demo]
+    image: postgres:16-alpine@sha256:${REFREF_POSTGRES_SHA256:?admitted PG16 digest required}
+    pull_policy: never
+    restart: "no"
+    user: postgres
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
     environment:
-      POSTGRES_USER: postgres
-      # CHANGE THIS for anything other than a local run.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: refref
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      POSTGRES_USER: refref_demo_admin
+      POSTGRES_PASSWORD: ${REFREF_DEMO_ADMIN:?fresh demo admin password required}
+      POSTGRES_DB: refref_demo
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+      REFREF_DEMO_ID: ${REFREF_DEMO_ID:?demo UUID required}
+      REFREF_DEMO_DB: ${REFREF_DEMO_DB:?fresh demo app password required}
+      REFREF_DEMO_MIGRATOR: ${REFREF_DEMO_MIGRATOR:?fresh demo migrator password required}
+    command: [postgres, -c, log_min_error_statement=panic, -c, log_statement=none, -c, log_error_verbosity=terse]
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=4m,uid=70,gid=70,mode=0770
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./infra/demo-init.sh:/docker-entrypoint-initdb.d/99-refref.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d refref"]
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, refref_demo, -d, refref_demo]
       interval: 2s
       timeout: 5s
       retries: 30
 
-  # One-shot: applies the migrations of packages/coredb (0000_baseline and
-  # 0001_guards). This service builds the image that the other workspace
-  # services run.
   migrate:
     <<: *workspace
-    build:
-      context: .
-      target: workspace
-    restart: "no"
-    command: ["pnpm", "db:migrate"]
+    working_dir: /repo/packages/coredb
+    command: [node, scripts/migrate.mjs, --demo]
     environment:
-      DATABASE_URL: *database-url
+      REFREF_DEMO_ID: ${REFREF_DEMO_ID:?demo UUID required}
+      REFREF_DEMO_MIGRATOR: ${REFREF_DEMO_MIGRATOR:?fresh demo migrator password required}
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
 
-  # One-shot: the demo user, and the ACME Project with its referral Program,
-  # API key, and client secret (apps/core/scripts/demo-setup.ts).
   demo-setup:
     <<: *workspace
-    restart: "no"
-    command: ["pnpm", "demo:setup"]
+    command: [pnpm, demo:setup]
     environment:
       <<: *server-environment
-      # The Console account of the demo. CHANGE THE PASSWORD for anything
-      # other than a local run.
-      REFREF_DEMO_EMAIL: ${REFREF_DEMO_EMAIL:-demo@example.com}
-      REFREF_DEMO_PASSWORD: ${REFREF_DEMO_PASSWORD:-refref-demo-password}
+      REFREF_DEMO_ID: ${REFREF_DEMO_ID:?demo UUID required}
+      REFREF_DEMO_EMAIL: ${REFREF_DEMO_EMAIL:-demo@refref.invalid}
+      REFREF_DEMO_PASSWORD: ${REFREF_DEMO_PASSWORD:?fresh demo owner password required}
       REFREF_SEED_API_KEY: *demo-api-key
       REFREF_SEED_CLIENT_SECRET: *demo-client-secret
       REFREF_SEED_LANDING_URL: http://localhost:3003/signup
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      migrate: { condition: service_completed_successfully }
 
-  # Better Auth, the Console API, and the referral worker.
   core:
     <<: *workspace
     working_dir: /repo/apps/core
-    command: ["node", "dist/index.js"]
+    command: [node, dist/index.js]
     environment:
       <<: *server-environment
       PORT: 3004
       REFERRAL_WORKER_ENABLED: "true"
-    ports:
-      - "3004:3004"
+      REFREF_MAIL_FILE: /run/secrets/refref-mail.json
+    secrets:
+      - { source: demo_mail, target: refref-mail.json }
+    ports: ["127.0.0.1:3004:3004"]
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      demo-setup: { condition: service_completed_successfully }
 
-  # The product API (`/v1`).
   api:
     <<: *workspace
     working_dir: /repo/apps/api
-    command: ["node", "dist/index.js"]
+    command: [node, dist/index.js]
     environment:
       <<: *server-environment
       PORT: 3001
-    ports:
-      - "3001:3001"
+    ports: ["127.0.0.1:3001:3001"]
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      demo-setup: { condition: service_completed_successfully }
 
-  # The redirect service of share links.
   refer:
     <<: *workspace
     working_dir: /repo/apps/refer
-    command: ["node", "dist/index.js"]
+    command: [node, dist/index.js]
     environment:
       DATABASE_URL: *database-url
       PORT: 3002
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-    ports:
-      - "3002:3002"
+    ports: ["127.0.0.1:3002:3002"]
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      demo-setup: { condition: service_completed_successfully }
 
-  # The browser bundles: the landing script and the Referral Widget.
   assets:
     <<: *workspace
     working_dir: /repo/apps/assets
-    command: ["node", "src/server.ts"]
-    environment:
-      PORT: 3005
-    ports:
-      - "3005:3005"
+    command: [node, src/server.ts]
+    environment: { PORT: 3005 }
+    ports: ["127.0.0.1:3005:3005"]
 
-  # The demo store.
   acme:
     <<: *workspace
     working_dir: /repo/apps/acme
-    command: ["pnpm", "exec", "next", "start", "--port", "3003"]
+    command: [pnpm, exec, next, start, --port, "3003"]
     environment:
       HOSTNAME: 0.0.0.0
+      NEXT_TELEMETRY_DISABLED: "1"
       REFREF_PROJECT_ID: prj_refref_demo
       REFREF_PROGRAM_ID: prg_refref_demo
       REFREF_API_KEY: *demo-api-key
       REFREF_CLIENT_SECRET: *demo-client-secret
-      # Server calls go over the compose network; the browser uses localhost.
       REFREF_API_URL: http://api:3001
-    ports:
-      - "3003:3003"
+    ports: ["127.0.0.1:3003:3003"]
     depends_on:
-      demo-setup:
-        condition: service_completed_successfully
-      api:
-        condition: service_started
+      demo-setup: { condition: service_completed_successfully }
+      api: { condition: service_started }
 
-  # The Console: static files with an index fallback.
   console:
     <<: *web
-    build:
-      context: .
-      target: web
-    environment:
-      APP: console
-      PORT: 3000
-    ports:
-      - "3000:3000"
-    depends_on:
-      - core
+    environment: { APP: console, PORT: 3000 }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [core]
 
-  # The auth app: sign-in, sign-up, and the pages of email links.
   auth:
     <<: *web
-    environment:
-      APP: auth
-      PORT: 3006
-    ports:
-      - "3006:3006"
-    depends_on:
-      - core
-      - console
+    environment: { APP: auth, PORT: 3006 }
+    ports: ["127.0.0.1:3006:3006"]
+    depends_on: [core, console]
 
+networks:
+  default:
+    internal: true
 volumes:
   postgres-data:
+secrets:
+  demo_mail:
+    file: ${REFREF_DEMO_MAIL_FILE:?isolated SMTP profile required}

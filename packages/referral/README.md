@@ -104,9 +104,8 @@ pnpm -F @refref/referral lint
 pnpm -F @refref/referral test:run   # unit tests, no database
 ```
 
-The database tests in `test/` run the services on PostgreSQL 16 or later, with the migrations of `@refref/coredb`. They need a disposable local server and a database that exists; the harness creates its own databases beside it and drops them afterwards. See the test section of the [`@refref/coredb` README](../coredb/README.md) for the requirements of the server.
+Run the database tests only in the [disposable PostgreSQL 16 runner](../coredb/README.md#test-databases). It provides a separate URL; never point the harness at an existing installation.
 
 ```bash
-export TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/refref_test
 pnpm -F @refref/referral test:db
 ```

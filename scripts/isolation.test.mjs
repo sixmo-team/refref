@@ -59,5 +59,8 @@ test("a blocked vendor attempt, unapproved port or profile crossing is still a f
 test("no application code runs with an invalid project or missing external guard", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
+  for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }]) {
+    await assert.rejects(withIsolation({ ...options, ...change }, () => { started = true; }), /invalid isolation request/i);
+  }
   assert.equal(started, false);
 });

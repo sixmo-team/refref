@@ -1,0 +1,17 @@
+# Attach only after checking the exact provisioned, internal bridge and the
+# independent per-interface firewall. No external network in the default stack.
+services:
+  gateway:
+    networks:
+      refref-billing:
+        aliases: [refref-gateway]
+    configs:
+      - source: billing-routes
+        target: /etc/nginx/refref-billing/routes.conf
+configs:
+  billing-routes:
+    file: ./infra/nginx-billing.conf
+networks:
+  refref-billing:
+    external: true
+    name: ${REFREF_BILLING_NETWORK:?explicit checked internal billing bridge required}
