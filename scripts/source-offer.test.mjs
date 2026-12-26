@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkSourceOffer } from "./source-offer.mjs";
+import { checkSourceDownload, checkSourceOffer, observeSourceDownload, verifySourceEvidence } from "./source-offer.mjs";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 const font = "packages/ui/src/styles/fonts/Example.woff2";
@@ -35,7 +37,7 @@ function release(t, change = {}) {
     sha256: digest(original), notices: digest(source["THIRD_PARTY_NOTICES"]) };
   const validate = (overrides = {}, data = original) =>
     checkSourceOffer(cwd, { commit, tree }, { ...reviewed, ...overrides }, data);
-  return { validate, files, bundle, original };
+  return { validate, files, bundle, original, reviewed, cwd, candidate: { commit, tree, revision: "T" } };
 }
 
 test("sourceOffer: only the reviewed bytes of this release, not a generic upstream or a worktree", t => {
@@ -59,4 +61,95 @@ test("sourceOffer: do not distribute credential files or omit a notice even in a
     assert.throws(() => validate(), /Non-distributable/);
   }
   assert.throws(() => release(t, { THIRD_PARTY_NOTICES: "a generic OFL statement" }).validate(), /Missing font notice/);
+});
+
+test("sourceOffer: anonymous GET must return the entire reviewed archive directly", async t => {
+  const { cwd, candidate, reviewed, original } = release(t);
+  const requests = [];
+  let reply;
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, path: req.url, headers: req.headers });
+    const [status, headers, body] = reply;
+    res.writeHead(status, headers);
+    res.end(body);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const host = `127.0.0.1:${server.address().port}`;
+  const origin = `http://${host}`;
+  const approval = Buffer.from(JSON.stringify({ ...reviewed, origin }));
+  const observe = (target = origin, review = approval) => observeSourceDownload(cwd, candidate, review, target);
+
+  for (const change of [{ origin: `${origin}/other` }, { path: `${reviewed.path}?token=x` },
+    { origin: `http://guest@${host}` }, { origin: `http://${host}#other` }]) {
+    const review = Buffer.from(JSON.stringify({ ...reviewed, origin, ...change }));
+    await assert.rejects(observe(change.origin ?? origin, review), /target|release/);
+  }
+  await assert.rejects(observe(origin, Buffer.from(JSON.stringify({ ...reviewed, origin: "https://app.refref.test:4310" }))), /target/);
+  assert.equal(requests.length, 0);
+
+  reply = [200, {}, original];
+  const { bytes, downloaded } = await observe();
+  assert.deepEqual(downloaded, original);
+  assert.deepEqual(JSON.parse(bytes), {
+    kind: "source-download", ...candidate, origin, path: reviewed.path, url: origin + reviewed.path,
+    method: "GET", status: 200, redirected: false, credentials: "omit", challenged: false,
+    byteLength: original.length, sha256: reviewed.sha256, approvalSha256: digest(approval),
+  });
+  const changed = Buffer.from(original);
+  changed[512] ^= 1;
+  const failures = [
+    [404, {}, original], [401, { "www-authenticate": "Basic" }, original],
+    [200, { "www-authenticate": "Basic" }, original], [302, { location: "/login" }, original],
+    [206, {}, original], [200, { "content-range": `bytes 0-${original.length - 1}/*` }, original],
+    [200, {}, original.subarray(512)], [200, {}, changed], [200, {}, Buffer.concat([original, original])],
+  ];
+  for (reply of failures) await assert.rejects(observe(), /anonymous GET|Downloaded source/);
+  assert.equal(requests.length, failures.length + 1);
+  for (const request of requests) {
+    assert.equal(request.method, "GET");
+    assert.equal(request.path, reviewed.path);
+    assert.equal(request.headers.host, host);
+    for (const name of ["authorization", "cookie", "proxy-authorization", "range", "x-api-key"])
+      assert.equal(request.headers[name], undefined);
+  }
+});
+
+test("sourceOffer: an independent signed observation must bind the candidate, review, request and retained bytes", t => {
+  const { cwd, candidate, reviewed, original } = release(t);
+  const origin = "https://app.refref.test:4310";
+  const approval = Buffer.from(JSON.stringify({ ...reviewed, origin }));
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const receipt = {
+    kind: "source-download", ...candidate, origin, path: reviewed.path, url: origin + reviewed.path,
+    method: "GET", status: 200, redirected: false, credentials: "omit", challenged: false,
+    byteLength: original.length, sha256: reviewed.sha256, approvalSha256: digest(approval),
+  };
+  function signed(doc, key = privateKey) {
+    const bytes = Buffer.from(JSON.stringify(doc));
+    return { bytes, signature: sign(null, bytes, key) };
+  }
+  const check = (envelope, body = original, review = approval) =>
+    checkSourceDownload(cwd, candidate, review, body, envelope, publicKey);
+  const good = signed(receipt);
+  check(good);
+  assert.throws(() => verifySourceEvidence(cwd, candidate), /mount/);
+  assert.throws(() => check(signed(reviewed)), /observation/);
+  assert.throws(() => check(signed(receipt, generateKeyPairSync("ed25519").privateKey)), /signature/);
+  assert.throws(() => check({ ...good, bytes: Buffer.concat([good.bytes, Buffer.from("\n")]) }), /signature/);
+  assert.throws(() => check(good, original.subarray(512)), /observation/);
+  assert.throws(() => check(good, original, Buffer.concat([approval, Buffer.from("\n")])), /observation/);
+  for (const change of [
+    { commit: "a".repeat(40) }, { tree: "b".repeat(40) }, { revision: "I" },
+    { origin: "https://auth.refref.test:4310" }, { path: "/source/latest.tar" }, { url: `${receipt.url}?key=x` },
+    { method: "HEAD" }, { status: 404 }, { status: 206 }, { credentials: "include" }, { challenged: true },
+    { redirected: true }, { byteLength: original.length - 1 }, { sha256: "a".repeat(64) }, { cookie: "session" },
+  ]) assert.throws(() => check(signed({ ...receipt, ...change })), /observation/);
+  const other = "http://127.0.0.1:4310";
+  const otherReview = Buffer.from(JSON.stringify({ ...reviewed, origin: other }));
+  assert.throws(() => check(signed({ ...receipt, origin: other, url: other + reviewed.path,
+    approvalSha256: digest(otherReview) }), original, otherReview), /target/);
+  const wrong = original.subarray(512);
+  assert.throws(() => check(signed({ ...receipt, byteLength: wrong.length, sha256: digest(wrong) }), wrong), /Downloaded source/);
 });
