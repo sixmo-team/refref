@@ -126,6 +126,42 @@ snapshots:
   return { root, directory, report, host, signed, check, source, versions, input, artifact, lock };
 }
 
+test('P08 and P09: reviewed consumer inputs and time evidence are separate from registry archives', t => {
+  const { directory, artifact, check, signed } = fixture(t);
+  const manifest = JSON.stringify({ revision: 'd'.repeat(40) });
+  for (const profile of ['operator', 'offer']) artifact(`consumers/p08-${profile}.json`, manifest);
+  artifact('transfer/time-basis.json', '{"observation":"synthetic"}');
+  assert.deepEqual(check(), []);
+  artifact('consumers/p08-hono.json', manifest);
+  assert.deepEqual(check(), ['incomplete signed consumer']);
+  for (const path of ['h/tsconfig.json', 'h/node_modules/tsx/package.json', 'm/src/config/partnerProgram.ts',
+    'h/packages/runtime/src/referrals/refref-client.ts', 'h/packages/runtime/src/referrals/pricing.ts',
+    'h/packages/runtime/src/billing/repository.ts', 'h/packages/runtime/src/payment-events/repository.ts',
+    'h/packages/runtime/src/payment-events/service.ts', 'h/packages/runtime/src/openbao/client.ts',
+    'h/packages/runtime/src/db/pool.ts']) artifact(`consumers/${path}`, 'independently reviewed');
+  const approved = signed();
+  assert.deepEqual(check(approved), []);
+  for (const path of ['consumers/p08-hono.json', 'consumers/h/packages/runtime/src/referrals/pricing.ts',
+    'consumers/m/src/config/partnerProgram.ts', 'transfer/time-basis.json']) {
+    const file = join(directory, path);
+    const original = readFileSync(file);
+    rmSync(file);
+    assert.deepEqual(check(approved), [path]);
+    writeFileSync(file, 'changed');
+    assert.deepEqual(check(approved), [path]);
+    writeFileSync(file, original);
+  }
+  artifact('consumers/h/.env.local', 'private');
+  assert.deepEqual(check(), ['consumer credentials']);
+});
+
+test('orphan consumer trees, arbitrary transfer mounts and manifests in npm archives are not admitted', t => {
+  for (const path of ['consumers/h/tsconfig.json', 'transfer/evidence.json', 'archives/p08-offer.json']) {
+    const { artifact, check } = fixture(t);
+    artifact(path, '{}');
+    assert.notDeepEqual(check(), []);
+  }
+});
 test('a peer auto-installed by pnpm must match the declared range; explicit dev peers take precedence', t => {
   const { check, input, lock } = fixture(t);
   const local = { name: 'local', peerDependencies: { esbuild: '^0.28.0', extra: '^1.0.0' },

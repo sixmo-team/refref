@@ -70,7 +70,7 @@ function compareTree(root, expected, bundle = false) {
       requireThat(!/[\x00-\x1f\\\ufffd]/.test(name), 'invalid path');
       if (bundle) {
         if (path === 'report.json' || path === 'report.sig') continue;
-        requireThat(/^(archives|images|sources|store|tools)(\/|$)/.test(path), 'unknown artifact');
+        requireThat(/^(archives|images|sources|store|tools|consumers|transfer)(\/|$)/.test(path), 'unknown artifact');
       } else {
         requireThat(!/^(?:\.git|\.superpowers|node_modules|\.npmrc|\.pnpmfile.*|pnpmfile.*|\.pnpm-store|\.gitmodules|patches|.*\.patch|.*\.diff|\.yarnrc.*|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i.test(name), 'unsupported checkout input');
         requireThat(!name.startsWith('.env') || name === '.env.example', 'environment file');
@@ -80,7 +80,7 @@ function compareTree(root, expected, bundle = false) {
       else {
         requireThat(entry.isFile() && missing.delete(path), path);
         const full = join(root, path);
-        requireThat(!bundle || path.startsWith('store/') || lstatSync(full).size > 0, 'empty artifact');
+        requireThat(!bundle || /^(?:store|consumers\/[hm])\//.test(path) || lstatSync(full).size > 0, 'empty artifact');
         const archive = bundle && /^archives\/([0-9a-f]{128})\.tgz$/.exec(path);
         requireThat(digest(full, archive?.[1]) === expected[path], path);
       }
@@ -314,6 +314,31 @@ function checkSources(report, versions, issued, expires) {
   }
 }
 
+// Evidence and consumer source are never dependency archives or runtime
+// credentials. Standalone RefRef needs neither optional rehearsal group.
+function rehearsalInputs(report) {
+  const allowed = new Set(['transfer/time-basis.json']);
+  const paths = Object.keys(report.artifacts);
+  for (const profile of ['operator', 'hono', 'offer']) {
+    const path = `consumers/p08-${profile}.json`;
+    if (!Object.hasOwn(report.artifacts, path)) continue;
+    const manifest = document(readFileSync(join(report.directory, path)));
+    requireThat(typeof manifest.revision === 'string' && /^[a-f0-9]{40}$/.test(manifest.revision), 'consumer revision');
+    allowed.add(path);
+  }
+  if (allowed.has('consumers/p08-hono.json')) {
+    for (const path of ['h/tsconfig.json', 'h/node_modules/tsx/package.json', 'm/src/config/partnerProgram.ts',
+      ...['referrals/refref-client', 'referrals/pricing', 'billing/repository', 'payment-events/repository',
+        'payment-events/service', 'openbao/client', 'db/pool'].map(name => `h/packages/runtime/src/${name}.ts`)])
+      requireThat(Object.hasOwn(report.artifacts, `consumers/${path}`), 'incomplete signed consumer');
+    for (const path of paths) {
+      if (!/^consumers\/[hm]\//.test(path)) continue;
+      requireThat(!/(?:^|\/)(?:\.env(?:\.|$)|\.npmrc$|\.git\/|secrets?\/)|\.(?:key|pem|p12)$/i.test(path), 'consumer credentials');
+      allowed.add(path);
+    }
+  }
+  return allowed;
+}
 function trustedHost() {
   const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').map(line => line.split(' '));
   const relevant = mounts.filter(row => row[4] === admission || row[4]?.startsWith(`${admission}/`));
@@ -346,8 +371,10 @@ export function checkAdmission(root, envelope, now, host) {
     compareTree(host.directory, report.artifacts, true);
     const required = ['tools/node', 'tools/pnpm', ...policy.images.map(name => `images/${name}.oci.tar`), ...policy.sources.map(name => `sources/${name}.json`)];
     const paths = Object.keys(report.artifacts);
+    const rehearsal = rehearsalInputs(report);
     requireThat(required.every(path => paths.includes(path)) && paths.some(path => path.startsWith('store/')) &&
-      paths.every(path => path.startsWith('store/') || path.startsWith('archives/') || required.includes(path)), 'artifact inventory');
+      paths.every(path => path.startsWith('store/') || path.startsWith('archives/') || required.includes(path) ||
+        rehearsal.has(path)), 'artifact inventory');
     requireThat(digest(host.nodePath) === report.artifacts['tools/node'], 'Node executable');
     const versions = checkGraph(root, report);
     checkSources(report, versions, issued, expires);
