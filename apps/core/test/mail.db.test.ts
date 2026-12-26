@@ -1,6 +1,9 @@
 import { once, EventEmitter } from "node:events";
+import type { ClientRequest } from "node:http";
+import https from "node:https";
 import { createRequire } from "node:module";
 import type * as SES from "@aws-sdk/client-sesv2";
+import { Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { schema, type DBType } from "@refref/coredb";
 import { eq } from "drizzle-orm";
@@ -71,7 +74,7 @@ it("returns before delivery, drains before close and never emits sensitive diagn
 });
 
 async function withMailbox(
-  transport: "smtp" | "postbox",
+  transport: "smtp" | "postbox" | "resend",
   run: (mail: MailConfig, messages: string[], recipients: () => string[]) => Promise<void>,
 ) {
   if (transport === "smtp")
@@ -79,9 +82,31 @@ async function withMailbox(
       run(relay.mail, relay.messages, () =>
         relay.envelope.filter((line) => line.startsWith("RCPT")).map((line) => line.slice(9, -1))),
     );
-  const { SESv2Client, SendEmailCommand } = createRequire(import.meta.url)("@aws-sdk/client-sesv2") as typeof SES;
   const messages: string[] = [];
   const recipients: string[] = [];
+  if (transport === "resend") {
+    const mail = parseMail({
+      destination: { transport, host: "api.resend.com", address: "192.0.2.10", port: 443, tls: "https" },
+      settings: {
+        REFREF_MAIL_TRANSPORT: transport, REFREF_RESEND_FROM: "sender@example.test", REFREF_RESEND_API_KEY: "fixture-key",
+      },
+    });
+    const wire = vi.spyOn(https, "request").mockImplementation(() => new Writable({
+      write(chunk, _, done) {
+        const { to, html } = JSON.parse(chunk.toString());
+        recipients.push(...to);
+        messages.push(html);
+        done(new Error("resend-stop-before-transmission"));
+      },
+    }) as ClientRequest);
+    try {
+      await run(mail, messages, () => recipients);
+    } finally {
+      wire.mockRestore();
+    }
+    return;
+  }
+  const { SESv2Client, SendEmailCommand } = createRequire(import.meta.url)("@aws-sdk/client-sesv2") as typeof SES;
   const mail = parseMail({
     destination: { transport, host: "postbox.cloud.yandex.net", address: "192.0.2.10", port: 443, tls: "https" },
     settings: {
@@ -103,7 +128,7 @@ async function withMailbox(
   }
 }
 
-it.each(["smtp", "postbox"] as const)("%s capture: account lifecycle and invitation resend", async (transport) => {
+it.each(["smtp", "postbox", "resend"] as const)("%s capture: account lifecycle and invitation resend", async (transport) => {
   await withMailbox(transport, async (mail, messages, recipients) => {
     const logs: string[] = [];
     const server = (closed: boolean) => buildApp({
@@ -211,9 +236,9 @@ it.each(["smtp", "postbox"] as const)("%s capture: account lifecycle and invitat
     } finally {
       await app.close();
     }
-    expect(logs.join(" ")).not.toMatch(/token=|@example\.test|synthetic-test-password|postbox-stop-before-transmission/);
+    expect(logs.join(" ")).not.toMatch(/token=|@example\.test|synthetic-test-password|fixture-key|stop-before-transmission/);
     expect(logs.filter(line => line.includes("Email delivery failed"))).toHaveLength(
-      transport === "postbox" ? messages.length : 0,
+      transport === "smtp" ? 0 : messages.length,
     );
   });
 });

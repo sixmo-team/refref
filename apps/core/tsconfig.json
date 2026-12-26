@@ -1,7 +1,7 @@
 {
   "extends": "@refref/typescript-config/node-app.json",
   "compilerOptions": {
-    "lib": ["ES2022"],
+    "lib": ["ES2024"],
     "noEmit": true
   },
   "include": ["src/**/*", "test/**/*", "scripts/**/*", "vitest.config.ts"],

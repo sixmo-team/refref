@@ -126,11 +126,11 @@ export default async function authRoutes(
       const userId = session.user.id;
       if (!(await verifiedPerson(fastify.db, userId)))
         return reply.code(403).send({ message: "Verified person required." });
-      const query = (resource === "workspaces" ? pageQuery : invitations).safeParse(request.query);
-      if (!query.success) return reply.code(400).send({ message: "Invalid page." });
-      const { limit, after } = query.data;
       const { workspace, workspaceMember: member, invitation } = schema;
-      if (!("organizationId" in query.data)) {
+      if (resource === "workspaces") {
+        const query = pageQuery.safeParse(request.query);
+        if (!query.success) return reply.code(400).send({ message: "Invalid page." });
+        const { limit, after } = query.data;
         if (!after) await auth.ensureDefaultOrganization(userId);
         const items = await fastify.db.select({ id: workspace.id, name: workspace.name,
           slug: workspace.slug, createdAt: workspace.createdAt, logo: workspace.logo })
@@ -139,7 +139,9 @@ export default async function authRoutes(
           .orderBy(workspace.id).limit(limit + 1);
         return page(userId, items, limit);
       }
-      const { organizationId, status } = query.data;
+      const query = invitations.safeParse(request.query);
+      if (!query.success) return reply.code(400).send({ message: "Invalid page." });
+      const { organizationId, status, limit, after } = query.data;
       return fastify.db.transaction(async tx => {
         const [actor] = await tx.select({ role: member.role }).from(member)
           .where(and(eq(member.userId, userId), eq(member.workspaceId, organizationId))).for("share");

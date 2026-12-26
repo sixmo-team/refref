@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import https from "node:https";
 import type { EmailSender } from "@refref/auth";
 import type { CoreEnv } from "./env.js";
-import { checkedSender } from "./mail.js";
+import { checkedSender, readMailReply } from "./mail.js";
 
 export function resendSender({ mail }: CoreEnv): EmailSender {
   if (mail.transport !== "resend") throw new Error("Resend is not configured");
@@ -41,12 +41,7 @@ export function resendSender({ mail }: CoreEnv): EmailSender {
       response.destroy();
       throw new Error("Resend rejected message");
     }
-    let payload = "";
-    for await (const chunk of response.setEncoding("utf8")) {
-      payload += chunk;
-      if (payload.length > 4096) throw new Error("Invalid Resend response");
-    }
-    const result = JSON.parse(payload);
+    const result = JSON.parse((await readMailReply(response)).toString("utf8"));
     if (typeof result?.id !== "string" || !result.id.trim() || result.error)
       throw new Error("Invalid Resend response");
   });

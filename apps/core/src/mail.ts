@@ -41,7 +41,7 @@ function hostname(value: string) {
 function mailbox(value: unknown): value is string {
   if (!text(value) || value.length > 254) return false;
   const at = value.indexOf("@");
-  return at > 0 && at <= 64 && /^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*$/i.test(value.slice(0, at)) &&
+  return at > 0 && at <= 64 && /^[a-z0-9_'+%-]+(?:\.[a-z0-9_'+%-]+)*$/i.test(value.slice(0, at)) &&
     hostname(value.slice(at + 1));
 }
 
@@ -114,7 +114,8 @@ export function parseMail(profile: unknown): MailConfig {
 
 export function readMailProfile(source: NodeJS.ProcessEnv): MailConfig {
   const file = source.REFREF_MAIL_FILE;
-  if (source.NODE_TLS_REJECT_UNAUTHORIZED === "0") invalid();
+  // Node's HTTP debug output can include Authorization and signed headers.
+  if (source.NODE_TLS_REJECT_UNAUTHORIZED === "0" || source.NODE_DEBUG) invalid();
   const capture = source.NODE_ENV === "test" && source.REFREF_MAIL_TRANSPORT === "capture";
   for (const name of Object.keys(source)) {
     if (/^(?:REFREF_(?:MAIL|SMTP|POSTBOX|RESEND)_|RESEND_API_KEY$|AWS_)/.test(name) &&
@@ -147,6 +148,18 @@ export function readMailDescriptor(file: unknown, operatorOriginal = false) {
     // Neither filesystem diagnostics nor malformed JSON belongs in logs.
     invalid();
   }
+}
+
+/** Bound both accepted and rejected HTTPS replies before JSON decoding. */
+export async function readMailReply(stream: AsyncIterable<Buffer>): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > 4096) throw new Error("Invalid mail provider response");
+    chunks.push(chunk);
+  }
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
 }
 
 /** Never propagate SDK errors, bearer links, recipients or transport responses. */

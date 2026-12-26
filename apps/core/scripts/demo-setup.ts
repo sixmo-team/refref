@@ -80,11 +80,11 @@ async function endDemoSession(response: Response, expectedId: string) {
 }
 
 try {
-  const [{ valid }] = await client`
+  const [target] = await client`
     SELECT current_database() = 'refref_demo' AND current_user = 'refref_demo'
       AND (SELECT marker::text FROM refref_guard.installation) = ${installation}
       AND current_setting('server_version_num')::integer / 10000 = 16 AS valid`;
-  if (!valid) throw new Error("Wrong installation");
+  if (!target?.valid) throw new Error("Wrong installation");
   const [record] = await client`SELECT user_id, workspace_id FROM refref_guard.demo_owner`;
   let user = await demoUser();
   if (record ? record.user_id !== user?.id : Boolean(user)) throw new Error("Existing account does not belong to this demo");

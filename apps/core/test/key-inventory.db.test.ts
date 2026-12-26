@@ -138,7 +138,7 @@ it.each([0, 1, 51, 99, 100, 101, 201])("shows all %i keys, including timestamp t
     referenceId: index === count ? other : id,
     configId: index % 2 ? "sandbox" as const : "live" as const,
     name: `Service ${index}`,
-    metadata: "excluded-metadata",
+    metadata: JSON.stringify({ private: "excluded-metadata" }),
     createdAt: sql`timestamp '2026-01-02 00:00:00.123456'`,
   }));
   await db.insert(schema.apikey).values(rows);

@@ -1,4 +1,7 @@
+import type { ClientRequest } from "node:http";
+import https from "node:https";
 import { createRequire } from "node:module";
+import { Readable, Writable } from "node:stream";
 import type * as SES from "@aws-sdk/client-sesv2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseEnv } from "../src/env.js";
@@ -21,6 +24,38 @@ describe("mailBoundary", () => {
     expect(() => mailSender(env)).toThrow("Invalid or unauthorized mail configuration");
     const send = mailSender(env, async (_, email) => { throw new Error(email.link); });
     await expect(send("verification", message)).rejects.toEqual(new Error("Email delivery failed"));
+  });
+
+  it("rejects oversized or missing Postbox receipts even on a successful HTTP status", async () => {
+    const replies = [
+      { MessageId: "accepted" },
+      { MessageId: " " },
+      { MessageId: "accepted", detail: "界".repeat(1500) },
+    ];
+    // Exercise the SDK's real signing/serialization and response reader without a socket.
+    const wire = vi.spyOn(https, "request").mockImplementation((_options, callback: unknown) => {
+      if (typeof callback !== "function") throw new Error("Missing HTTPS response handler");
+      return new Writable({
+        write(_chunk, _, done) {
+          callback(Object.assign(Readable.from([Buffer.from(JSON.stringify(replies.shift()))]), {
+            statusCode: 200, headers: {},
+          }));
+          done();
+        },
+      }) as ClientRequest;
+    });
+    const mail = parseMail({
+      destination: { transport: "postbox", host: "postbox.cloud.yandex.net", address: "192.0.2.10", port: 443, tls: "https" },
+      settings: {
+        REFREF_MAIL_TRANSPORT: "postbox", REFREF_POSTBOX_FROM: "sender@example.test",
+        REFREF_POSTBOX_ACCESS_KEY_ID: "fixture-id", REFREF_POSTBOX_SECRET_ACCESS_KEY: "fixture-key",
+      },
+    });
+    const send = mailSender({ ...env, mail });
+    await send("verification", message);
+    await expect(send("verification", message)).rejects.toEqual(new Error("Email delivery failed"));
+    await expect(send("verification", message)).rejects.toEqual(new Error("Email delivery failed"));
+    expect(wire).toHaveBeenCalledTimes(3);
   });
 
   it("sends only SESv2 simple HTML using Postbox credentials; no fallback or retry", async () => {
@@ -69,6 +104,26 @@ describe("smtpRoundTrip", () => {
       expect(mime).toContain("To: receiver@example.test\r\n");
       expect(htmlPart(mime)).toContain(`href="${link}"`);
       expect(relay.plaintextSecrets).toBe(false);
+    });
+  });
+
+  it("delivers an apostrophe in an account address through an operator relay without AUTH", async () => {
+    await withRelay("starttls", "unauthenticated", async (relay) => {
+      const to = "o'connor+signup@example.test";
+      await mailSender({ ...env, mail: relay.mail })("verification", { ...message, to });
+      expect(relay.envelope).toEqual(["MAIL FROM:<sender@example.test>", `RCPT TO:<${to}>`]);
+      expect(htmlPart(relay.messages[0] ?? "")).toContain(link);
+    });
+  });
+
+  it("cancels the SMTP transaction on the delivery deadline even with a responsive peer", async () => {
+    await withRelay("implicit", "accept", async (relay) => {
+      const expired = AbortSignal.abort(new Error("private diagnostic"));
+      vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(expired);
+      await expect(mailSender({ ...env, mail: relay.mail })("reset", message))
+        .rejects.toEqual(new Error("Email delivery failed"));
+      expect(relay.envelope).toEqual([]);
+      expect(relay.messages).toEqual([]);
     });
   });
 

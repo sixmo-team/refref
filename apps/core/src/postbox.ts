@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import type * as SES from "@aws-sdk/client-sesv2";
 import type { EmailSender } from "@refref/auth";
 import type { CoreEnv } from "./env.js";
-import { checkedSender } from "./mail.js";
+import { checkedSender, readMailReply } from "./mail.js";
 
 export function postboxSender({ mail }: CoreEnv): EmailSender {
   if (mail.transport !== "postbox") throw new Error("Postbox is not configured");
@@ -17,6 +17,10 @@ export function postboxSender({ mail }: CoreEnv): EmailSender {
     endpoint: `https://${host}`,
     region: "ru-central1",
     credentials,
+    authSchemePreference: ["sigv4"],
+    sigv4aSigningRegionSet: ["ru-central1"],
+    userAgentAppId: "RefRef-Core",
+    streamCollector: readMailReply,
     maxAttempts: 1,
     defaultsMode: "standard",
     retryMode: "standard",
@@ -25,6 +29,7 @@ export function postboxSender({ mail }: CoreEnv): EmailSender {
     requestHandler: {
       connectionTimeout: 5000,
       requestTimeout: 10000,
+      throwOnRequestTimeout: true,
       httpsAgent: new Agent({
         family,
         servername: host,
@@ -48,6 +53,7 @@ export function postboxSender({ mail }: CoreEnv): EmailSender {
         },
       },
     }), { abortSignal: AbortSignal.timeout(10000) });
-    if (!result.MessageId) throw new Error("Postbox rejected message");
+    if (typeof result.MessageId !== "string" || !result.MessageId.trim())
+      throw new Error("Postbox rejected message");
   });
 }

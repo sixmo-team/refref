@@ -12,6 +12,8 @@ import { test } from "node:test";
 // Core emits .js specifiers. Resolve just its local sources under strip-types.
 registerHooks({
   resolve(specifier, context, next) {
+    if (specifier === "@aws-sdk/client-sesv2" || specifier === "nodemailer")
+      throw new Error("Unselected providers are unavailable in this test");
     if (context.parentURL?.startsWith(new URL("../src/", import.meta.url).href) && specifier.startsWith("./"))
       specifier = specifier.replace(/\.js$/, ".ts");
     return next(specifier, context);
@@ -70,7 +72,7 @@ test("mailBoundary: only a private read-only regular descriptor, never ambient o
   chmodSync(file, 0o400);
   assert.equal(readMailProfile(source).transport, "smtp");
   invalid(() => readMailProfile({ ...source, ...resend.settings }));
-  for (const extra of [{ AWS_SECRET_ACCESS_KEY: "private" }, { NODE_TLS_REJECT_UNAUTHORIZED: "0" }])
+  for (const extra of [{ AWS_SECRET_ACCESS_KEY: "private" }, { NODE_TLS_REJECT_UNAUTHORIZED: "0" }, { NODE_DEBUG: "http,https" }])
     invalid(() => readMailProfile({ ...source, ...extra }));
   symlinkSync(file, file + "-link");
   invalid(() => readMailProfile({ REFREF_MAIL_FILE: file + "-link" }));
@@ -93,15 +95,20 @@ test("capture needs a test process and explicit receiver; rejects address lists 
   invalid(() => mailSender({ ...env, NODE_ENV: "production" }, receive));
   invalid(() => mailSender({ ...env, mail: parseMail(resend) }, receive));
   const send = mailSender(env, receive);
-  await send("verification", message);
+  const account = { ...message, to: "o'connor+signup@example.test" };
+  await send("verification", account);
   for (const bad of [{ to: `${to},${from}` }, { to: `${to}\n` }, { to: "test..name@example.test" }, { to: "a@b.test\r\nBcc: other@c.test" }, { subject: "hello\r\nBcc: other@b.test" }, { html: { path: "file:///x" } }])
     await assert.rejects(send("verification", { ...message, ...bad }), { message: "Email delivery failed" });
-  assert.deepEqual(inbox, [message]);
+  assert.deepEqual(inbox, [account]);
 });
 
 test("Resend pins the TLS connection, sends only rendered content, refuses redirects and provider failures without retries", async (t) => {
   const requests = [];
-  const responses = [[200, '{"id":"accepted"}'], [307, ""], [429, "do-not-log"], [200, '{"error":"private"}'], [200, "not-json"]];
+  const responses = [
+    [200, '{"id":"accepted"}'], [307, ""], [429, "do-not-log"], [200, '{"error":"private"}'],
+    [200, "not-json"], [200, JSON.stringify({ id: "accepted", detail: "界".repeat(1500) })],
+  ];
+  const expectedRequests = responses.length;
   t.mock.method(https, "request", (options) => {
     const request = new EventEmitter();
     request.end = (body) => {
@@ -120,9 +127,9 @@ test("Resend pins the TLS connection, sends only rendered content, refuses redir
   assert.equal(options.path, "/emails");
   assert.equal(options.headers.authorization, "Bearer test-key");
   assert.deepEqual(JSON.parse(body), { from, to: [to], subject: message.subject, html: message.html });
-  for (let i = 0; i < 4; i++)
+  for (let i = 1; i < expectedRequests; i++)
     await assert.rejects(send("verification", message), { message: "Email delivery failed" });
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, expectedRequests);
 });
 
 test("Resend abort after response headers rejects cleanly without a process error", async (t) => {

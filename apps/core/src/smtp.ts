@@ -27,7 +27,10 @@ export function smtpSender({ mail }: CoreEnv): EmailSender {
     logger: false,
   });
   return checkedSender(async (_, { to, subject, html }) => {
-    const result = await client.sendMail({ from, to, subject, html, envelope: { from, to: [to] } });
+    // An idle timeout alone never fires if the relay trickles reply bytes.
+    const result = await client.sendMail({
+      from, to, subject, html, envelope: { from, to: [to] }, signal: AbortSignal.timeout(10000),
+    });
     if (result.accepted.length !== 1 || result.accepted[0] !== to || result.rejected.length !== 0)
       throw new Error("SMTP rejected recipient");
   });

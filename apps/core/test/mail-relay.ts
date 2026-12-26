@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -12,7 +12,7 @@ import { parseMail, type MailConfig } from "../src/mail.js";
 // credential store or mailbox file. Trust the fixture only in this worker.
 export async function withRelay(
   tls: "implicit" | "starttls",
-  mode: "accept" | "reject" | "no-upgrade" | "stall" | "expired" | "wrong-name",
+  mode: "accept" | "unauthenticated" | "reject" | "no-upgrade" | "stall" | "expired" | "wrong-name",
   run: (relay: {
     mail: MailConfig;
     messages: string[];
@@ -31,14 +31,21 @@ export async function withRelay(
     execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
       "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", `/CN=${host}`,
       "-addext", `subjectAltName=DNS:${mode === "wrong-name" ? "wrong.refref.test" : host}`], { stdio: "ignore" });
-    const pem = mode === "expired"
-      ? execFileSync("openssl", ["x509", "-in", cert, "-signkey", key, "-days", "-1"], { encoding: "utf8" })
-      : readFileSync(cert, "utf8");
+    let pem = readFileSync(cert, "utf8");
+    if (mode === "expired") {
+      // New OpenSSL refuses an end date earlier than the start date.
+      const help = spawnSync("openssl", ["x509", "-help"], { encoding: "utf8" });
+      const dates = (help.stdout + help.stderr).includes("-not_before")
+        ? ["-not_before", "20200101000000Z", "-not_after", "20200102000000Z"]
+        : ["-days", "-1"];
+      pem = execFileSync("openssl", ["x509", "-in", cert, "-signkey", key, ...dates], { encoding: "utf8" });
+    }
     const secureContext = createSecureContext({ cert: pem, key: readFileSync(key) });
     setDefaultCACertificates([pem]);
     const inbox = { messages: [] as string[], envelope: [] as string[], plaintextSecrets: false };
     function listen(socket: Socket, greet: boolean) {
       const encrypted = socket instanceof TLSSocket;
+      let authenticated = false;
       let data: string[] | undefined;
       const lines = createInterface({ input: socket, crlfDelay: Infinity });
       socket.on("error", () => socket.destroy());
@@ -59,8 +66,11 @@ export async function withRelay(
           if (/^(AUTH|MAIL|RCPT|DATA)/.test(line)) inbox.plaintextSecrets = true;
           socket.end("454 TLS unavailable\r\n");
         } else if (line.startsWith("AUTH PLAIN ")) {
-          socket.write("235 authenticated\r\n");
+          const credentials = Buffer.from(line.slice("AUTH PLAIN ".length), "base64").toString();
+          authenticated = credentials === "\0fixture\0synthetic-only" && mode !== "unauthenticated";
+          socket.write(authenticated ? "235 authenticated\r\n" : "535 authentication failed\r\n");
         } else if (/^(MAIL FROM|RCPT TO):/.test(line)) {
+          if (!authenticated && mode !== "unauthenticated") return void socket.end("530 authentication required\r\n");
           inbox.envelope.push(line);
           socket.write(mode === "reject" && line.startsWith("RCPT") ? "550 do-not-log\r\n" : "250 ok\r\n");
         } else if (line === "DATA") {
@@ -85,7 +95,7 @@ export async function withRelay(
       settings: {
         REFREF_MAIL_TRANSPORT: "smtp", REFREF_SMTP_HOST: host, REFREF_SMTP_FROM: "sender@example.test",
         REFREF_SMTP_PORT: String(bound.port), REFREF_SMTP_TLS: tls,
-        REFREF_SMTP_USER: "fixture", REFREF_SMTP_PASSWORD: "synthetic-only",
+        ...(mode === "unauthenticated" ? {} : { REFREF_SMTP_USER: "fixture", REFREF_SMTP_PASSWORD: "synthetic-only" }),
       },
     });
     await run({ mail, messages: inbox.messages, envelope: inbox.envelope, get plaintextSecrets() { return inbox.plaintextSecrets; } });
