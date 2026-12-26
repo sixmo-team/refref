@@ -61,7 +61,10 @@ async function transition(tx: Transaction, input: Request<"release" | "bind" | "
     if (proof === "conflict" || Date.parse(input.closedAt) > now.getTime()) return conflict();
     if (proof === "apply") {
       if (Date.parse(input.closedAt) < row.createdAt.getTime()) return conflict();
+      if (row.invoiceId) await lockResource(tx, projectId, row.sourceNamespaceId, "invoice", row.invoiceId);
       await tx.update(r).set({ phase: "released", closure: input, updatedAt: now }).where(target);
+      if (row.invoiceId) await finishAdjustments(tx, { productId: projectId, sourceNamespaceId: row.sourceNamespaceId,
+        resourceType: "invoice", orderId: row.invoiceId });
     }
     return { reservationId, state: "released" };
   }

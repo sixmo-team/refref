@@ -4,7 +4,6 @@ import { partnerOfferTerms } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
-import type { SelectedFields } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { serverNow } from "../programs.js";
 import { matchingApproval } from "./program-policy.js";
@@ -59,21 +58,20 @@ export async function readProgram(tx: Transaction, projectId: string, programId:
   return row;
 }
 
-function programRows<T extends SelectedFields>(tx: Transaction, projectId: string, columns: T) {
-  return tx.select(columns).from(programs)
-    .leftJoin(p.referral, and(eq(p.referral.projectId, projectId), eq(p.referral.programId, programs.id)))
-    .where(eq(programs.projectId, projectId)).groupBy(programs.id)
-    .orderBy(asc(programs.name), asc(programs.id));
-}
+const linkedReferrals = and(eq(p.referral.projectId, programs.projectId), eq(p.referral.programId, programs.id));
+const programOrder = [asc(programs.name), asc(programs.id)];
 
 export const partnerCatalog = member(consoleContracts["partner.catalog"].request.extend(project),
-  (tx, { projectId }) => programRows(tx, projectId, {
+  (tx, { projectId }) => tx.select({
     id: programs.id, name: programs.name, templateId: programs.templateId, mode: programs.mode,
     status: programs.status, referrals: count(p.referral.id),
-  }));
+  }).from(programs).leftJoin(p.referral, linkedReferrals)
+    .where(eq(programs.projectId, projectId)).groupBy(programs.id).orderBy(...programOrder));
 
 export const listPartnerPrograms = admin(consoleContracts["partner.list"].request.extend(project),
-  (tx, { projectId }) => programRows(tx, projectId, { ...fields, referralCount: count(p.referral.id) }));
+  (tx, { projectId }) => tx.select({ ...fields, referralCount: count(p.referral.id) })
+    .from(programs).leftJoin(p.referral, linkedReferrals)
+    .where(eq(programs.projectId, projectId)).groupBy(programs.id).orderBy(...programOrder));
 
 export function consentEconomics(mode: typeof programs.$inferSelect.mode, economics: unknown) {
   if (mode !== "offer") return portalLegacyEconomics.parse(economics);

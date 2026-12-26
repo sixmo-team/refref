@@ -74,6 +74,25 @@ it("changeEconomicTerms: neither design nor a retry changes the approval, but a 
   expect(await history()).toContainEqual(before[0]);
 });
 
+it("an imported Single cannot lose its tracking or first-payment guard in a classic save", async () => {
+  const who = actor();
+  for (const [projectId, config] of [
+    [world.p1.projectId, { serverTracking: { calculationVersion: 1 } }],
+    [world.p2.projectId, { rewardConfig: { firstPaidOnly: true } }],
+  ] as const) {
+    await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+    const programId = `import-${projectId}`;
+    await db.insert(p.program).values({ id: programId, projectId, config, mode: "classic", name: "Imported",
+      status: "active", templateId: "single-sided" });
+    const change = { projectId, programId, revision: 1, firstPaidOnly: false,
+      cash: { valueType: "fixed", value: 10, currency: "USD" } };
+    expect(await outcome(savePartnerProgram(who, change))).toBe("conflict");
+    expect(await db.$count(p.rule, eq(p.rule.programId, programId))).toBe(0);
+    expect(await run(savePartnerProgram(who, { ...change, serverTracking: true, basis: "payable_amount" })))
+      .toMatchObject({ status: "pending_approval" });
+  }
+});
+
 it("a discount-only Double freezes an exact minimum, validity and empty commission; archived history keeps its slot", async () => {
   const who = actor();
   const projectId = world.p2.sandboxProjectId;

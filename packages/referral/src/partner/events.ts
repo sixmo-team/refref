@@ -11,10 +11,11 @@ import {
 } from "../participants.js";
 import { serverNow } from "../programs.js";
 import { fail, transaction, type Principal, type Transaction } from "../service.js";
+import { finishAdjustments } from "./adjustment-posting.js";
 import { admin, project, readProgram } from "./admission.js";
 import { finishClassic } from "./commission.js";
 import { activeAt } from "./membership.js";
-import { lockOrder } from "./order.js";
+import { checkOfferHold, lockOrder } from "./order.js";
 import { settingsOf } from "./program-policy.js";
 import { snapshotClassicRules } from "./rules.js";
 import { partnerKeyMember, requireTenantIdentity } from "./scope.js";
@@ -132,6 +133,8 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
   if (referrals.length > 1) fail("conflict", "Reconcile competing referrals before recording the order.");
   if (referral && programId && referral.programId !== programId) fail("forbidden", "Referral does not match the program.");
   await checkParties(tx, policy, participant, referral);
+  if (businessKey && policy.customerKind === "group" && participantId && (metadata.orderAmount ?? 0) > 0)
+    await checkOfferHold(tx, projectId, participantId, referral?.codeId ?? null, false);
 
   // A direct signup may have a program-scoped referral but no event program.
   // Check that program without granting its rewards to the unscoped event.
@@ -151,11 +154,17 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
   await tx.insert(p.event).values({ ...facts, id: eventId, mode: "classic", definitionId: selected.id,
     referralId, codeId: referral?.codeId, businessKey, occurredAt: receivedAt,
     ruleSnapshot: input.transport === "api" && input.timestamp ? { ...snapshot, inputTimestamp: input.timestamp } : snapshot });
-  if (order && businessKey) await tx.insert(p.purchase).values({
-    id: randomUUID(), projectId, eventId, mode: "classic", programId, buyerId: participantId,
-    sourceNamespaceId: order.sourceNamespaceId, resourceType: "order", externalResourceId: businessKey,
-    currency: input.transport === "api" ? input.currency : null,
-  });
+  if (order && businessKey) {
+    await tx.insert(p.purchase).values({
+      id: randomUUID(), projectId, eventId, mode: "classic", programId, buyerId: participantId,
+      sourceNamespaceId: order.sourceNamespaceId, resourceType: "order", externalResourceId: businessKey,
+      currency: input.transport === "api" ? input.currency : null,
+    });
+    // The order now belongs to V1. Parked debits need review, never a
+    // proportional calculation based on an unverified major-unit amount.
+    await finishAdjustments(tx, { productId: projectId, sourceNamespaceId: order.sourceNamespaceId,
+      resourceType: "order", orderId: businessKey });
+  }
   return eventId;
 }
 

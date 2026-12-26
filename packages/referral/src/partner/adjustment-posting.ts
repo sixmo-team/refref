@@ -32,7 +32,7 @@ async function basis(tx: Transaction, target: Target, programId?: string) {
   const { productId: projectId, sourceNamespaceId, resourceType, orderId } = target;
   const { resourceOwner: o, purchase: b, event: e, referral: r, terms: t, orderEvidence: h } = p;
   const reservation = p.reservation;
-  const [owner] = await tx.select({ engine: o.engine, reservationId: o.reservationId, purchaseId: o.purchaseId,
+  const [owner] = await tx.select({ engine: o.engine, reservationId: o.reservationId, phase: reservation.phase, purchaseId: o.purchaseId,
     programId: sql<string | null>`coalesce(${b.programId},${reservation.programId})` }).from(o)
     .leftJoin(b, and(eq(b.projectId, o.projectId), eq(b.id, o.purchaseId)))
     .leftJoin(reservation, and(eq(reservation.projectId, o.projectId), eq(reservation.sourceNamespaceId, o.sourceNamespaceId),
@@ -42,7 +42,8 @@ async function basis(tx: Transaction, target: Target, programId?: string) {
   if (!owner) return null;
   if (owner.engine !== "partner" || (programId !== undefined && owner.programId !== programId))
     fail("conflict", "Resource is outside this program.");
-  if (owner.reservationId) return null;
+  // A released invoice remains fenced but can never acquire a paid sale.
+  if (owner.reservationId && owner.phase !== "released") return null;
   if (!owner.purchaseId) return { reason: "not_paid" } as const;
   const [root] = await tx.select({ purchase: b, externalId: r.externalId,
     version: sql<number | null>`CASE WHEN ${e.mode}='offer' THEN ${t.version}
@@ -87,6 +88,15 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
     eq(a.resourceType, resourceType), eq(a.orderId, orderId));
   if (!incoming && !(await tx.select({ id: a.id }).from(a).where(and(resource, eq(a.state, "pending"))).limit(1)).length) return;
   const rows = await tx.select().from(a).where(resource).orderBy(asc(a.applicationSequence), asc(a.receiptSequence));
+  // A parked fact may have gone to review because a different program
+  // eventually proved ownership. Its issuer can still retry that exact fact,
+  // but must not be able to submit another one against the foreign sale.
+  const saved = incoming && rows.find(row => row.externalOperationId === incoming.externalOperationId);
+  if (incoming && saved && saved.state !== "pending") {
+    if (adjustmentCandidate(incoming, null, [entry(saved)]).state === "conflict")
+      fail("conflict", "Adjustment retry differs from the original.");
+    return { adjustmentId: saved.id, orderId, externalOperationId: saved.externalOperationId, state: saved.state, duplicate: true };
+  }
   const journal = rows.map(entry);
   const pending = rows.filter(row => row.state === "pending");
   const ids = new Set(pending.flatMap(r => r.reversesExternalOperationId ? [r.reversesExternalOperationId] : []));
@@ -109,7 +119,6 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
     if (result.state === "conflict") fail("conflict", "Adjustment retry differs from the original.");
     const id = prior?.id ?? randomUUID();
     const ack = (state: AdjustmentAck["state"]) => ({ adjustmentId: id, orderId, externalOperationId: key, state, duplicate: !!prior });
-    if (prior && prior.state !== "pending") return ack(prior.state);
     const posting = "posting" in result ? result.posting : undefined;
     const review = original?.reason;
     const state: AdjustmentAck["state"] = review ? "review" : result.state;

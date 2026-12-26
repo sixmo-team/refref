@@ -1,7 +1,7 @@
 import type { ParticipantRef } from "@refref/api-contracts/v1";
 import { partnerInstalled, partnerSchema as partner, schema, verifiedPerson } from "@refref/coredb";
 import type { PartnerGrant } from "@refref/types";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { participantByRef } from "../participants.js";
 import { apiSource, fail, type Transaction } from "../service.js";
 

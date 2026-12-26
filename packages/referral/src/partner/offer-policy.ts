@@ -38,5 +38,5 @@ export function endsAt(start: string, term: string) {
     last.setUTCMonth(last.getUTCMonth() + 1, 0);
     date.setUTCDate(Math.min(day, last.getUTCDate()));
   }
-  if (date.getUTCFullYear() <= 9999) return date.toISOString();
+  return date.getUTCFullYear() <= 9999 ? date.toISOString() : undefined;
 }

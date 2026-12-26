@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
-import { partnerOffer } from "../src/index.js";
+import { acceptClassic, partnerOffer } from "../src/index.js";
 import { endsAt } from "../src/partner/offer-policy.js";
 import type { ReferralError } from "../src/service.js";
 import { offerFixture } from "./partner-offer-fixture.js";
@@ -52,6 +52,36 @@ it("sameTenantAThenBThenA: a zero invoice uses a code but never counts as a paid
     await reserve({ checkoutId: "other", customerExternalId: "other" })]).toEqual(["ok", "conflict", "ok"]);
   expect(await reserve({ consentId: "new" })).toBe("conflict");
   expect(await result(partnerOffer(key, "settle", { ...zero, evidenceId: "misc" }))).toBe("conflict");
+});
+
+it("first-only reservations and classic payments exclude each other even before the tenant's first login", async () => {
+  const { key, request, bind, release } = await offerFixture(db, world, "firstmajor", true);
+  const classic = { ...key, grant: { ...key.grant, actions: ["classic" as const], programId: null } };
+  const major = (userId: string) => acceptClassic(classic, "partner", "purchase", {
+    productId: request.productId, timestamp: request.applyAt,
+    payload: { userId, orderId: `classic-${userId}`, orderAmount: 10, currency: "RUB" },
+  });
+
+  // V1 must not create a buyer. A later reservation cannot discard the
+  // payment just because its event has no participant_id.
+  const paid = "paid-before-enrollment";
+  const receipt = await run(major(paid));
+  expect(await db.$count(p.identity, and(eq(p.identity.projectId, request.productId), eq(p.identity.externalId, paid)))).toBe(0);
+  expect(await result(partnerOffer(key, "reserve", { ...request, checkoutId: "late", customerExternalId: paid }))).toBe("conflict");
+  expect(await run(major(paid))).toEqual(receipt);
+
+  const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  expect(await result(major(request.customerExternalId))).toBe("conflict");
+  await run(partnerOffer(key, "bind", bind(reservationId, "1000")));
+  expect(await result(major(request.customerExternalId))).toBe("conflict");
+  await run(partnerOffer(key, "release", release(reservationId)));
+  expect(await result(major(request.customerExternalId))).toBe("ok");
+  expect(await result(partnerOffer(key, "reserve", { ...request, checkoutId: "later" }))).toBe("conflict");
+
+  const customerExternalId = "racing";
+  const race = await Promise.all([result(major(customerExternalId)),
+    result(partnerOffer(key, "reserve", { ...request, checkoutId: "race", customerExternalId }))]);
+  expect(race.sort()).toEqual(["conflict", "ok"]);
 });
 
 it("fullPaid: one authenticated invoice, exact stacked commissions, replay after intake closes", async () => {

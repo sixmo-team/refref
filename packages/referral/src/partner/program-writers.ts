@@ -94,10 +94,12 @@ function dates(row: Program, input: { startDate?: string | null; endDate?: strin
 
 function proposed(row: Program, review: ReturnType<typeof reviewOf>, input: ConsoleRequest<"partner.configure">) {
   const previous = review.rewardConfig;
-  if (row.status === "paused" || row.mode === "offer" || (!previous && settingsOf(row.config).rewardConfig != null))
+  const config = settingsOf(row.config);
+  if (row.status === "paused" || row.mode === "offer" || (!previous && config.rewardConfig != null))
     fail("conflict", "Imported settings need reconciliation.");
   const server = input.serverTracking === true;
-  if (!server && (input.firstPaidOnly || row.status === "pending_approval" || row.serverTracking || row.mode !== "classic" ||
+  if (!server && (input.firstPaidOnly || previous?.firstPaidOnly || config.serverTracking ||
+    row.status === "pending_approval" || row.serverTracking || row.mode !== "classic" ||
     row.templateId === "double-sided" || input.discount || input.basis)) fail("conflict", "Explicit server configuration required.");
   if (server && input.signupDiscount !== undefined) fail("invalid", "Signup coupons require a classic Single.");
   if (input.discount && row.templateId !== "double-sided") fail("invalid", "A buyer discount requires Double.");

@@ -3,6 +3,7 @@ import { partnerOfferResolution, partnerOfferTerms, type PartnerOfferRequest } f
 import { partnerSchema as p } from "@refref/coredb";
 import type { PartnerGrant } from "@refref/types";
 import { and, eq, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { participantByRef } from "../participants.js";
 import { serverNow } from "../programs.js";
 import { fail, type Transaction } from "../service.js";
@@ -37,7 +38,9 @@ async function usage(tx: Transaction, projectId: string, externalId: string, cod
     WITH buyer AS (SELECT participant_id FROM ${p.identity} WHERE project_id=${projectId}
       AND origin='tenant' AND external_id=${externalId}),
     orders AS (SELECT e.code_id FROM ${p.purchase} b JOIN ${p.event} e ON e.project_id=b.project_id AND e.id=b.event_id
-      WHERE b.project_id=${projectId} AND b.buyer_id IN (SELECT participant_id FROM buyer)
+      WHERE b.project_id=${projectId} AND (b.buyer_id IN (SELECT participant_id FROM buyer)
+        OR (b.buyer_id IS NULL AND b.mode='classic' AND e.transport='api'
+          AND e.metadata#>>'{customData,userId}'=${externalId}))
         AND (b.paid_minor>0 OR (b.mode='classic' AND (e.metadata->>'orderAmount')::numeric>0))),
     held AS (SELECT code_id,phase,offer FROM ${p.reservation} WHERE project_id=${projectId} AND phase<>'released'
       AND buyer_id IN (SELECT participant_id FROM buyer)),
@@ -54,6 +57,8 @@ async function usage(tx: Transaction, projectId: string, externalId: string, cod
   return facts;
 }
 
+const offerCode = alias(p.code, "offer_code");
+
 export async function quote(tx: Transaction, request: PartnerOfferRequest<"resolve" | "reserve">) {
   const { productId: projectId, programId, customerExternalId } = request;
   const program = await readProgram(tx, projectId, programId, "share");
@@ -61,7 +66,8 @@ export async function quote(tx: Transaction, request: PartnerOfferRequest<"resol
   if (program.mode !== "offer" || !program.serverTracking || !activeAt(program, now) ||
     !activeAt(program, new Date(request.applyAt)) || !activeAt(program, new Date(request.periodStart)))
     fail("conflict", "Inactive offer.");
-  const { code: c, owner: o, acceptance: a, offerAdmission: adm } = p;
+  const { owner: o, acceptance: a, offerAdmission: adm } = p;
+  const c = offerCode;
   const termsId = await currentTermsId(tx, program);
   if (!termsId || ("termsId" in request && request.termsId !== termsId)) fail("conflict", "Offer terms changed.");
   const [code] = await tx.select({ id: c.id, code: c.code, participantId: c.participantId, userId: o.userId }).from(c)

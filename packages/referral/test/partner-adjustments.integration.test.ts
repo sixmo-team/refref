@@ -6,7 +6,8 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
-import { partnerOffer, adjustPartnerPurchase } from "../src/index.js";
+import { acceptClassic, partnerOffer, adjustPartnerPurchase } from "../src/index.js";
+import { codeStats } from "../src/partner/code-stats.js";
 import { adjustmentFixture } from "./partner-adjustment-fixture.js";
 
 let cluster: Awaited<ReturnType<typeof startPostgres>>, world: TenantWorld, db: DBType;
@@ -68,6 +69,47 @@ it("debitBeforePayment: pending and out-of-order restoration drain on the origin
   expect(conflicting).toBe("conflict");
 });
 
+it("a closed unpaid invoice moves both early and late debits to review without creating credit", async () => {
+  const f = await adjustmentFixture(db, world, "unpaid");
+  const { reservationId } = await run(partnerOffer(f.key, "reserve", f.request));
+  await run(partnerOffer(f.key, "bind", f.bind(reservationId, "1000")));
+  const pending = await run(adjustPartnerPurchase(f.adjuster, f.debit));
+  expect(pending.state).toBe("pending");
+  await run(partnerOffer(f.key, "release", f.release(reservationId)));
+  expect(await db.select().from(s.adjustment).where(eq(s.adjustment.id, pending.adjustmentId)))
+    .toMatchObject([{ state: "review", reason: "not_paid", purchaseId: null }]);
+  expect(await run(adjustPartnerPurchase(f.adjuster, f.debit))).toEqual({ ...pending, state: "review", duplicate: true });
+  expect((await run(adjustPartnerPurchase(f.adjuster, f.other))).state).toBe("review");
+  expect(await db.$count(s.commissionDelta, eq(s.commissionDelta.projectId, f.projectId))).toBe(0);
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, f.projectId))).toBe(0);
+});
+
+it("an early order debit is not left pending or applied to a classic fact without frozen terms", async () => {
+  const f = await adjustmentFixture(db, world, "major");
+  const debit = { ...f.debit, resourceType: "order" };
+  const pending = await run(adjustPartnerPurchase(f.adjuster, debit));
+  expect(pending.state).toBe("pending");
+  const key = { ...f.key, grant: { ...f.key.grant, actions: ["classic" as const], programId: null } };
+  await run(acceptClassic(key, "partner", "purchase", { productId: f.projectId, timestamp: debit.occurredAt,
+    payload: { userId: debit.customerExternalId, orderId: debit.orderId, orderAmount: 10, currency: debit.currency } }));
+  expect(await db.select().from(s.adjustment).where(eq(s.adjustment.id, pending.adjustmentId)))
+    .toMatchObject([{ state: "review", purchaseId: null }]);
+  expect(await db.$count(s.commissionDelta, eq(s.commissionDelta.projectId, f.projectId))).toBe(0);
+});
+
+it("a fully refunded int8 invoice stays exact on the ACK and is counted once across both commission rules", async () => {
+  const f = await adjustmentFixture(db, world, "bigpaid");
+  const amountMinor = "9223372036854775807";
+  const { receipt, input } = await sell(f, amountMinor);
+  expect(receipt.purchase?.rewards.map(r => r.amountMinor)).toEqual(["922337203685477581", "461168601842738790"]);
+  expect((await run(adjustPartnerPurchase(f.adjuster, { ...f.debit, amountMinor }))).state).toBe("applied");
+  const at = Date.parse(input.confirmedAt);
+  const stats = await db.transaction(tx => codeStats(tx, world.users.memberA.userId, f.projectId, new Date(at), new Date(at + 1)));
+  expect(stats).toMatchObject([{ codeId: f.a.codeId, metrics: [{ paidPurchases: 1, paidAmountMinor: 9223372036854775807n,
+    adjustedPaidMinor: -9223372036854775807n, netPaidMinor: 0n, adjustedMinor: -1383505805528216371n, netMinor: 0n }] }]);
+  expect(await run(partnerOffer(f.key, "settle", input))).toEqual({ ...receipt, duplicate: true });
+});
+
 it("receiptOrder: apply parked credits before later charges irrespective of provider time or generated IDs", async () => {
   for (const early of [false, true]) {
     const f = await adjustmentFixture(db, world, early ? "creditfirst" : "debitfirst");
@@ -88,8 +130,11 @@ it("programScope: an early fact cannot hold another program’s purchase, and a 
   await db.insert(p.program).values({ id, projectId: f.projectId, templateId: "double-sided", name: "Other", mode: "classic", status: "draft" });
   const other = { ...f.adjuster, grant: { ...f.adjuster.grant, programId: id } };
   const early = { ...f.debit, programId: id };
-  expect((await run(adjustPartnerPurchase(other, early))).state).toBe("pending");
+  const parked = await run(adjustPartnerPurchase(other, early));
+  expect(parked.state).toBe("pending");
   await sell(f);
+  expect(await run(adjustPartnerPurchase(other, early))).toEqual({ ...parked, state: "review", duplicate: true });
+  expect(await run(Effect.flip(adjustPartnerPurchase(f.adjuster, f.debit)))).toMatchObject({ code: "conflict" });
   const refusal = await run(adjustPartnerPurchase(other, { ...early, externalOperationId: "again" }).pipe(
     Effect.match({ onSuccess: () => "unexpected", onFailure: error => error.code })));
   expect(refusal).toBe("conflict");

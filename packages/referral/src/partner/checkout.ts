@@ -5,7 +5,8 @@ import { matchesPurchaseAck, minorPurchaseRequestSchema, minorPurchaseResponseSc
 import { partnerSchema as p } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
 import type { PartnerKey } from "@refref/types";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Effect } from "effect";
 import { ensureParticipants, lockCodeOwners, lockExternalIds, lockParty, participantByRef,
   updateParticipantProfile } from "../participants.js";
@@ -14,7 +15,7 @@ import { finishAdjustments } from "./adjustment-posting.js";
 import { postFrozenCommissions } from "./commission.js";
 import { definitionId } from "./events.js";
 import { requireOwner } from "./membership.js";
-import { lockOrder } from "./order.js";
+import { checkOfferHold, lockOrder } from "./order.js";
 import { approvedEconomics } from "./program-policy.js";
 import { checkAcceptance, checkBuyer, EligibilityError } from "./resolve.js";
 import { partnerKeyMember } from "./scope.js";
@@ -64,13 +65,17 @@ function submittedEconomics(snapshot: ReferralSnapshotV1, validityDays: number |
   return { calculationVersion, firstPaidOnly, buyerDiscount, commission, currency: pricing.currency, validityDays };
 }
 
+const reviewedProgram = alias(p.program, "reviewed_program");
+const reviewedCode = alias(p.code, "reviewed_code");
+
 /** An accepted order that spans a policy change needs independent order
  * evidence. Do not select an arbitrary older rate by the caller's timestamp. */
 async function approvedVersion(tx: Transaction, input: FrozenPurchase) {
   const { productId: projectId, programId, payload: { orderId, userId, referralSnapshot: snapshot } } = input;
   const { codeId, codeValue, referrerParticipantId } = snapshot.attribution;
   const accepted = new Date(snapshot.acceptedAt);
-  const { code: c, program: g, owner: o, orderEvidence: a, programReview: r } = p;
+  const { owner: o, orderEvidence: a, programReview: r } = p;
+  const g = reviewedProgram, c = reviewedCode;
   const [row] = await tx.select({ program: g, active: c.isActive, createdAt: c.createdAt, updatedAt: c.updatedAt, userId: o.userId })
     .from(g).innerJoin(c, and(eq(c.projectId, g.projectId), eq(c.programId, g.id)))
     .innerJoin(o, and(eq(o.projectId, g.projectId), eq(o.participantId, c.participantId)))
@@ -166,15 +171,7 @@ export function recordMinorPurchase(key: PartnerKey, raw: unknown):
       const self = await participantByRef(tx, projectId, { kind: "individual", externalId: userId });
       if (self?.id === referrerParticipantId) throw new EligibilityError("self", "Self-referral is not eligible");
       await checkBuyer(tx, projectId, userId, referrerParticipantId, policy.kind, policy.ingress, referralSnapshot.firstPaidOnly, true);
-      // Every offer uses this same buyer lock. A retry of an existing order
-      // above still receives its original ACK after a change of policy.
-      if (policy.kind === "group") {
-        const r = p.reservation;
-        const [held] = await tx.select({ id: r.id }).from(r).where(and(eq(r.projectId, projectId), eq(r.buyerId, buyer.id),
-          sql`${r.phase} <> 'released' AND (${r.codeId}=${codeId} OR (${r.phase} <> 'consumed' AND
-            (${referralSnapshot.firstPaidOnly} OR ${r.offer}->>'firstPaidOnly'='true')))`)).limit(1);
-        if (held) fail("conflict", "An offer already holds this benefit.");
-      }
+      if (policy.kind === "group") await checkOfferHold(tx, projectId, buyer.id, codeId, referralSnapshot.firstPaidOnly);
       const version = await approvedVersion(tx, input);
       event = await insertSale(tx, input, buyer.id, metadata, sourceNamespaceId, version);
     }

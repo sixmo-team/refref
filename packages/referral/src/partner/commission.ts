@@ -6,6 +6,7 @@ import {
 import { partnerSchema as p } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
 import { and, eq, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { Effect, Exit } from "effect";
 import { fail, transaction, type Principal, type ReferralError, type Transaction } from "../service.js";
 import { evaluateClassicRules, type ClassicRuleSnapshot } from "./rules.js";
@@ -21,14 +22,19 @@ type Posting = {
   metadata: unknown;
 };
 
+// PostgreSQL requires an unqualified target in FOR UPDATE OF. Only lock the
+// event, not the shared definition or nullable side of the referral join.
+const lockedEvent = alias(p.event, "locked_event");
+
 // The event, its definition and its original referral are immutable. Never
 // resolve a new beneficiary or re-open today's program during processing.
 async function lockEvent(tx: Transaction, projectId: string, eventId: string) {
-  const [fact] = await tx.select({ event: p.event, eventType: p.eventDefinition.type,
-    name: p.eventDefinition.name, referrerId: p.referral.referrerId }).from(p.event)
-    .innerJoin(p.eventDefinition, eq(p.eventDefinition.id, p.event.definitionId))
-    .leftJoin(p.referral, and(eq(p.referral.projectId, p.event.projectId), eq(p.referral.id, p.event.referralId)))
-    .where(and(eq(p.event.projectId, projectId), eq(p.event.id, eventId))).for("update", { of: p.event });
+  const e = lockedEvent;
+  const [fact] = await tx.select({ event: e, eventType: p.eventDefinition.type,
+    name: p.eventDefinition.name, referrerId: p.referral.referrerId }).from(e)
+    .innerJoin(p.eventDefinition, eq(p.eventDefinition.id, e.definitionId))
+    .leftJoin(p.referral, and(eq(p.referral.projectId, e.projectId), eq(p.referral.id, e.referralId)))
+    .where(and(eq(e.projectId, projectId), eq(e.id, eventId))).for("update", { of: e });
   if (!fact) fail("not_found", "Partner event not found.");
   return fact;
 }

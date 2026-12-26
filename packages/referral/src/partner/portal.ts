@@ -4,6 +4,7 @@ import {
 import { partnerSchema as p, schema, verifiedPerson } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
 import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { Effect } from "effect";
 import { z } from "zod";
 import { lockLinkProject } from "../link-destinations.js";
@@ -61,11 +62,14 @@ async function summary(tx: Transaction, userId: string, { projectId }: PortalReq
   return { projectId, programs: [...programs.values()] };
 }
 
+const portalProgram = alias(p.program, "portal_program");
+
 async function liveProgram(tx: Transaction, programId: string, projectId?: string) {
-  const [row] = await tx.select({ program: p.program }).from(p.program)
-    .innerJoin(schema.project, eq(schema.project.id, p.program.projectId))
-    .where(and(eq(p.program.id, programId), eq(schema.project.environment, "live"),
-      projectId !== undefined ? eq(p.program.projectId, projectId) : undefined)).for("share", { of: p.program });
+  const g = portalProgram;
+  const [row] = await tx.select({ program: g }).from(g)
+    .innerJoin(schema.project, eq(schema.project.id, g.projectId))
+    .where(and(eq(g.id, programId), eq(schema.project.environment, "live"),
+      projectId !== undefined ? eq(g.projectId, projectId) : undefined)).for("share", { of: g });
   if (!row) fail("not_found", "Partner program not found.");
   return row.program;
 }
@@ -92,10 +96,11 @@ async function document(tx: Transaction, program: Program, termsId: string) {
 }
 
 async function rules(tx: Transaction, userId: string | null, termsId: string) {
-  const [scope] = await tx.select({ program: p.program, workspaceId: schema.project.workspaceId, environment: schema.project.environment })
-    .from(p.terms).innerJoin(p.program, and(eq(p.program.projectId, p.terms.projectId), eq(p.program.id, p.terms.programId)))
-    .innerJoin(schema.project, eq(schema.project.id, p.program.projectId))
-    .where(eq(p.terms.id, termsId)).for("share", { of: p.program });
+  const g = portalProgram;
+  const [scope] = await tx.select({ program: g, workspaceId: schema.project.workspaceId, environment: schema.project.environment })
+    .from(p.terms).innerJoin(g, and(eq(g.projectId, p.terms.projectId), eq(g.id, p.terms.programId)))
+    .innerJoin(schema.project, eq(schema.project.id, g.projectId))
+    .where(eq(p.terms.id, termsId)).for("share", { of: g });
   if (!scope) fail("not_found", "Rules not found.");
   const { program, workspaceId, environment } = scope;
   const current = await currentTermsId(tx, program) === termsId;

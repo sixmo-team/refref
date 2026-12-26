@@ -1,5 +1,5 @@
 import { type FrozenPurchase } from "@refref/api-contracts/v1";
-import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
+import { partnerSchema as p, schema, settlementSchema as s, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import type { PartnerKey } from "@refref/types";
 import { and, eq } from "drizzle-orm";
@@ -8,7 +8,7 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, createWorkspaceProject, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
-import { acceptClassic, archivePartnerProgram, createPartnerProgram, createPartnerRule, enrollPartnerReferrer,
+import { acceptClassic, adjustPartnerPurchase, archivePartnerProgram, createPartnerProgram, createPartnerRule, enrollPartnerReferrer,
   getPartnerProgram, recordMinorPurchase, resolveReferralCode, reviewEconomics, savePartnerProgram,
   setPartnerCodeActive } from "../src/index.js";
 import type { ReferralError } from "../src/service.js";
@@ -161,6 +161,28 @@ it("approvedAtAcceptance: neither a known rule ID nor acceptedAt permits reprici
   expect((await run(purchase(body))).rewards.map(r => r.amountMinor)).toEqual([3, 2]);
 });
 
+it("a parked refund uses the frozen revision for both fixed and percentage awards without repricing a replay", async () => {
+  const { active, actor, body, credential, purchase, scope } = await setup("frozen-refund", true);
+  await db.insert(s.adjustmentAdmission).values({ ...scope, version: active.version, policy: "proportional",
+    evidence: "Approved proportional refunds, including fixed awards" });
+  const adjuster: PartnerKey = { ...credential, grant: { ...credential.grant, actions: ["adjust"] } };
+  const debit = { productId: body.productId, programId: body.programId, orderId: body.payload.orderId,
+    customerExternalId: body.payload.userId, resourceType: "order", currency: body.payload.currency, amountMinor: "50",
+    kind: "refund", externalOperationId: "bank:order:1", occurredAt: body.timestamp, evidenceId: "debit" };
+  const early = await run(adjustPartnerPurchase(adjuster, debit));
+  expect(early.state).toBe("pending");
+  const receipt = await run(purchase(body));
+  expect(receipt.rewards.map(r => r.amountMinor)).toEqual([3, 2]);
+  const lines = await db.select().from(s.commissionNet).where(eq(s.commissionNet.eventId, receipt.eventId))
+    .orderBy(s.commissionNet.originalMinor);
+  expect(lines.map(line => [line.originalMinor, line.netMinor])).toEqual([[2n, 1n], [3n, 2n]]);
+  await run(archivePartnerProgram(actor, { ...scope, revision: active.revision }));
+  expect(await run(adjustPartnerPurchase(adjuster, debit))).toEqual({ ...early, state: "applied", duplicate: true });
+  expect(await result(adjustPartnerPurchase(adjuster, { ...debit, evidenceId: "changed" }))).toBe("conflict");
+  expect(await run(purchase(body))).toEqual({ ...receipt, duplicate: true });
+  expect(await db.$count(s.commissionDelta, eq(s.commissionDelta.projectId, scope.projectId))).toBe(2);
+});
+
 it("a failed second award rolls back buyer, attribution, ownership and claim with the first award", async () => {
   const { body, purchase, counted, scope } = await setup("atomic");
   const sql = db.$client;
@@ -200,7 +222,7 @@ it("a first-payment claim follows the buyer across two programs, not each progra
     reviewedPeriod: review.period, termsFingerprint: review.termsFingerprint, reviewFingerprint: review.reviewFingerprint,
     currency: "USD", basis: null, edgeExamplesApproved: true, ownershipPolicyVerified: true, calculationVersion: 1 }));
   const owner = await run(enrollPartnerReferrer(actor, { ...scope, ownerUserId: world.users.memberA.userId,
-    externalOwnershipVerified: true, evidence: "Verified seller for second campaign" }));
+    externalOwnershipVerified: true, evidence: "Verified seller contract" }));
   const other: PartnerKey = { ...credential, grant: { ...credential.grant, programId } };
   const offer = await run(resolveReferralCode(other, { productId: projectId, programId,
     customerExternalId: body.payload.userId, code: owner.code }));
