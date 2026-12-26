@@ -48,6 +48,7 @@ export type DBType = ReturnType<typeof createDb>;
 export * as schema from "./schema.js";
 export { partnerInstalled, verifiedPerson } from "./person.js";
 export * as partnerSchema from "./partner-schema.js";
+export * as settlementSchema from "./settlement-schema.js";
 
 export {
   consumeRequestLimit,

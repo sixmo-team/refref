@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as runner from "../packages/coredb/scripts/migrate.mjs";
 
-const tags = ["0000_partner", "0001_partner_guards", "0002_console_admission"];
+const tags = ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement"];
 const entries = tags.map((tag, idx) => ({ tag, idx, version: "7", when: idx + 1, breakpoints: true }));
 const journal = { version: "7", dialect: "postgresql", entries };
 
-test("partner registration requires both custom steps, in order, before migration", () => {
+test("partner registration requires all registered steps, in order, before migration", () => {
   for (const [i, tag] of tags.entries()) {
     const missing = entries.filter(entry => entry.idx !== i);
     assert.throws(() => runner.assertRegistration("partner-drizzle", { ...journal, entries: missing }), new RegExp(tag));
@@ -108,4 +109,65 @@ test("disabled or redirected triggers on either schema, missing exclusion and wr
     { objects: full.objects.slice(0, -1) }, { gist: false }, { exclusion: false }, { indexes: [] },
     { indexes: [{ definition: "CREATE INDEX by_code ON public.code USING btree (id)", valid: true }] },
   ]) assert.throws(() => remaining(native, partner, { ...full, ...change }), /lineage/);
+});
+
+test("the supplied partner guard DDL admits only its applied settlement inventory", () => {
+  // Exercise the custom declarations in isolation; no generated baseline is needed.
+  const statements = tag => readFileSync(new URL(`../packages/coredb/partner-drizzle/${tag}.sql`, import.meta.url), "utf8")
+    .split("--> statement-breakpoint");
+  const files = [
+    step(tags[0], 1),
+    step(tags[1], 2, ...statements(tags[1]).filter(sql => /^CREATE TRIGGER partner_reserve_adjustment /m.test(sql))),
+    step(tags[2], 3, ...statements(tags[2])),
+    step(tags[3], 4, ...statements(tags[3]).filter(sql => /^CREATE TRIGGER fence_invoice /m.test(sql))),
+    step(tags[4], 5, ...statements(tags[4]).filter(sql =>
+      /^(?:CREATE UNIQUE INDEX|ALTER TABLE|CREATE VIEW|CREATE (?:CONSTRAINT )?TRIGGER (?:guard_import_payout|require_import_audit|adjustment_engine|require_deltas) )/m.test(sql))),
+  ];
+  const rows = files.map(({ hash, folderMillis }) => ({ hash, created_at: String(folderMillis) }));
+  const prefix = [...upstream.objects,
+    "t:public.purchase_adjustment:partner_reserve_adjustment:partner.reserve_adjustment:O:21:0:0:purchase_id",
+    "t:partner.reservation:fence_invoice:partner.fence_invoice:O:17:0:1",
+  ];
+  const settlement = [
+    "f:partner.commission_decision:decision_owner_fk", "f:partner.commission_decision:decision_money_fk",
+    "f:partner.commission_delta:delta_commission_fk",
+    "v:partner.commission_net", "rule:partner.commission_net:_RETURN:1:O:1",
+    "t:partner.payout:guard_import_payout:partner.guard_settlement_import:O:7:0:1",
+    "t:partner.payout:require_import_audit:partner.require_import_audit:O:5:1:1",
+    "t:partner.resource_owner:adjustment_engine:partner.guard_adjustment_engine:O:7:0:1",
+    "t:partner.adjustment:require_deltas:partner.require_deltas:O:21:1:1",
+  ];
+  const objects = [...prefix, ...settlement];
+  const indexes = [
+    "CREATE UNIQUE INDEX commission_account ON partner.commission USING btree (project_id, id, participant_id)",
+    "CREATE UNIQUE INDEX commission_money ON partner.commission USING btree (project_id, id, participant_id, currency)",
+  ].map(definition => ({ definition, valid: true }));
+  const money = "FOREIGN KEY (project_id, commission_id, participant_id, currency) REFERENCES partner.commission(project_id, id, participant_id, currency) ON DELETE RESTRICT";
+  const partner_fks = {
+    "commission_decision:decision_owner_fk": "FOREIGN KEY (project_id, commission_id, participant_id) REFERENCES partner.commission(project_id, id, participant_id) ON DELETE RESTRICT",
+    "commission_decision:decision_money_fk": money,
+    "commission_delta:delta_commission_fk": money,
+  };
+  const check = (change = {}, applied = rows) => runner.assertMigrationState([chains[0], { files, tables: {} }],
+    [native, applied], { ...upstream, partner: true, objects, indexes, partner_fks, ...change });
+  assert.deepEqual(check({ objects: prefix, indexes: [], partner_fks: {} }, rows.slice(0, -1)), [1]);
+  assert.deepEqual(check(), []);
+  assert.throws(() => check({}, rows.slice(0, -1)), /lineage/);
+  for (const missing of settlement) {
+    assert.throws(() => check({ objects: objects.filter(name => name !== missing) }), /lineage/);
+  }
+  for (const [from, to] of [["v:partner.", "r:partner."], ["_RETURN:1:O", "_RETURN:1:D"],
+    ["_RETURN:1:O", "_RETURN:2:O"], ["partner.require_deltas:O:21:1", "partner.require_deltas:O:21:0"],
+    ["partner.guard_adjustment_engine:O:7:0:1", "partner.guard_adjustment_engine:O:7:0:0"]]) {
+    assert.throws(() => check({ objects: objects.map(name => name.replace(from, to)) }), /lineage/);
+  }
+  for (const extra of ["rule:partner.commission_net:rewrite:2:O:1", "rule:public.project:_RETURN:1:O:1",
+    "v:public.commission_net", "rule:partner.commission:_RETURN:1:O:1"]) {
+    assert.throws(() => check({ objects: [...objects, extra] }), /lineage/);
+  }
+  for (const changed of [money.replace("RESTRICT", "CASCADE"), money.replace("partner.", "public."),
+    money.replace("participant_id, currency", "currency, participant_id")]) {
+    assert.throws(() => check({ partner_fks: { ...partner_fks, "commission_delta:delta_commission_fk": changed } }), /lineage/);
+  }
+  assert.throws(() => check({ indexes: indexes.slice(1) }), /lineage/);
 });

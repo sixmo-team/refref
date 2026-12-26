@@ -170,7 +170,17 @@ BEGIN
       RAISE EXCEPTION 'Referral does not belong to this participant' USING ERRCODE='23503';
     END IF;
   END IF;
-  IF NEW.mode='frozen' THEN
+  IF NEW.mode='offer' THEN
+    IF event_type<>'purchase' OR NOT EXISTS (
+      SELECT FROM partner.reservation r WHERE r.project_id=NEW.project_id AND r.id=NEW.metadata->>'reservationId'
+        AND r.phase='bound' AND r.invoice_id=NEW.business_key AND r.buyer_id=NEW.participant_id
+        AND r.program_id=NEW.program_id AND r.code_id=NEW.code_id AND r.terms_id=NEW.metadata->>'termsId'
+        AND r.request->>'customerExternalId'=ref.external_id AND r.offer->>'canonicalCode'=ref.applied_code
+        AND r.offer->>'referrerParticipantId'=ref.referrer_id AND r.binding->>'agreedMinor'=NEW.metadata->>'paidMinor'
+        AND coalesce(r.offer#>'{commission,rules}','[]'::jsonb)=NEW.rule_snapshot->'rules') THEN
+      RAISE EXCEPTION 'No matching bound invoice' USING ERRCODE='23514';
+    END IF;
+  ELSIF NEW.mode='frozen' THEN
     attribution := NEW.metadata#>'{referralSnapshot,attribution}';
     IF event_type<>'purchase' OR (attribution->>'productId',attribution->>'programId',attribution->>'codeId',
         attribution->>'codeValue',attribution->>'referrerParticipantId') IS DISTINCT FROM
@@ -256,8 +266,15 @@ BEGIN
   END IF;
   SELECT r.referrer_id INTO referrer FROM partner.referral r WHERE r.project_id=fact.project_id AND r.id=fact.referral_id;
   IF NEW.participant_id IS DISTINCT FROM referrer AND
-     (fact.mode='frozen' OR NEW.participant_id IS DISTINCT FROM fact.participant_id) THEN
+     (fact.mode IN ('frozen','offer') OR NEW.participant_id IS DISTINCT FROM fact.participant_id) THEN
     RAISE EXCEPTION 'Unrelated commission beneficiary' USING ERRCODE='23503';
+  END IF;
+  IF fact.mode='offer' AND (NEW.type IS DISTINCT FROM 'cash' OR NEW.currency IS DISTINCT FROM 'RUB'
+     OR NEW.initial_status IS DISTINCT FROM 'pending_disbursal' OR NOT EXISTS (
+       SELECT FROM jsonb_array_elements(fact.rule_snapshot->'rules') item WHERE item->>'ruleId'=NEW.rule_id
+         AND NEW.amount_minor=round((item#>>'{config,reward,amount}')::numeric * CASE item#>>'{config,reward,unit}'
+           WHEN 'fixed' THEN 100 WHEN 'percent' THEN (fact.metadata->>'paidMinor')::numeric*0.01 END))) THEN
+    RAISE EXCEPTION 'Commission differs from invoice terms' USING ERRCODE='23514';
   END IF;
   IF fact.mode='frozen' AND (NEW.type<>'cash' OR NEW.currency IS DISTINCT FROM fact.metadata->>'currency'
     OR NEW.amount_minor IS NULL OR NEW.amount_minor<0 OR NOT EXISTS (
@@ -348,6 +365,13 @@ BEGIN
       AND i.participant_id=b.id AND i.origin='tenant' AND i.external_id=b.external_id))) THEN
     RAISE EXCEPTION 'Unverified purchase identity' USING ERRCODE='23503';
   END IF;
+  IF NEW.mode='offer' AND NOT EXISTS (
+      SELECT FROM partner.reservation r WHERE r.project_id=NEW.project_id AND r.id=fact.metadata->>'reservationId'
+        AND r.phase='bound' AND r.source_namespace_id=NEW.source_namespace_id AND r.invoice_id=NEW.external_resource_id
+        AND r.offer->'firstPaidOnly'=to_jsonb(NEW.first_paid_only) AND NEW.currency='RUB'
+        AND r.binding->>'agreedMinor'=NEW.paid_minor::text AND fact.metadata->>'paidMinor'=NEW.paid_minor::text) THEN
+    RAISE EXCEPTION 'Invoice differs from accepted terms' USING ERRCODE='23514';
+  END IF;
   IF NEW.mode='frozen' THEN
     snapshot := fact.metadata->'referralSnapshot';
     price := snapshot->'pricing';
@@ -379,6 +403,13 @@ BEGIN
   IF NEW.business_key IS NOT NULL AND EXISTS (SELECT FROM partner.event_definition d WHERE d.id=NEW.definition_id AND d.type='purchase')
      AND NOT EXISTS (SELECT FROM partner.purchase p WHERE p.project_id=NEW.project_id AND p.event_id=NEW.id) THEN
     RAISE EXCEPTION 'Purchase event without financial root' USING ERRCODE='23514';
+  END IF;
+  IF NEW.mode='offer' AND (NOT EXISTS (
+    SELECT FROM partner.purchase b JOIN partner.application a ON a.project_id=b.project_id AND a.purchase_id=b.id
+      WHERE b.project_id=NEW.project_id AND b.event_id=NEW.id AND a.reservation_id=NEW.metadata->>'reservationId') OR
+      jsonb_array_length(NEW.rule_snapshot->'rules')<>(SELECT count(*) FROM partner.commission c
+        WHERE c.project_id=NEW.project_id AND c.event_id=NEW.id)) THEN
+    RAISE EXCEPTION 'Incomplete paid application' USING ERRCODE='23514';
   END IF;
   IF NEW.mode='frozen' AND NEW.outcome='processed' AND
     jsonb_array_length(NEW.metadata#>'{referralSnapshot,commission,rules}')<>(
@@ -426,8 +457,9 @@ BEGIN
   INSERT INTO partner.resource_owner AS o (project_id,source_namespace_id,resource_type,external_resource_id,engine,purchase_id)
     VALUES (NEW.project_id,NEW.source_namespace_id,NEW.resource_type,NEW.external_resource_id,source_engine,NEW.id)
     ON CONFLICT (project_id,source_namespace_id,resource_type,external_resource_id)
-    DO UPDATE SET purchase_id=EXCLUDED.purchase_id, pending_adjustment_id=NULL
-    WHERE o.engine='native' AND EXCLUDED.engine='native' AND o.pending_adjustment_id IS NOT NULL;
+    DO UPDATE SET purchase_id=EXCLUDED.purchase_id, pending_adjustment_id=NULL, reservation_id=NULL
+    WHERE (o.engine='native' AND EXCLUDED.engine='native' AND o.pending_adjustment_id IS NOT NULL)
+       OR (o.engine='partner' AND EXCLUDED.engine='partner' AND o.reservation_id IS NOT NULL);
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Financial resource already owned' USING ERRCODE='23505', CONSTRAINT='resource_owner_pk';
   END IF;
@@ -510,6 +542,16 @@ CREATE TRIGGER guard_proven_order BEFORE INSERT ON partner.resource_owner FOR EA
 CREATE FUNCTION partner.protect_resource() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  IF TG_OP='UPDATE' AND OLD.reservation_id IS NOT NULL AND NEW.reservation_id IS NULL AND NEW.engine='partner'
+    AND (NEW.project_id,NEW.source_namespace_id,NEW.resource_type,NEW.external_resource_id)=
+        (OLD.project_id,OLD.source_namespace_id,OLD.resource_type,OLD.external_resource_id) AND (
+      EXISTS (SELECT FROM partner.purchase b JOIN partner.event e ON e.project_id=b.project_id AND e.id=b.event_id
+        WHERE b.project_id=NEW.project_id AND b.id=NEW.purchase_id AND b.mode='offer'
+          AND e.metadata->>'reservationId'=OLD.reservation_id AND b.external_resource_id=NEW.external_resource_id)
+      OR EXISTS (SELECT FROM partner.application a WHERE a.project_id=NEW.project_id AND a.id=NEW.application_id
+        AND a.kind='zero' AND a.reservation_id=OLD.reservation_id AND a.invoice_id=NEW.external_resource_id)) THEN
+    RETURN NEW;
+  END IF;
   IF TG_OP='DELETE' OR OLD.pending_adjustment_id IS NULL OR NEW.pending_adjustment_id IS NOT NULL
     OR NEW.engine<>'native' OR NOT EXISTS (SELECT FROM public.purchase p WHERE p.project_id=OLD.project_id
       AND p.id=NEW.purchase_id AND p.source_namespace_id=OLD.source_namespace_id AND p.resource_type=OLD.resource_type
@@ -557,12 +599,18 @@ BEGIN
     END IF;
     IF NEW.ingress=OLD.ingress THEN RETURN NULL; END IF;
   END IF;
-  IF current_setting('transaction_isolation')<>'read committed' THEN
+  IF current_setting('transaction_isolation')<>'read committed' AND NOT (
+      current_setting('transaction_isolation')='serializable' AND current_database()='refref_target'
+      AND session_user=current_user AND current_user='transfer_writer'
+      AND EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted AND locktype='relation'
+        AND relation='public.project'::regclass AND mode='ExclusiveLock')
+      AND EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND granted AND locktype='advisory'
+        AND classid=735539 AND objid=9 AND objsubid=2 AND mode='ExclusiveLock')) THEN
     RAISE EXCEPTION 'Policy activation requires a current inventory' USING ERRCODE='23514';
   END IF;
   LOCK TABLE public.event, public.purchase, public.purchase_adjustment, public.paid_history_evidence,
     public.paid_history_namespace, public.referral, partner.referral, partner.event, partner.purchase,
-    partner.purchase_domain, partner.purchase_scope IN SHARE MODE;
+    partner.purchase_domain, partner.purchase_scope, partner.reservation, partner.adjustment IN SHARE MODE;
   -- Version fence for current_ingress; no Project fields or timestamps change.
   UPDATE public.project SET name=name WHERE id=NEW.project_id;
   IF EXISTS (SELECT FROM public.event e WHERE e.project_id=NEW.project_id AND e.type='purchase'
@@ -578,6 +626,10 @@ BEGIN
     RAISE EXCEPTION 'Incompatible native history or work in progress' USING ERRCODE='23514';
   END IF;
   IF NEW.ingress='partner' THEN RETURN NULL; END IF;
+  IF EXISTS (SELECT FROM partner.reservation r WHERE r.project_id=NEW.project_id AND r.phase IN ('reserved','bound'))
+    OR EXISTS (SELECT FROM partner.adjustment a WHERE a.project_id=NEW.project_id AND a.state='pending') THEN
+    RAISE EXCEPTION 'Partner work in progress' USING ERRCODE='23514';
+  END IF;
   IF (SELECT count(DISTINCT d.engine) FROM partner.purchase_scope s JOIN partner.purchase_domain d
       ON (d.project_id,d.id)=(s.project_id,s.domain_id) WHERE s.project_id=NEW.project_id)<>2
     OR EXISTS (SELECT FROM public.purchase p WHERE p.project_id=NEW.project_id
@@ -625,6 +677,8 @@ BEGIN
     EXECUTE format('GRANT INSERT ON partner.event_definition, partner.owner, partner.identity, partner.terms, partner.program_review,
       partner.acceptance, partner.link, partner.referral, partner.event_status_history, partner.purchase,
       partner.first_claim, partner.commission TO %I', app_role);
+    EXECUTE format('GRANT INSERT ON partner.application, partner.reservation TO %I', app_role);
+    EXECUTE format('GRANT UPDATE (phase,invoice_id,binding,closure,updated_at) ON partner.reservation TO %I', app_role);
     EXECUTE format('GRANT INSERT, UPDATE (enabled) ON partner.console_admission TO %I', app_role);
     EXECUTE format('GRANT INSERT, UPDATE ON partner.program, partner.rule, partner.code TO %I', app_role);
     EXECUTE format('GRANT DELETE ON partner.program TO %I', app_role);

@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint, boolean, check, foreignKey, index, integer, jsonb, pgSchema,
-  primaryKey, text, timestamp, unique,
+  primaryKey, text, timestamp, unique, uniqueIndex,
 } from "drizzle-orm/pg-core";
 import * as native from "./schema.js";
 
@@ -211,6 +211,9 @@ export const terms = partner.table("terms", {
   startDate: instant("start_date"),
   endDate: instant("end_date"),
   fingerprint: text("fingerprint").notNull(),
+  // Retain the immutable F document ingredients alongside the checked Core
+  // projection. Never use the legacy hash to authorize a new revision.
+  sourceEdition: jsonb("source_edition"),
   publishedBy: person("published_by").notNull(),
 }, (t) => [
   unique("terms_scope").on(t.projectId, t.programId, t.id),
@@ -257,6 +260,23 @@ export const code = partner.table("code", {
     foreignColumns: [native.participant.projectId, native.participant.id] }).onDelete("restrict"),
   check("code_canonical", sql`${t.code} COLLATE "C" ~ '^[a-z0-9]{3,32}$'`),
 ]);
+// Provisioned by the operator. Giving out an API key alone exposes nothing.
+// Recipient is the immutable Better Auth key ID, never its secret or a URL.
+export const landingGrant = partner.table("landing_grant", {
+  projectId: project(), programId: text("program_id").notNull(), participantId: text("participant_id").notNull(),
+  recipient: text("recipient").notNull(), destinationOrigin: text("destination_origin").notNull(),
+  displayName: boolean("display_name").notNull().default(false), emailProofRef: text("email_proof_ref"),
+  proofRef: text("proof_ref").notNull(), validUntil: instant("valid_until").notNull(), revokedAt: instant("revoked_at"),
+}, t => [
+  primaryKey({ columns: [t.projectId, t.programId, t.participantId, t.recipient] }),
+  foreignKey({ name: "landing_program_fk", columns: [t.projectId, t.programId],
+    foreignColumns: [program.projectId, program.id] }).onDelete("restrict"),
+  foreignKey({ name: "landing_participant_fk", columns: [t.projectId, t.participantId],
+    foreignColumns: [native.participant.projectId, native.participant.id] }).onDelete("restrict"),
+  check("landing_proof", sql`btrim(${t.proofRef})<>'' AND btrim(${t.recipient})<>'' AND isfinite(${t.validUntil}) AND
+    (${t.emailProofRef} IS NULL OR (btrim(${t.emailProofRef})<>'' AND ${t.emailProofRef}<>${t.proofRef}))`),
+]);
+
 export const link = partner.table("link", {
   ...record(),
   projectId: text("project_id").notNull(),
@@ -302,13 +322,15 @@ export const event = partner.table("event", {
   referralId: text("referral_id"),
   codeId: text("code_id"),
   definitionId: text("definition_id").notNull().references(() => eventDefinition.id, { onDelete: "restrict" }),
-  mode: text("mode", { enum: ["classic", "frozen"] }).notNull(),
+  mode: text("mode", { enum: modes }).notNull(),
   profile: text("profile", { enum: ["direct", "partner", "unknown"] }).notNull(),
   transport: text("transport", { enum: ["api", "web", "unknown"] }).notNull(),
   status: text("status").notNull().default("pending"),
   statusRevision: integer("status_revision").notNull().default(0),
   outcome: text("outcome", { enum: ["pending", "processed", "failed", "unknown"] }).notNull().default("pending"),
   businessKey: text("business_key"),
+  // V1/V2 share an order domain; an invoice may have the same literal ID.
+  invoice: boolean("invoice").generatedAlwaysAs(sql`mode='offer'`),
   occurredAt: instant("occurred_at"),
   metadata: jsonb("metadata"),
   ruleSnapshot: jsonb("rule_snapshot"),
@@ -316,7 +338,7 @@ export const event = partner.table("event", {
   unique("event_scope").on(t.projectId, t.id),
   unique("event_program_scope").on(t.projectId, t.programId, t.id),
   unique("event_purchase_scope").on(t.projectId, t.id, t.mode, t.businessKey),
-  unique("event_business_key").on(t.projectId, t.definitionId, t.businessKey),
+  unique("event_business_key").on(t.projectId, t.definitionId, t.invoice, t.businessKey),
   index("event_range").on(t.projectId, t.occurredAt, t.id),
   index("event_code_range").on(t.projectId, t.codeId, t.occurredAt),
   foreignKey({ name: "event_program_fk", columns: [t.projectId, t.programId],
@@ -344,7 +366,12 @@ export const event = partner.table("event", {
       AND num_nonnulls(${t.programId},${t.participantId},${t.referralId},${t.codeId},${t.occurredAt},${t.businessKey})=6
       AND ${t.metadata}->'schemaVersion'='2'::jsonb AND ${t.metadata}->>'source'='api'
       AND ${t.metadata}->>'orderId'=${t.businessKey} AND ${t.metadata}#>'{referralSnapshot,schemaVersion}'='1'::jsonb
-      AND ${t.metadata}#>'{referralSnapshot,calculationVersion}'='1'::jsonb)) IS TRUE`),
+      AND ${t.metadata}#>'{referralSnapshot,calculationVersion}'='1'::jsonb) OR
+    (${t.mode}='offer' AND ${t.transport}='api' AND ${t.profile}='partner' AND ${t.outcome}='processed' AND ${t.status}='processed'
+      AND num_nonnulls(${t.programId},${t.participantId},${t.referralId},${t.codeId},${t.occurredAt},${t.businessKey})=6
+      AND ${t.metadata}->'schemaVersion'='3'::jsonb AND ${t.metadata}->>'source'='api'
+      AND ${t.metadata}->>'invoiceId'=${t.businessKey} AND ${t.metadata}->>'currency'='RUB'
+      AND ${t.metadata}->>'paidMinor' ~ '^[1-9][0-9]*$' AND jsonb_typeof(${t.ruleSnapshot}->'rules')='array')) IS TRUE`),
 ]);
 export const eventStatusHistory = partner.table("event_status_history", {
   projectId: text("project_id").notNull(),
@@ -375,7 +402,7 @@ export const purchase = partner.table("purchase", {
   eventId: text("event_id").notNull(),
   programId: text("program_id"),
   buyerId: text("buyer_id"),
-  mode: text("mode", { enum: ["classic", "frozen"] }).notNull(),
+  mode: text("mode", { enum: modes }).notNull(),
   paidMinor: bigint("paid_minor", { mode: "bigint" }),
   currency: text("currency"),
   firstPaidOnly: boolean("first_paid_only").notNull().default(false),
@@ -391,8 +418,9 @@ export const purchase = partner.table("purchase", {
     foreignColumns: [native.participant.projectId, native.participant.id] }).onDelete("restrict"),
   foreignKey({ name: "purchase_program_fk", columns: [t.projectId, t.programId],
     foreignColumns: [program.projectId, program.id] }).onDelete("restrict"),
-  check("purchase_shape", sql`${t.resourceType}='order' AND btrim(${t.externalResourceId})<>'' AND (
-    (${t.mode}='classic' AND NOT ${t.firstPaidOnly}) OR (${t.mode}='frozen' AND ${t.programId} IS NOT NULL
+  check("purchase_shape", sql`${t.resourceType}=CASE WHEN ${t.mode}='offer' THEN 'invoice' ELSE 'order' END
+    AND btrim(${t.externalResourceId})<>'' AND (
+    (${t.mode}='classic' AND NOT ${t.firstPaidOnly}) OR (${t.mode} IN ('frozen','offer') AND ${t.programId} IS NOT NULL
       AND ${t.buyerId} IS NOT NULL AND ${t.paidMinor} IS NOT NULL AND ${t.paidMinor}>0
       AND ${t.currency} IS NOT NULL AND ${t.currency} ~ '^[A-Z]{3}$'))`),
 ]);
@@ -433,6 +461,70 @@ export const commission = partner.table("commission", {
     foreignColumns: [event.projectId, event.programId, event.id] }).onDelete("restrict"),
 ]);
 
+// Only the installation operator may attest an EE cutover. The reviewed
+// terms (including the benefit and period) are immutable; disabling intake
+// must not strand callbacks for already reserved applications.
+export const offerAdmission = partner.table("offer_admission", {
+  projectId: project(), programId: text("program_id").notNull(), termsId: text("terms_id").notNull(),
+  evidence: text("evidence").notNull(), enabled: boolean("enabled").notNull().default(false),
+}, t => [
+  primaryKey({ columns: [t.projectId, t.programId, t.termsId] }),
+  check("offer_admission_evidence", sql`btrim(${t.evidence})<>''`),
+  foreignKey({ name: "offer_admission_terms_fk", columns: [t.projectId, t.programId, t.termsId],
+    foreignColumns: [terms.projectId, terms.programId, terms.id] }).onDelete("restrict"),
+]);
+
+export const reservation = partner.table("reservation", {
+  ...record(), projectId: project(), programId: text("program_id").notNull(), termsId: text("terms_id").notNull(),
+  checkoutId: text("checkout_id").notNull(), buyerId: text("buyer_id").notNull(), codeId: text("code_id").notNull(),
+  sourceNamespaceId: text("source_namespace_id").notNull(), invoiceId: text("invoice_id"),
+  phase: text("phase", { enum: ["reserved", "bound", "consumed", "released"] }).notNull(),
+  request: jsonb("request").notNull(), offer: jsonb("offer").notNull(), binding: jsonb("binding"), closure: jsonb("closure"),
+}, t => [
+  unique("reservation_scope").on(t.projectId, t.id),
+  unique("reservation_checkout").on(t.projectId, t.checkoutId),
+  unique("reservation_invoice").on(t.projectId, t.invoiceId),
+  uniqueIndex("reservation_usage").on(t.projectId, t.buyerId, t.codeId).where(sql`${t.phase}<>'released'`),
+  foreignKey({ name: "reservation_terms_fk", columns: [t.projectId, t.programId, t.termsId],
+    foreignColumns: [offerAdmission.projectId, offerAdmission.programId, offerAdmission.termsId] }).onDelete("restrict"),
+  foreignKey({ name: "reservation_code_fk", columns: [t.projectId, t.codeId],
+    foreignColumns: [code.projectId, code.id] }).onDelete("restrict"),
+  foreignKey({ name: "reservation_buyer_fk", columns: [t.projectId, t.buyerId],
+    foreignColumns: [native.participant.projectId, native.participant.id] }).onDelete("restrict"),
+  foreignKey({ name: "reservation_source_fk", columns: [t.projectId, t.sourceNamespaceId],
+    foreignColumns: [native.sourceNamespace.projectId, native.sourceNamespace.id] }).onDelete("restrict"),
+  check("reservation_shape", sql`(${t.phase} IN ('reserved','bound','consumed','released')
+    AND (${t.phase}='released')=(${t.closure} IS NOT NULL)
+    AND (${t.invoiceId} IS NULL)=(${t.binding} IS NULL)
+    AND (${t.phase}<>'reserved' OR ${t.invoiceId} IS NULL) AND (${t.phase}<>'bound' OR ${t.invoiceId} IS NOT NULL)
+    AND ${t.request}->>'checkoutId'=${t.checkoutId} AND ${t.request}->>'productId'=${t.projectId}
+    AND ${t.request}->>'programId'=${t.programId} AND ${t.request}->>'codeId'=${t.codeId} AND ${t.request}->>'termsId'=${t.termsId}
+    AND ${t.offer}->>'codeId'=${t.codeId} AND ${t.offer}->>'termsId'=${t.termsId}
+    AND (${t.binding} IS NULL OR (${t.binding}->>'invoiceId'=${t.invoiceId} AND ${t.binding}->>'reservationId'=${t.id}))) IS TRUE`),
+]);
+
+export const application = partner.table("application", {
+  ...record(), projectId: project(), reservationId: text("reservation_id").notNull(),
+  kind: text("kind", { enum: ["zero", "grant", "paid"] }).notNull(),
+  invoiceId: text("invoice_id"), assignmentId: text("assignment_id"), purchaseId: text("purchase_id"),
+  proof: jsonb("proof").notNull(),
+}, t => [
+  unique("application_scope").on(t.projectId, t.id),
+  unique("application_reservation").on(t.projectId, t.reservationId),
+  unique("application_invoice").on(t.projectId, t.invoiceId),
+  unique("application_assignment").on(t.projectId, t.assignmentId),
+  unique("application_purchase").on(t.projectId, t.purchaseId),
+  foreignKey({ name: "application_reservation_fk", columns: [t.projectId, t.reservationId],
+    foreignColumns: [reservation.projectId, reservation.id] }).onDelete("restrict"),
+  foreignKey({ name: "application_purchase_fk", columns: [t.projectId, t.purchaseId],
+    foreignColumns: [purchase.projectId, purchase.id] }).onDelete("restrict"),
+  check("application_shape", sql`(${t.kind} IN ('paid','zero','grant') AND num_nonnulls(${t.invoiceId},${t.assignmentId})=1
+    AND (${t.kind}='paid')=(${t.purchaseId} IS NOT NULL) AND (${t.kind}='grant')=(${t.assignmentId} IS NOT NULL)
+    AND ${t.proof}->>'reservationId'=${t.reservationId} AND btrim(${t.proof}->>'evidenceId')<>''
+    AND (CASE WHEN ${t.kind}='grant' THEN ${t.proof}->>'assignmentId'=${t.assignmentId}
+      ELSE ${t.proof}->>'kind'=${t.kind} AND ${t.proof}->>'orderId'=${t.invoiceId} END)) IS TRUE`),
+]);
+
 // A native adjustment can arrive before its purchase. The same key is then
 // pinned to that adjustment until the native root replaces the reservation.
 export const resourceOwner = partner.table("resource_owner", {
@@ -440,12 +532,20 @@ export const resourceOwner = partner.table("resource_owner", {
   engine: text("engine", { enum: engines }).notNull(),
   purchaseId: text("purchase_id"),
   pendingAdjustmentId: text("pending_adjustment_id"),
+  reservationId: text("reservation_id"),
+  applicationId: text("application_id"),
   nativePurchaseId: text("native_purchase_id").generatedAlwaysAs(sql`CASE WHEN engine='native' THEN purchase_id END`),
   partnerPurchaseId: text("partner_purchase_id").generatedAlwaysAs(sql`CASE WHEN engine='partner' THEN purchase_id END`),
 }, (t) => [
   primaryKey({ name: "resource_owner_pk", columns: [t.projectId, t.sourceNamespaceId, t.resourceType, t.externalResourceId] }),
-  check("resource_engine", sql`${t.engine} IN ('native','partner') AND num_nonnulls(${t.purchaseId},${t.pendingAdjustmentId})=1
-    AND (${t.pendingAdjustmentId} IS NULL OR ${t.engine}='native')`),
+  check("resource_engine", sql`${t.engine} IN ('native','partner')
+    AND num_nonnulls(${t.purchaseId},${t.pendingAdjustmentId},${t.reservationId},${t.applicationId})=1
+    AND (${t.pendingAdjustmentId} IS NULL OR ${t.engine}='native')
+    AND (num_nonnulls(${t.reservationId},${t.applicationId})=0 OR (${t.engine}='partner' AND ${t.resourceType}='invoice'))`),
+  foreignKey({ name: "resource_reservation_fk", columns: [t.projectId, t.reservationId],
+    foreignColumns: [reservation.projectId, reservation.id] }).onDelete("restrict"),
+  foreignKey({ name: "resource_application_fk", columns: [t.projectId, t.applicationId],
+    foreignColumns: [application.projectId, application.id] }).onDelete("restrict"),
   foreignKey({ name: "resource_source_fk", columns: [t.projectId, t.sourceNamespaceId],
     foreignColumns: [native.sourceNamespace.projectId, native.sourceNamespace.id] }).onDelete("restrict"),
   foreignKey({ name: "resource_native_fk", columns: [t.projectId, t.nativePurchaseId],

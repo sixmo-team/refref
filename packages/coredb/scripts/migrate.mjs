@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const registrations = {
   drizzle: ["0000_baseline", "0001_guards"],
-  "partner-drizzle": ["0000_partner", "0001_partner_guards", "0002_console_admission"],
+  "partner-drizzle": ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement"],
 };
 export const migrationChains = Object.freeze(Object.keys(registrations).map(folder => Object.freeze({
   migrationsFolder: fileURLToPath(new URL(`../${folder}`, import.meta.url)),
@@ -116,8 +116,9 @@ export function assertIndexDefinitions(expected, actual) {
 
 // Both current chains have one generated baseline followed by custom guards/data.
 // A partner trigger on public belongs to the partner prefix, not to the U baseline.
-function expectedObjects(files, count, tables, objects, indexes) {
+function expectedObjects(files, count, tables, objects, indexes, partnerKeys) {
   if (!count) return;
+  let commissionNet;
   for (const [table, model] of Object.entries(tables)) {
     for (const column of Object.values(model.columns)) {
       const type = column.type === "timestamp" ? "timestamp without time zone" : column.type;
@@ -137,10 +138,28 @@ function expectedObjects(files, count, tables, objects, indexes) {
         objects.push(`r:${schema}.${name}`);
       }
       for (const [, name] of statement.matchAll(/sequence name "(\w+)"/gi)) objects.push(`S:public.${name}`);
+      // Baseline foreign keys come from the snapshot. Custom ALTERs may
+      // declare several composite keys on the same table in one statement.
+      if (i > 0) {
+        for (const [, table, additions] of statement.matchAll(/^ALTER TABLE partner\.(\w+)\s+([^;]+);/gm)) {
+          for (const clause of additions.split(/,\s*(?=ADD CONSTRAINT )/)) {
+            const key = /^ADD CONSTRAINT (\w+)\s+(FOREIGN KEY[^;]+)$/.exec(clause);
+            lineage(key);
+            const [, name, definition] = key;
+            lineage(partnerKeys?.[`${table}:${name}`]?.replace(/\s+/g, "") === definition.replace(/\s+/g, ""));
+            objects.push(`f:partner.${table}:${name}`);
+          }
+        }
+      }
+      for (const [, query] of statement.matchAll(/^CREATE VIEW partner\.commission_net AS\s+(SELECT [^;]+);/gm)) {
+        lineage(!commissionNet);
+        commissionNet = query;
+        objects.push("v:partner.commission_net", "rule:partner.commission_net:_RETURN:1:O:1");
+      }
       for (const [, name, lang, options, body] of statement.matchAll(/^CREATE FUNCTION ([\w.]+)\([^]*?\s+LANGUAGE (\w+)(.*?) AS \$\$([^]*?)\$\$;/gm)) {
         objects.push(`fn:${qualified(name)}:${lang}:${Number(options.includes("SECURITY DEFINER"))}:${options.includes("STABLE") ? "s" : "v"}:${options.includes("SET search_path") ? "search_path=pg_catalog, pg_temp" : ""}:${body}`);
       }
-      for (const [, name, when, events, table, clauses, fn] of statement.matchAll(/^CREATE (?:CONSTRAINT )?TRIGGER (\w+) (BEFORE|AFTER) (.*?) ON ([\w.]+) (.*?)EXECUTE FUNCTION ([\w.]+)\(/gm)) {
+      for (const [, name, when, events, table, clauses, fn] of statement.matchAll(/^CREATE (?:CONSTRAINT )?TRIGGER (\w+)\s+(BEFORE|AFTER)\s+([^;]*?)\s+ON\s+([\w.]+)\s+([^;]*?)EXECUTE FUNCTION ([\w.]+)\(/gm)) {
         const type = 1 | (when === "BEFORE" ? 2 : 0) | (events.includes("INSERT") ? 4 : 0) |
           (events.includes("DELETE") ? 8 : 0) | (events.includes("UPDATE") ? 16 : 0);
         const column = /UPDATE OF (\w+)/.exec(events)?.[1];
@@ -148,10 +167,12 @@ function expectedObjects(files, count, tables, objects, indexes) {
       }
     }
   }
+  return commissionNet;
 }
 
-export function assertMigrationState(chains, rows, catalog, complete = false) {
+function migrationState(chains, rows, catalog, complete) {
   const pending = [];
+  let commissionNet;
   const expected = [];
   const indexes = [];
   const upstream = rows[0]?.length ?? 0;
@@ -163,13 +184,21 @@ export function assertMigrationState(chains, rows, catalog, complete = false) {
     lineage(rows[i] === null || applied.length > 0);
     assertJournal(files, applied, complete);
     if (applied.length < files.length) pending.push(i);
-    expectedObjects(files, applied.length, tables, expected, indexes);
+    const view = expectedObjects(files, applied.length, tables, expected, indexes, catalog.partner_fks);
+    if (view) {
+      lineage(i === 1);
+      commissionNet = view;
+    }
   }
   assertIndexDefinitions(indexes, catalog.indexes);
   const actual = catalog.objects.toSorted();
   expected.sort();
   lineage(actual.length === expected.length && actual.every((name, i) => expected[i] === name));
-  return pending;
+  return { pending, commissionNet };
+}
+
+export function assertMigrationState(chains, rows, catalog, complete = false) {
+  return migrationState(chains, rows, catalog, complete).pending;
 }
 
 async function checkState(sql, chains, complete = false) {
@@ -199,7 +228,12 @@ async function checkState(sql, chains, complete = false) {
           (c.relname IN ('__drizzle_migrations_pkey','partner_migrations_pkey') AND c.relkind='i'))) IS NOT TRUE) AS known_journal,
       NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname IN ('public','partner') AND (
-          c.relowner<>current_user::regrole OR c.relrowsecurity OR c.relhasrules OR c.relpersistence<>'p')) AS known_relations,
+          c.relowner<>current_user::regrole OR c.relrowsecurity OR c.relpersistence<>'p' OR
+          c.relhasrules<>(n.nspname='partner' AND c.relname='commission_net' AND c.relkind='v' AND c.reloptions IS NULL)
+        )) AS known_relations,
+      (SELECT jsonb_object_agg(c.relname||':'||k.conname,pg_get_constraintdef(k.oid))
+        FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
+        WHERE c.relnamespace=to_regnamespace('partner') AND k.contype='f' AND k.convalidated) AS partner_fks,
       NOT EXISTS (SELECT FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
         WHERE n.nspname IN ('public','partner','drizzle') AND typtype IN ('d','e','r','m')) AS known_types,
       NOT EXISTS (SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
@@ -228,6 +262,8 @@ async function checkState(sql, chains, complete = false) {
       WHERE n.nspname IN ('public','partner') AND c.relkind NOT IN ('i','I')
     )
     SELECT relkind::text||':'||name AS name FROM relations
+    UNION ALL SELECT concat_ws(':','rule',r.name,w.rulename,w.ev_type,w.ev_enabled,w.is_instead::int)
+      FROM relations r JOIN pg_rewrite w ON w.ev_class=r.oid
     UNION ALL SELECT concat_ws(':','c',r.name,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int)
       FROM relations r JOIN pg_attribute a ON a.attrelid=r.oid
       WHERE r.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
@@ -246,7 +282,18 @@ async function checkState(sql, chains, complete = false) {
       LEFT JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=ANY(t.tgattr)
       WHERE NOT t.tgisinternal`;
   catalog.objects = objects.map(({ name }) => name);
-  return assertMigrationState(chains, rows, catalog, complete);
+  const { pending, commissionNet } = migrationState(chains, rows, catalog, complete);
+  if (commissionNet) {
+    // Deparse the checked-in SELECT with this same PG16 parser. Never run
+    // the query or trust a replacement view just because it has a _RETURN.
+    await sql.unsafe(`CREATE TEMP VIEW expected_commission_net AS ${commissionNet}`);
+    const [view] = await sql`
+      SELECT pg_get_viewdef('partner.commission_net'::regclass) =
+        pg_get_viewdef('pg_temp.expected_commission_net'::regclass) AS matches`;
+    lineage(view.matches);
+    await sql`DROP VIEW pg_temp.expected_commission_net`;
+  }
+  return pending;
 }
 
 export async function migratePrivate(url) {
