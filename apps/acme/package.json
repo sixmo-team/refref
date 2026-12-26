@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@refref/api-contracts": "workspace:*",
+    "@refref/types": "workspace:*",
     "jose": "^6.2.8",
     "next": "16.5.3",
     "react": "^19.2.8",

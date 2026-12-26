@@ -13,18 +13,19 @@ import { verifyRefRefSignature } from "@/lib/webhook-signature";
  * idempotently on the Reward ID, because a delivery can repeat.
  */
 export async function POST(request: NextRequest) {
-  const { webhookSecret } = getRefRefConfig();
+  const { projectId, webhookSecret } = getRefRefConfig();
   if (!webhookSecret)
     return NextResponse.json(
       { error: "Webhooks are not configured" },
       { status: 503 },
     );
-  const rawBody = await request.text();
+  const rawBody = new Uint8Array(await request.arrayBuffer());
+  const id = request.headers.get("webhook-id");
   if (
-    !verifyRefRefSignature(
+    !id || !verifyRefRefSignature(
       rawBody,
       {
-        id: request.headers.get("webhook-id"),
+        id,
         timestamp: request.headers.get("webhook-timestamp"),
         signature: request.headers.get("webhook-signature"),
       },
@@ -36,6 +37,6 @@ export async function POST(request: NextRequest) {
   if (!event)
     return NextResponse.json({ error: "Not an event" }, { status: 400 });
   return new NextResponse(null, {
-    status: await applyRefRefEvent(event, revokeRefRefReward),
+    status: await applyRefRefEvent(event, projectId, id, revokeRefRefReward),
   });
 }

@@ -32,7 +32,7 @@ export function markVoided(rewardId: string) {
   voided.add(rewardId);
 }
 
-export const isGranted = (rewardId: string) => grants.has(rewardId);
+export const storageGrant = (rewardId: string): Readonly<Grant> | undefined => grants.get(rewardId);
 
 /** Takes back the storage of a Reward. */
 export function removeGrant(rewardId: string) {

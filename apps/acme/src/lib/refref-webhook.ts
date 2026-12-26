@@ -1,44 +1,28 @@
+import { webhookEventSchemas } from "@refref/api-contracts/v1";
+import { maxCustomQuantity } from "@refref/types";
 import { z } from "zod";
 import { getUserById } from "./state";
-import { grantStorage, isGranted, markVoided, removeGrant } from "./storage";
+import { grantStorage, storageGrant, markVoided, removeGrant } from "./storage";
 
 /** The custom unit that ACME maps to bonus storage. */
 const storageUnitKey = "storage_mb";
-/**
- * The fields of an event that ACME reads. Only these are parsed, so a new
- * event type or a new value elsewhere in the Reward does not fail a delivery.
- */
-const eventSchema = z.object({
-  type: z.string(),
-  data: z
-    .object({
-      reward: z
-        .object({
-          id: z.string(),
-          beneficiary: z.object({
-            kind: z.string(),
-            externalId: z.string(),
-          }),
-          custom: z
-            .object({ unitKey: z.string(), quantity: z.number() })
-            .nullable()
-            .optional(),
-          void: z.unknown().nullable().optional(),
-        })
-        .optional(),
-    })
-    .optional(),
-});
-export type RefRefEvent = z.infer<typeof eventSchema>;
+const eventType = z.object({ type: z.string().min(1) });
 
-/** Parses a delivery body; null when it is not an event. */
-export function parseRefRefEvent(rawBody: string): RefRefEvent | null {
+/** Ignore unrelated event types but require the full v1 contract for effects. */
+export function parseRefRefEvent(rawBody: Uint8Array) {
+  let value: unknown;
   try {
-    const parsed = eventSchema.safeParse(JSON.parse(rawBody));
-    return parsed.success ? parsed.data : null;
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBody));
   } catch {
     return null;
   }
+  const envelope = eventType.safeParse(value);
+  if (!envelope.success) return null;
+  const { type } = envelope.data;
+  if (type !== "reward.earned" && type !== "reward.voided")
+    return { type: "other" } as const;
+  const parsed = webhookEventSchemas[type].safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -52,14 +36,28 @@ export function parseRefRefEvent(rawBody: string): RefRefEvent | null {
  * - Any other event type: nothing to do (204).
  */
 export async function applyRefRefEvent(
-  event: RefRefEvent,
+  event: NonNullable<ReturnType<typeof parseRefRefEvent>>,
+  projectId: string,
+  signedId: string,
   revoke: (rewardId: string) => Promise<void>,
 ): Promise<number> {
-  const reward = event.data?.reward;
-  if (!reward) return 204;
+  if (event.type === "other") return 204;
+  const { reward } = event.data;
+  if (event.projectId !== projectId || reward.projectId !== projectId) return 403;
+  const { beneficiary, benefitKind, custom, discount, money } = reward;
+  if (event.id !== signedId || !reward.id.trim() || !beneficiary.externalId.trim() ||
+      !beneficiary.participantId.trim() ||
+      (benefitKind === "custom") !== !!custom || (benefitKind === "discount") !== !!discount ||
+      (benefitKind === "cash" || benefitKind === "credit") !== !!money ||
+      (custom && (custom.quantity < 1 || custom.quantity > maxCustomQuantity)) ||
+      (event.type === "reward.voided" && !reward.void?.id.trim())) return 400;
+  const storage = beneficiary.kind === "individual" && custom?.unitKey === storageUnitKey;
+  const existing = storageGrant(reward.id);
+  if (existing && (!storage || existing.userId !== beneficiary.externalId ||
+      existing.megabytes !== custom?.quantity)) return 400;
   if (event.type === "reward.voided") {
     markVoided(reward.id);
-    if (!isGranted(reward.id)) return 204;
+    if (!existing) return 204;
     // The grant goes only after RefRef records the revocation, so a retry
     // after a failed call revokes again.
     try {
@@ -70,15 +68,9 @@ export async function applyRefRefEvent(
     removeGrant(reward.id);
     return 204;
   }
-  if (event.type !== "reward.earned") return 204;
-  // ACME users are individual participants named by their user ID.
-  const userId =
-    reward.beneficiary.kind === "individual"
-      ? reward.beneficiary.externalId
-      : null;
-  if (reward.custom?.unitKey !== storageUnitKey || reward.void || !userId)
-    return 202;
+  if (!storage || !custom || reward.void) return 202;
+  const userId = beneficiary.externalId;
   if (!getUserById(userId)) return 404;
   // A Reward voided here earlier is not granted.
-  return grantStorage(reward.id, userId, reward.custom.quantity) ? 204 : 202;
+  return grantStorage(reward.id, userId, custom.quantity) ? 204 : 202;
 }

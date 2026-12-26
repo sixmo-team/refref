@@ -7,7 +7,7 @@ import { verifyRefRefSignature } from "@/lib/webhook-signature";
 
 const secret = `whsec_${Buffer.from("the secret of the ACME test endpoint").toString("base64")}`;
 vi.mock("@/lib/refref-runtime-config", () => ({
-  getRefRefConfig: () => ({ webhookSecret: secret }),
+  getRefRefConfig: () => ({ webhookSecret: secret, projectId: "prj_1" }),
 }));
 const revoke = vi.hoisted(() => vi.fn<(rewardId: string) => Promise<void>>());
 vi.mock("@/lib/refref-server", () => ({ revokeRefRefReward: revoke }));
@@ -71,7 +71,10 @@ const event = (
         status: "pending",
         reason: "awaiting_operator",
       },
-      void: null,
+      void: type === "reward.voided" ? {
+        id: "rvd_1", reasonCode: "fraud", reason: "Duplicate account.",
+        voidedAt: "2026-10-03T12:00:00.000Z",
+      } : null,
       ...overrides,
     },
   },
@@ -154,6 +157,7 @@ it("takes back the storage of a voided Reward after RefRef records the revocatio
   expect((await post(voided)).status).toBe(204);
   expect(revoke).toHaveBeenLastCalledWith("erw_1");
   expect(bonusStorage(user.id)).toBe(0);
+  expect((await post(voided)).status).toBe(204);
   // A late or repeated `reward.earned` does not grant it again.
   expect((await post(JSON.stringify(event(user.id)))).status).toBe(202);
   expect(bonusStorage(user.id)).toBe(0);
@@ -170,6 +174,46 @@ it("never grants a Reward that was voided before it was earned here", async () =
   expect(revoke).not.toHaveBeenCalled();
 });
 
+it("rejects malformed, cross-project and misdirected signed rewards before granting or revoking", async () => {
+  const { id } = createUser("one@example.test", "pw", "One");
+  const second = createUser("two@example.test", "pw", "Two");
+  const send = async (value: unknown) => (await post(JSON.stringify(value))).status;
+  for (const type of ["reward.earned", "reward.voided"]) {
+    const source = event(id, {}, type);
+    expect(await send({ ...source, projectId: "prj_other" })).toBe(403);
+    expect(await send(event(id, { projectId: "prj_other" }, type))).toBe(403);
+    expect(await send({ ...source, id: "wev_other" })).toBe(400);
+    expect(await send({ ...source, data: {} })).toBe(400);
+    expect(await send(event(id, { id: "" }, type))).toBe(400);
+    const { custom } = source.data.reward;
+    for (const quantity of [-1, 0, 0.1, 1_000_000_001])
+      expect(await send(event(id, { custom: { ...custom, quantity } }, type))).toBe(400);
+  }
+  expect((await post("{not-json")).status).toBe(400);
+  expect(await send(event(id, { custom: null }))).toBe(400);
+  expect(await send(event(id, { void: null }, "reward.voided"))).toBe(400);
+  expect(bonusStorage(id)).toBe(0);
+  const grant = event(id);
+  expect(await send(grant)).toBe(204);
+  expect(await send(event(second.id))).toBe(400);
+  expect(await send(event(second.id, {}, "reward.voided"))).toBe(400);
+  const changed = { ...grant.data.reward.custom, quantity: 750 };
+  expect(await send(event(id, { custom: changed }, "reward.voided"))).toBe(400);
+  expect(revoke).not.toHaveBeenCalled();
+  expect(bonusStorage(second.id)).toBe(0);
+  expect(bonusStorage(id)).toBe(500);
+});
+
+it("uses integer seconds and the exact signed bytes during rotation", () => {
+  const body = '{"value":"é"}';
+  const at = new Date("2026-10-04T12:00:00.900Z");
+  for (const seconds of [-301, -300, 300, 301]) {
+    const signed = sign(body, secret, new Date(at.valueOf() + 1000 * seconds));
+    const headers = { id: signed["webhook-id"], timestamp: signed["webhook-timestamp"], signature: signed["webhook-signature"] };
+    expect(verifyRefRefSignature(Buffer.from(body), headers, secret, at)).toBe(Math.abs(seconds) === 300);
+    expect(verifyRefRefSignature(Buffer.from(body + " "), headers, secret, at)).toBe(false);
+  }
+});
 it("accepts either signature during a secret rotation", () => {
   const body = "{}";
   const next = "whsec_bmV4dCBzZWNyZXQgb2YgdGhlIGVuZHBvaW50";

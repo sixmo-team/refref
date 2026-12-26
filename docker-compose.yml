@@ -155,6 +155,7 @@ services:
       REFREF_PROGRAM_ID: prg_refref_demo
       REFREF_API_KEY: *demo-api-key
       REFREF_CLIENT_SECRET: *demo-client-secret
+      REFREF_WEBHOOK_SECRET: ${REFREF_WEBHOOK_SECRET:-}
       REFREF_API_URL: http://api:3001
     ports: ["127.0.0.1:3003:3003"]
     depends_on:

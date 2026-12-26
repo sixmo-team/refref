@@ -18,21 +18,25 @@ export interface RefRefSignatureHeaders {
  * `webhook-signature` has one `v1,<base64>` for each active secret.
  */
 export function verifyRefRefSignature(
-  rawBody: string,
+  rawBody: string | Uint8Array,
   { id, timestamp, signature }: RefRefSignatureHeaders,
   secret: string,
   now = new Date(),
 ) {
   if (!id || !signature || !timestamp || !/^\d+$/.test(timestamp)) return false;
-  if (Math.abs(now.getTime() / 1000 - Number(timestamp)) > toleranceSeconds)
+  if (!Number.isSafeInteger(Number(timestamp)) ||
+      Math.abs(Math.floor(now.getTime() / 1000) - Number(timestamp)) > toleranceSeconds)
     return false;
   if (!secret.startsWith("whsec_")) return false;
-  const key = Buffer.from(secret.slice("whsec_".length), "base64");
+  const encoded = secret.slice("whsec_".length);
+  const key = Buffer.from(encoded, "base64");
+  if (key.length === 0 || key.toString("base64") !== encoded) return false;
   const expected = createHmac("sha256", key)
-    .update(`${id}.${timestamp}.${rawBody}`)
+    .update(`${id}.${timestamp}.`)
+    .update(rawBody)
     .digest();
   return signature.split(" ").some((part) => {
-    if (!part.startsWith("v1,")) return false;
+    if (!/^v1,[A-Za-z0-9+/]{43}=$/.test(part)) return false;
     const given = Buffer.from(part.slice(3), "base64");
     return given.length === expected.length && timingSafeEqual(given, expected);
   });
