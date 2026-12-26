@@ -110,6 +110,16 @@ function denyStorage() {
   });
 }
 
+it.each(["true", "false"])("sourceOffer: signed-out access uses only the approved Console (flag %s)", async flag => {
+  const previous = import.meta.env.VITE_REFREF_SOURCE_OFFER;
+  try {
+    vi.stubEnv("VITE_REFREF_SOURCE_OFFER", flag);
+    await open("/sign-in", passwordOnly);
+    const source = [...container.querySelectorAll("a")].find(a => a.textContent === "Corresponding source");
+    if (flag === "true") expect(source?.href).toBe("https://console.example.test/source/");
+    else expect(source).toBeUndefined();
+  } finally { vi.stubEnv("VITE_REFREF_SOURCE_OFFER", previous); }
+});
 describe.each(["/sign-in", invite])("methodMatrix %s", (path) => {
   for (const signUp of [true, false]) {
     it.each([

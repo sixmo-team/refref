@@ -5,6 +5,11 @@ import { apiPages } from '../scripts/generate-docs.mjs';
 function settings(env) {
   const origin=env.NEXT_PUBLIC_APP_URL || '';
   if(origin)check(endpoint(origin).origin===origin,'Expected a bare site origin');
+  const source=env.REFREF_SOURCE_APP_ORIGIN;
+  if(source){
+    const url=endpoint(source);
+    check(url.origin===source && url.port!=='0','Expected a bare HTTPS Console origin');
+  }
   check(!env.SITE_PUBLISH || env.SITE_PUBLISH==='false','Distribution needs separate release approval');
   const external=new Map();
   for(const [route,value] of [['/github',env.SITE_REPOSITORY_URL],['/community',env.SITE_COMMUNITY_URL]])if(value)external.set(route,endpoint(value).href);
@@ -16,7 +21,7 @@ function settings(env) {
     const url=endpoint(value,!origin && env.SITE_TEST_LOOPBACK==='true');
     receivers[key]=url.href;
   }
-  return {origin,external,receivers};
+  return {origin,external,receivers,sourceURL:source?source+'/source/':undefined};
 }
 const menu='<a href="/">Home</a><a href="/docs">Docs</a><a href="/blog">Blog</a><a href="/changelog">Changelog</a><a href="/contact">Contact</a><a href="/community">Community</a><a href="/github">Source code and licenses</a>';
 const search='<label class="search">Search documentation<input type="search" autocomplete="off" placeholder="Try Referee"></label><div id="results" role="status" aria-live="polite"></div>';
@@ -39,7 +44,7 @@ ${link?`<input aria-label="Your personal referral link" readonly value="${link}"
 <details><summary>Can I run it locally?</summary><p>Read the <a href="/docs/platform/self-hosting">self-hosting guide</a>. This site is optional.</p></details></section>`;
 
 export function render(env,blogs) {
-  const {origin,external,receivers}=settings(env);
+  const {origin,external,receivers,sourceURL}=settings(env);
   const pages=new Map();
   function form(name){
     const contact=name==='contact_form';
@@ -48,7 +53,8 @@ export function render(env,blogs) {
     if(!url)return `<p>${title} unavailable. No details are collected.</p>`;
     return `<section aria-label="${title}" data-name="${name}" data-url="${escape(url)}"><h2>${title}</h2><p>Recipient: ${escape(env.SITE_RECIPIENT)}. A receipt does not confirm delivery or enrollment.</p><noscript>JavaScript is required to send a request.</noscript></section>`;
   }
-  const footer=`<footer><nav aria-label="Footer">${menu}<a href="/privacy">Privacy</a></nav>${form('footer_subscription')}</footer>`;
+  const offer=sourceURL?`<a href="${escape(sourceURL)}" rel="noreferrer">Corresponding source</a>`:'';
+  const footer=`<footer><nav aria-label="Footer">${menu}${offer}<a href="/privacy">Privacy</a></nav>${form('footer_subscription')}</footer>`;
   function page(url,title,body,description=title,image='/opengraph-image.png'){
     check(!pages.has(url),'Duplicate route');
     const label=escape(title)+' · RefRef';
@@ -66,7 +72,8 @@ export function render(env,blogs) {
   page('/contact','Contact','<h1>Contact</h1><p>Ask the operator about this installation. Do not send passwords, keys or financial details.</p>'+form('contact_form'));
   page('/privacy','Privacy',`<h1>Privacy</h1><p>This site has no tracking tags or third-party fonts. Search uses a local documentation index. A link to another site opens only when you follow it.</p>${Object.keys(receivers).length?`<p>Recipient: ${escape(env.SITE_RECIPIENT)}</p><p>${escape(env.SITE_PRIVACY_NOTICE)}</p><p>Only an explicit request sends your email and consent. Contact requests also include your first and last names and message. A subscription requires a separate request.</p>`:'<p>Forms are disabled. This site does not collect contact or subscription details.</p>'}`);
   page('/changelog','Changelog',`<h1>Changelog</h1><h2>22 October 2026 · Not activated</h2><p>Manual payouts and first-payment tracking were described as unreleased. This is not a program activation or bank verification.</p><h2>28 April 2025 · Announcement</h2><p>RefRef 0.1.0 announced refer-a-friend programs, single and double sided rewards, an attribution SDK and referral tracking. An announcement does not identify the version installed here.</p>${form('changelog_subscription')}`);
-  for(const [path,title,body] of [['/github','Source code and licenses','Read the <a href="/LICENSE">GNU AGPL v3</a>. Ask your installation operator for the corresponding source of this exact release, including build instructions. See <a href="/docs/platform/contributing">Contributing</a>.'],['/community','Community','Read <a href="/docs/platform/contributing">how to contribute</a> or use the local <a href="/contact">contact page</a>.']]){
+  const access=sourceURL?'Use the Corresponding source link below for this release and its build instructions.':'Ask your installation operator for the corresponding source of this exact release, including build instructions.';
+  for(const [path,title,body] of [['/github','Source code and licenses',`Read the <a href="/LICENSE">GNU AGPL v3</a>. ${access} See <a href="/docs/platform/contributing">Contributing</a>.`],['/community','Community','Read <a href="/docs/platform/contributing">how to contribute</a> or use the local <a href="/contact">contact page</a>.']]){
     const link=external.get(path);
     page(path,title,`<h1>${title}</h1><p>${body}</p>${link?`<p>Leave this site: <a rel="external noreferrer noopener" href="${escape(link)}">${escape(link)}</a></p>`:''}`);
   }
@@ -105,5 +112,5 @@ export function render(env,blogs) {
     page(post.url,post.title,`<article><a href="/blog">Back to blog</a><h1>${title}</h1>${byline}${cover}<nav aria-label="On this page">${post.toc}</nav>${post.html}</article>`,post.description,post.image);
   }
   page('/blog','Blog',`<h1>Blog</h1>${cards||'<p>No articles have been published yet.</p>'}${form('blog_subscription')}`);
-  return {pages,index,origin,external};
+  return {pages,index,origin,external,sourceURL};
 }

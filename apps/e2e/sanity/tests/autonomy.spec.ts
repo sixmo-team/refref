@@ -6,7 +6,21 @@ interface Stand {
   origins: { site: string; auth: string; core: string; app: string; api: string; assets: string; partner: string; "classic-api": string; "classic-assets": string };
   readMail(to: string): Promise<{ to: string; html: string }>;
 }
-const { profiles, coldNavigation, journey } = createRequire(import.meta.url)("../../../../scripts/autonomy.mjs");
+const { profiles, coldNavigation, journey, sourceBytes } = createRequire(import.meta.url)("../../../../scripts/autonomy.mjs");
+type SourcePin = { commit: string; sha256: string };
+
+async function checkArchive(page: Page, app: string, pin: SourcePin) {
+  await expect(page).toHaveURL(`${app}/source/`);
+  expect(pin.commit).toMatch(/^[a-f0-9]{40}$/);
+  const path = `/source/refref-${pin.commit}.tar`;
+  const anchor = page.getByRole("link", { name: "Download Corresponding Source" });
+  await expect(anchor).toHaveAttribute("href", path);
+  const [download] = await Promise.all([page.waitForEvent("download"), anchor.click()]);
+  try {
+    expect(download.url()).toBe(app + path);
+    await sourceBytes(pin, await download.createReadStream());
+  } finally { await download.delete(); }
+}
 
 // PerformanceNavigationTiming alone cannot distinguish every prefetch hit.
 async function cold(page: Page, url: string) {
@@ -39,7 +53,7 @@ async function cold(page: Page, url: string) {
 for (const profile of profiles) {
   test(`${profile}: offlineWalk`, async ({ browser }) => {
     test.setTimeout(1_000_000);
-    await journey(profile, "offlineWalk", async ({ origins }: Stand) => {
+    await journey(profile, "offlineWalk", async ({ origins }: Stand, _state: unknown, _fixture: unknown, pin: SourcePin) => {
       const page = await browser.newPage();
       const errors: string[] = [];
       const site = origins.site;
@@ -53,16 +67,11 @@ for (const profile of profiles) {
         await page.getByRole("searchbox").fill("Restore a backup");
         await page.locator("#results").getByText("Restore a backup", { exact: true }).first().click();
         await expect(page.getByRole("heading", { name: "Restore a backup", exact: true })).toBeVisible();
-        await cold(page, `${origins.app}/source/`);
-        const source = page.locator('a[href*="/source/refref-"][href$=".tar"]').first();
-        const href = await source.getAttribute("href");
-        if (!href) throw new Error("No local source archive");
-        const archive = new URL(href, origins.app);
-        expect(archive.origin === origins.app && /^\/source\/refref-[0-9a-f]{40}\.tar$/.test(archive.pathname)).toBe(true);
-        const download = await page.request.get(archive.href, { maxRedirects: 0 });
-        expect(download.status()).toBe(200);
-        expect(Number(download.headers()["content-length"])).toBeGreaterThan(1024);
-        await download.dispose();
+        const offer = page.getByRole("link", { name: /corresponding source/i }).first();
+        await expect(offer).toBeVisible();
+        await expect(offer).toHaveAttribute("href", `${origins.app}/source/`);
+        await offer.click();
+        await checkArchive(page, origins.app, pin);
         for (const [prefix, paths] of [[origins.assets, ["/widget.js", "/attribution.js"]],
           [origins.partner, ["/assets/widget.v1.js", "/assets/attribution.v1.js"]],
           [origins["classic-assets"], ["/widget.v1.js", "/attribution.v1.js"]]] as const) {
@@ -73,6 +82,9 @@ for (const profile of profiles) {
           }
         }
         await cold(page, `${origins.auth}/check-email`);
+        await expect(offer).toHaveAttribute("href", `${origins.app}/source/`);
+        await offer.click();
+        await checkArchive(page, origins.app, pin);
         expect(errors).toEqual([]);
       } finally { await page.close(); }
     });
@@ -80,7 +92,7 @@ for (const profile of profiles) {
 
   test(`${profile}: smtpRoundTrip`, async ({ browser }) => {
     test.setTimeout(1_000_000);
-    await journey(profile, "smtpRoundTrip", async (stand: Stand) => {
+    await journey(profile, "smtpRoundTrip", async (stand: Stand, _state: unknown, _fixture: unknown, pin: SourcePin) => {
       const { auth, app, core } = stand.origins;
       const account = await browser.newPage();
       const partner = await browser.newPage();
@@ -93,6 +105,7 @@ for (const profile of profiles) {
         await account.goto(app);
         await account.waitForURL(`${app}/${workspace.id}/projects`);
         await expect(account.getByRole("button", { name: "Create Project" })).toBeVisible();
+        await expect(account.getByRole("link", { name: /corresponding source/i }).first()).toHaveAttribute("href", "/source/");
         const denied = await partner.request.get(`${core}/apps/v1/workspaces/${workspace.id}/projects`, { maxRedirects: 0 });
         expect(denied.status()).toBe(404);
         await request(account, api + "sign-out", {});
@@ -100,6 +113,9 @@ for (const profile of profiles) {
         await account.goto(`${auth}/check-email`);
         await request(account, api + "sign-in/email", { email: form.email, password: form.password });
         expect((await request(account, api + "organization/list")).map((item: { id: string }) => item.id)).toEqual([workspace.id]);
+        await account.goto(`${app}/${workspace.id}/projects`);
+        await account.getByRole("link", { name: /corresponding source/i }).first().click();
+        await checkArchive(account, app, pin);
       } finally { await account.close(); await partner.close(); }
     });
   });

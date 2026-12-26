@@ -54,6 +54,8 @@ test('static search prioritizes exact headings and never returns articles or emp
 test('link lint rejects broken anchors and bad publication settings', t=>{
   const root=isolated(t);
   for(const env of [{NEXT_PUBLIC_APP_URL:'http://evil.test'}, {SITE_COMMUNITY_URL:'https://owner:pass@example.test/'}, {SITE_REPOSITORY_URL:'javascript:void(0)'}, {SITE_PUBLISH:'true'}]) assert.notEqual(run(root,'build',env).status,0);
+  for(const origin of ['http://app.test','https://user@app.test','https://app.test/repo','https://app.test:0','https://app.test?x'])
+    assert.notEqual(run(root,'build',{REFREF_SOURCE_APP_ORIGIN:origin}).status,0);
   writeFileSync(root+'/content/docs/platform/index.mdx','\n[Broken](/docs/platform#missing)\n',{flag:'a'});
   assert.notEqual(run(root,'build').status,0);
 });

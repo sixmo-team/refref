@@ -50,7 +50,7 @@ function admission() {
   }).status === 0);
   const { inputs } = JSON.parse(readFileSync("/admission/report.json", "utf8"));
   for (const path of ["scripts/isolation.mjs", "infra/egress-policy.json", "apps/e2e/playwright.config.ts",
-    "apps/e2e/sanity/fixtures/journey.ts", "apps/e2e/sanity/fixtures/account.ts",
+    "apps/core/src/mail.ts", "apps/e2e/sanity/fixtures/journey.ts", "apps/e2e/sanity/fixtures/account.ts",
     ...["acme", "core-journey", "journey-guard", "classic-embed"].map(name => `apps/e2e/sanity/tests/${name}.spec.ts`)]) {
     requireProof(inputs[path] === hash(readFileSync(new URL(`../../../../${path}`, import.meta.url))));
   }

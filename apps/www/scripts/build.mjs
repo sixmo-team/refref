@@ -9,7 +9,7 @@ import { activate, locked, stage, write } from '../lib/release.mjs';
 function compile(dir,snapshot,env) {
   const out=join(dir,'out');
   const {blogs,assets}=snapshot?loadSnapshot(snapshot,env):{blogs:[],assets:new Map()};
-  const {pages,origin,index,external}=render(env,blogs);
+  const {pages,origin,index,external,sourceURL}=render(env,blogs);
   for(const file of ['refref-icon.png','refref-logo-dark.png','site.mjs','search.mjs','forms.mjs','site.css'])assets.set('/'+file,regular('public/'+file));
   assets.set('/opengraph-image.png',assets.get('/refref-icon.png'));
   assets.set('/LICENSE',regular('LICENSE'));
@@ -17,7 +17,7 @@ function compile(dir,snapshot,env) {
   for(const [path,data] of assets)write(out,path.slice(1),data);
   for(const [url,html] of pages){
     for(const [,attr,link] of html.matchAll(/\b(href|src)="([^"]*)"/g)){
-      if(attr==='href' && (origin && link===origin+url || external.get(url)===link.replaceAll('&amp;','&')))continue;
+      if(attr==='href' && (origin && link===origin+url || link===sourceURL || external.get(url)===link.replaceAll('&amp;','&')))continue;
       const [base,anchor,extra]=link.split('#');
       check(extra===undefined,'Ambiguous fragment on '+url);
       const target=base||url;

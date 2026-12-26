@@ -8,6 +8,7 @@ interface ImportMetaEnv {
   readonly VITE_ASSETS_URL?: string;
   readonly VITE_PARTNER_ORIGIN?: string;
   readonly VITE_REFREF_LOCAL_DIAGNOSTICS?: string;
+  readonly VITE_REFREF_SOURCE_OFFER?: string;
   readonly VITE_CONSOLE_INVITE_ENABLED?: string;
   readonly VITE_DOCS_ORIGIN?: string;
   readonly VITE_COMMUNITY_URL?: string;

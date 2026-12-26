@@ -9,7 +9,7 @@ import { formReceiver } from '../fixtures/form-receiver';
 const source = fileURLToPath(new URL('../../../www/', import.meta.url));
 const sha = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 type Receiver = Awaited<ReturnType<typeof formReceiver>>;
-type Site = { origin: string; dir: string; receiver: Receiver; build(contact?: boolean, subscribe?: boolean): void };
+ type Site = { origin: string; dir: string; receiver: Receiver; build(contact?: boolean, subscribe?: boolean, sourceOrigin?: string): void };
 const test = base.extend<{ site: Site }>({
   site: async ({ context }, use) => {
     const dir = mkdtempSync(join(source, '.test-'));
@@ -24,8 +24,9 @@ const test = base.extend<{ site: Site }>({
       if ([origin, receiver.url].includes(target.origin)) return route.continue();
       outside.push(target.origin); return route.abort();
     });
-    const build = (contact = false, subscribe = false) => {
+     const build = (contact = false, subscribe = false, sourceOrigin?: string) => {
       const env: Record<string, string> = { SITE_TEST_LOOPBACK: 'true', SITE_RECIPIENT: 'Test receiver', SITE_PRIVACY_NOTICE: 'Deleted after test. Withdraw by contacting the test operator.' };
+      if (sourceOrigin) env.REFREF_SOURCE_APP_ORIGIN = sourceOrigin;
       if (contact) env.SITE_CONTACT_URL = env.SITE_CONTACT_APPROVED = receiver.url + '/contact';
       if (subscribe) env.SITE_SUBSCRIBE_URL = env.SITE_SUBSCRIBE_APPROVED = receiver.url + '/subscribe';
       if (process.env.SITE_SPECS_DIR && process.env.SITE_PROFILES_SHA256) {
@@ -63,6 +64,17 @@ test('offlineWalk', async ({ site, page }) => {
   }
 });
 
+test('sourceOffer: link to the approved Console without contacting it on page load', async ({site,page})=>{
+  const source = page.getByRole('link',{name:'Corresponding source',exact:true});
+  await page.goto(site.origin+'/github');
+  await expect(source).toHaveCount(0);
+  site.build(false,false,'https://app.example.test:4310');
+  for(const path of ['/','/github','/docs/platform']){
+    await page.goto(site.origin+path);
+    await expect(source).toBeVisible();
+    await expect(source).toHaveAttribute('href','https://app.example.test:4310/source/');
+  }
+});
 test('platformRoutes',async ({site,page})=>{
   await page.goto(site.origin);
   await page.getByRole('navigation',{name:'Main'}).getByText('Docs').click();

@@ -80,10 +80,15 @@ function RootLayout() {
     >
       {/* index.html sets the dark class from the system theme. */}
       <Toaster theme="system" />
-      <main className="bg-muted/30 flex min-h-screen w-full items-center justify-center p-4">
+      <main className="bg-muted/30 flex min-h-screen w-full flex-col items-center justify-center p-4">
         <div className="flex w-full max-w-xl justify-center">
           <Outlet />
         </div>
+        {import.meta.env.VITE_REFREF_SOURCE_OFFER === "true" && config.appURL.startsWith("https://") && (
+          <a className="mt-4 text-sm underline" href={`${config.appURL}/source/`} rel="noreferrer">
+            Corresponding source
+          </a>
+        )}
       </main>
     </AuthProvider>
   );

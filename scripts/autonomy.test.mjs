@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { checkStand, checkWindow, coldNavigation } from "./autonomy.mjs";
+import { checkStand, checkWindow, coldNavigation, sourceBytes } from "./autonomy.mjs";
 
 // Synthetic input for the rejection boundary only. No stand, release verdict or artifact.
 const workloads = ["build", "backend", "api", "refer", "worker", "nginx", "assets", "browser", "sdk", "widget", "child"];
@@ -71,6 +71,15 @@ test("sdkReplay: two distinct payment facts must survive restart, not four callb
   assert.equal(check().attempts.at(-1).source, "sdk");
   after.db.purchases++;
   assert.throws(check);
+});
+
+test("sourceOffer: browser download must match the independent source digest across chunks", async () => {
+  const pin = { sha256: createHash("sha256").update("refref-123").digest("hex") };
+  const start = Buffer.from("refref-");
+  await sourceBytes(pin, [start, Buffer.from("123")]);
+  for (const stream of [[], [start], [start, Buffer.from("124")], [start, Buffer.from("1234")]])
+    await assert.rejects(sourceBytes(pin, stream), /Unapproved source download/);
+  await assert.rejects(sourceBytes(undefined, [start]), /Missing approved archive/);
 });
 
 test("noBlindProbe: only pinned empty or imported databases, never a renamed fresh volume", () => {

@@ -75,6 +75,20 @@ export function checkStand(pins, profile, record) {
   }
 }
 
+// P07b independently checks the file inventory, rights, tree and signature.
+// This verifies the actual bytes delivered by the link the browser followed.
+export async function sourceBytes(pin, stream) {
+  requireProof(digest(pin?.sha256), "Missing approved archive");
+  const content = createHash("sha256");
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    requireProof(size <= 512 * 1024 * 1024, "Download exceeds source limit");
+    content.update(chunk);
+  }
+  requireProof(size > 0 && content.digest("hex") === pin.sha256, "Unapproved source download");
+}
+
 export function coldNavigation(load) {
   requireProof(load?.status === 200 && load.fromServiceWorker === false && load.fromDiskCache === false &&
     load.fromPrefetchCache === false && load.servedFromCache === false && load.workerStart === 0 &&
@@ -127,7 +141,8 @@ const output = "/run/refref-test/autonomy";
 const source = "/run/refref-source";
 function admission() {
   const node = "/opt/refref/bin/node";
-  requireProof(process.execPath === node && !process.env.NODE_OPTIONS && !process.env.NODE_USE_ENV_PROXY &&
+  requireProof(process.execPath === node && process.getuid?.() !== 0 && !process.env.NODE_OPTIONS &&
+    !process.env.NODE_USE_ENV_PROXY && !process.env.PGHOST && !process.env.PGSERVICE &&
     !process.env.DATABASE_URL && !process.env.POSTGRES_URL && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
   "Autonomy requires the isolated P02 runner");
   const mounts = readFileSync("/proc/self/mountinfo", "utf8").split("\n").map(line => line.split(" "))
@@ -139,7 +154,7 @@ function admission() {
   requireProof(checked.status === 0, "Independent P02 admission required");
   const { inputs } = JSON.parse(readFileSync("/admission/report.json", "utf8"));
   for (const path of ["scripts/autonomy.mjs", "scripts/autonomy.integration.test.mjs", "scripts/isolation.mjs",
-    "scripts/packed-sdks.mjs", "apps/e2e/sanity/tests/partner-design.spec.ts",
+    "apps/core/src/mail.ts", "scripts/packed-sdks.mjs", "apps/e2e/sanity/tests/partner-design.spec.ts",
     "infra/egress-policy.json", "apps/e2e/sanity/tests/autonomy.spec.ts", "apps/e2e/sanity/tests/landing-context.spec.ts",
     "apps/e2e/sanity/tests/classic-embed.spec.ts", "apps/e2e/sanity/fixtures/account.ts", "apps/e2e/playwright.config.ts"]) {
     requireProof(inputs[path] === hash(readFileSync(new URL(`../${path}`, import.meta.url))), "Unadmitted autonomy runner");
@@ -168,7 +183,7 @@ export async function journey(profile, name, exercise) {
     requireProof(!volumes.has(before.volume), "Stand reused a database volume");
     volumes.add(before.volume);
     try {
-      await exercise(stand, before, pins.fixtures[profile]);
+      await exercise(stand, before, pins.fixtures[profile], pins.source);
     } catch (error) {
       // Neither Playwright call logs, assertion diffs, tokens nor mail may
       // cross the private boundary. Keep only the failing source location.

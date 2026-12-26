@@ -19,7 +19,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@refref/ui/components/ui/sidebar";
-import { CircleHelp, Handshake, MessagesSquare, Search } from "lucide-react";
+import { CircleHelp, CodeXml, Handshake, MessagesSquare, Search } from "lucide-react";
 import { tr } from "../lib/partner-language";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@refref/ui/components/ui/dialog";
 import { config } from "../lib/config";
@@ -185,6 +185,13 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
               </Dialog>
             )}
           </SidebarMenuItem>
+          {import.meta.env.VITE_REFREF_SOURCE_OFFER === "true" && (
+            <SidebarMenuItem>
+              <SidebarMenuButton tooltip="Corresponding source" render={<a href="/source/" rel="noreferrer" />}>
+                <CodeXml /><span>Corresponding source</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
           {config.communityURL && (
             <SidebarMenuItem>
               <SidebarMenuButton tooltip="Community" render={
