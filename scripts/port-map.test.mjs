@@ -85,7 +85,9 @@ test('noCreditForCloudOnly: an observed result is scoped to one tree, test, sour
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const tree = 'd'.repeat(40);
   const row = scenarios.find(r => r.feature === 'selfhost:L08');
-  const pass = {tree, revision: 'T', result: 'passed', isolated: true, cases: [register(row)]};
+  const commit = 'e'.repeat(40);
+  const candidate = {tree, commit, revision: 'T'};
+  const pass = {...candidate, matched: 1, result: 'passed', isolated: true, cases: [register(row)]};
   const record = (value) => {
     const bytes = JSON.stringify(value);
     const sha = createHash('sha256').update(bytes).digest('hex');
@@ -93,14 +95,21 @@ test('noCreditForCloudOnly: an observed result is scoped to one tree, test, sour
     return sha;
   };
   const digest = record(pass);
-  assert.ok(evidenceFor(dir, tree)(row, digest));
+  const merge = {...candidate, revision: 'I', commit: 'a'.repeat(40)};
+  assert.equal(evidenceFor(dir, merge)(row, digest), false);
+  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, revision: 'I'})), false);
+  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, commit: merge.commit})), false);
+  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, matched: 0})), false);
+  assert.equal(evidenceFor(dir, candidate)(row, record({...pass, commit: undefined})), false);
+  assert.ok(evidenceFor(dir, merge)(row, record({...pass, ...merge})));
+  assert.ok(evidenceFor(dir, candidate)(row, digest));
   for (const partial of [{revision: 'B'}, {revision: 'U'}, {tree:'c'.repeat(40)}, {isolated:false}, {result:'skipped'}, {cases:[]}]) {
-    assert.equal(evidenceFor(dir, tree)(row, record({...pass, ...partial})), false);
+    assert.equal(evidenceFor(dir, candidate)(row, record({...pass, ...partial})), false);
   }
   for (const effect of ['log only', 'RefRef Cloud only']) {
-    assert.equal(evidenceFor(dir, tree)({...row, expected: effect}, digest), false);
+    assert.equal(evidenceFor(dir, candidate)({...row, expected: effect}, digest), false);
   }
   writeFileSync(join(dir, `${digest}.json`), '{}');
-  assert.equal(evidenceFor(dir, tree)(row, digest), false);
-  assert.equal(evidenceFor(dir, tree)(row, '../payload'), false);
+  assert.equal(evidenceFor(dir, candidate)(row, digest), false);
+  assert.equal(evidenceFor(dir, candidate)(row, '../payload'), false);
 });

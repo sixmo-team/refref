@@ -16,8 +16,8 @@ const headers = {
 // Pin the reviewed set, not just its size. A change to a requirement, including
 // the removal of one table-driven variant, needs a new review before release.
 const inventory = {
-  'port-map': '888940eb713a674fc893ef870f78a1d64df0a9003584b99839b8f2bd97013d4d',
-  parity: '46e311eec722458b265b6872de6165a622d5289f853d203816b39f77f5d89be3',
+  'port-map': 'e9c990d3e43f5e11e786a957cf8609d7647f8d1855b54acf5396646294967951',
+  parity: 'f97df085f9f3f5833aeebbc7c2a2cea1bec192a02257bade5023a44502de1732',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const file = s => typeof s === 'string' && !/[\x00-\x1f\\:]/.test(s) &&
@@ -107,7 +107,17 @@ export function register(row) {
   return sha256(JSON.stringify(cols.map(k => row[k])));
 }
 
-export function evidenceFor(dir, tree) {
+function currentCandidate() {
+  const [commit, tree, ...parents] = git(['show', '-s', '--format=%H %T %P', 'HEAD']).trim().split(' ');
+  if (parents.length === 2 && parents[0] === F) return {commit, tree, revision: 'I'};
+  if (parents.length !== 1 || commit === U) throw Error('Not a port candidate or final integration merge');
+  git(['merge-base', '--is-ancestor', U, commit]);
+  return {commit, tree, revision: 'T'};
+}
+
+export function evidenceFor(dir, {tree, commit, revision}) {
+  if (![tree, commit].every(id => /^[a-f0-9]{40}$/.test(id)) || !['T', 'I'].includes(revision))
+    throw Error('Invalid candidate identity');
   const cache = new Map();
   return (row, digest) => {
     if (!dir || !/^[a-f0-9]{64}$/.test(digest)) return false;
@@ -115,7 +125,8 @@ export function evidenceFor(dir, tree) {
       const bytes = readFileSync(join(dir, `${digest}.json`));
       if (sha256(bytes) !== digest) return false;
       const proof = JSON.parse(bytes);
-      if (proof.tree !== tree || !['T', 'I'].includes(proof.revision) || proof.result !== 'passed' ||
+      if (proof.tree !== tree || proof.commit !== commit || proof.revision !== revision || proof.result !== 'passed' ||
+          !Number.isSafeInteger(proof.matched) || proof.matched < 1 ||
           proof.isolated !== true || !Array.isArray(proof.cases)) return false;
       cache.set(digest, new Set(proof.cases));
     }
@@ -173,7 +184,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const dir = phase === 'release' ? '/evidence/refref' : reports;
   const trees = inputs();
   const proof = phase === 'release' ? {
-    files: blobs('HEAD'), verify: evidenceFor(dir, git(['rev-parse', 'HEAD^{tree}']).trim()),
+    files: blobs('HEAD'), verify: evidenceFor(dir, currentCandidate()),
   } : undefined;
   const map = proof ? load('port-map', dir) : dispositions;
   const parity = proof ? load('parity', dir) : reference;
