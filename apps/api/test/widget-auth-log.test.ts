@@ -152,9 +152,11 @@ describe("Widget authentication log classification", () => {
     expect(logs).toEqual([
       expect.objectContaining({ level: 40, event: "widget.auth_rejected" }),
     ]);
-    expect(logs[0]).toMatchObject(
-      kind === "unknown-program" ? { programId: "unknown-program" } : {},
-    );
+    expect(logs[0]).not.toHaveProperty("programId");
+    if (kind === "unknown-program") {
+      expect(logs[0]).toMatchObject({ reason: "unknown_program" });
+      expect(text).not.toContain("unknown-program");
+    }
     expect(text).not.toContain("wrong-secret");
     expect(text).not.toContain("secret-a");
     expect(text).not.toContain("eyJ");

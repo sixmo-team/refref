@@ -183,7 +183,7 @@ it("widgetProfile: a project bearer cannot act as an operator session, even with
   await db.insert(p.identity).values({ projectId, externalId, participantId, kind: "individual", userId, origin: "console" });
   const before = await tableChecksums(db.$client);
   for (const sub of [externalId, userId, "different-subject"]) {
-    expect((await init(await sign(sub, { productId }, secret), { productId })).statusCode).toBe(403);
+    expect((await init(await sign(sub, { productId: projectId }, secret), { productId: projectId })).statusCode).toBe(403);
   }
   expect(await tableChecksums(db.$client)).toEqual(before);
 
@@ -198,7 +198,7 @@ it("widgetProfile: a project bearer cannot act as an operator session, even with
   expect(await tableChecksums(db.$client)).toEqual(before);
   const own = await session(userId);
   expect(await db.$count(p.code, and(eq(p.code.participantId, participantId), eq(p.code.code, own.code)))).toBe(1);
-  expect((await init(await sign(externalId, { productId }, secret), { productId })).statusCode).toBe(403);
+  expect((await init(await sign(externalId, { productId: projectId }, secret), { productId: projectId })).statusCode).toBe(403);
 
   const invitee = world.users.memberA.userId, sub = "second-opaque-subject";
   const open = () => db.transaction(tx => legacyWidget(tx, { productId: projectId, sub },
@@ -291,7 +291,7 @@ it("firstInit: rolls back the entire binding on an unprovable P05 signup and nev
 });
 
 it("widgetProfile: cuts over the Sandbox secret immediately without accepting Live signatures", async () => {
-  const projectId = world.p1.sandboxProjectId, body = { productId };
+  const projectId = world.p1.sandboxProjectId, body = { productId: projectId };
   const token = await sign("sandbox-only", body, sandboxSecret);
   const initial = await init(token, body);
   expect(initial.statusCode).toBe(200);

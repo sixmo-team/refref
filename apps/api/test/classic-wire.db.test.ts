@@ -7,7 +7,7 @@ import { apiKeyPresetPermissions, apiKeyStatements, partnerKeyStatements, type P
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
-import type { FastifyInstance, HTTPMethods } from "fastify";
+import type { FastifyInstance, InjectOptions } from "fastify";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -322,7 +322,7 @@ it.each([direct, partner, native])("openapiByOrigin: %s serves reachable methods
     const free = probe || path === "/openapi" || path === "/v1/capture";
     if (host !== native) expect(Object.keys(methods)).toEqual([free || path.startsWith("/v1/programs/") ? "get" : "post"]);
     for (const [verb, op] of Object.entries(methods)) {
-      const method = verb.toUpperCase() as HTTPMethods;
+      const method = verb.toUpperCase() as NonNullable<InjectOptions["method"]>;
       const auth = widget ? "WidgetJWT" : host === native ? "WorkspaceApiKey" : "ApiKey";
       expect(op.security ?? [], path).toEqual(free ? [] : [{ [auth]: [] }]);
       const hasBody = method !== "GET" && method !== "DELETE" && !(widget && host === native);

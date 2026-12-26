@@ -30,9 +30,7 @@ vi.mock("@refref/coredb", async (importOriginal) => {
   };
 
   return {
+    ...actual,
     createDb: vi.fn(() => mockDb),
-    schema: actual.schema, // Re-export actual schema for type checking
-    // The request limits count on the mock Database of each test.
-    consumeRequestLimit: actual.consumeRequestLimit,
   };
 });
