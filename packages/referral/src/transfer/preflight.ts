@@ -303,10 +303,13 @@ function admittedReport(): { inputs: Record<string, string>; artifacts: Record<s
   return JSON.parse(readFileSync('/admission/report.json', 'utf8'));
 }
 
+// Baseline plus guards through 0005_wallet_exposure. Read one extra row
+// from the target so an unknown successor cannot match a valid prefix.
+const partnerStepCount = 6;
 // The target's own journal and a matching operator declaration are not
 // sufficient. Its SQL must also belong to the independently admitted tree.
 export function validatePartnerSteps(steps: NonNullable<Evidence['partnerSteps']>, entries: Entry[], inputs: Record<string, string>) {
-  requireProof(steps.length === 5 && entries.length === steps.length && entries.every(({ idx, when, tag }, i) => {
+  requireProof(steps.length === partnerStepCount && entries.length === steps.length && entries.every(({ idx, when, tag }, i) => {
     const step = steps[i];
     return step && idx === i && step.when === when && /^\d{4}_[a-z_]+$/.test(tag) &&
       fingerprint.test(step.hash) && inputs[`packages/coredb/partner-drizzle/${tag}.sql`] === step.hash;
@@ -531,9 +534,9 @@ export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evi
     const valid = db.summary.schema === refs.target && db.info.gist && db.journal && matches(db.journal, upstream.steps);
     if (valid) await counts(tx, db);
     const partner = db.info.partner
-      ? await tx<Journal>`SELECT hash,created_at::text FROM ONLY drizzle.partner_migrations ORDER BY id LIMIT 6` : [];
+      ? await tx<Journal>`SELECT hash,created_at::text FROM ONLY drizzle.partner_migrations ORDER BY id LIMIT ${partnerStepCount + 1}` : [];
     const steps = evidence?.partnerSteps;
-    const verifiedPartner = steps?.length === 5 && steps.every((s, i) => fingerprint.test(s.hash) &&
+    const verifiedPartner = steps?.length === partnerStepCount && steps.every((s, i) => fingerprint.test(s.hash) &&
       Number.isSafeInteger(s.when) && s.when > (steps[i - 1]?.when ?? 0)) && matches(partner, steps);
     return { ...db, valid: Boolean(valid), verifiedPartner };
   }

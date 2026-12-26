@@ -46,6 +46,7 @@ test('a matching target declaration cannot substitute different partner SQL for 
   validatePartnerSteps(steps, entries, inputs);
   assert.throws(() => validatePartnerSteps(steps, entries.toReversed(), inputs));
   assert.throws(() => validatePartnerSteps(steps.slice(1), entries, inputs));
+  assert.throws(() => validatePartnerSteps(steps.slice(0, -1), entries.slice(0, -1), inputs));
   inputs[`${dir}/${entries[1].tag}.sql`] = 'f'.repeat(64);
   assert.throws(() => validatePartnerSteps(steps, entries, inputs));
 });
