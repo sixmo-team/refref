@@ -14,8 +14,31 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initDemo, initEnvironment, runCommand, checkBudget } from "./dev.mjs";
+import { checkPorts, initDemo, initEnvironment, runCommand, checkBudget } from "./dev.mjs";
+import { createServer, connect } from "node:net";
+import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
+
+test("localSourceLoop: a conflict preserves the listener and releases only our reservations", async t => {
+  const bind = async port => {
+    const server = createServer(socket => socket.end("owned-by-test"));
+    server.listen(port, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.listening && server.close());
+    return server;
+  };
+  const occupied = await bind(0), released = await bind(0);
+  const port = occupied.address().port, first = released.address().port;
+  await new Promise(resolve => released.close(resolve));
+  await assert.rejects(checkPorts([first, port]), { code: "EADDRINUSE" });
+  const client = connect(port, "127.0.0.1");
+  t.after(() => client.destroy());
+  const [message] = await once(client, "data");
+  assert.equal(message.toString(), "owned-by-test");
+  await checkPorts([first]);
+  const service = await bind(first);
+  assert.equal(service.address().port, first);
+});
 
 const names = ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_test_admin", "refref_test"];
 

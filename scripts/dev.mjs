@@ -4,6 +4,8 @@ import {
   readdirSync, realpathSync, statfsSync, writeFileSync,
 } from "node:fs";
 import { networkInterfaces } from "node:os";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -130,10 +132,33 @@ export function runCommand(binary, args, signal, env = { PATH: "/usr/bin:/bin" }
 
 // Called on a clean export in the isolated worker. The external controller
 // verifies the same immutable export before giving it to that worker.
+// Probe by binding, never by connecting to (or stopping) somebody else's
+// listener. The real services still use strict ports if another process wins.
+export async function checkPorts(ports = [3000, 3001, 3002, 3004, 3005, 3006]) {
+  const held = [];
+  try {
+    for (const port of ports) {
+      const server = createServer(socket => socket.destroy());
+      server.listen({ host: "127.0.0.1", port, exclusive: true });
+      await once(server, "listening");
+      held.push(server);
+    }
+  } finally {
+    await Promise.all(held.map(server => new Promise(resolve => server.close(resolve))));
+  }
+}
 async function main([command, ...args]) {
   if (command === "init-demo" && args.length === 0) {
     initDemo();
     console.log("Demo credentials ready in .local/demo.env");
+    return;
+  }
+  if (command === "check-ports" && !args.length) {
+    try { await checkPorts(); }
+    catch (error) {
+      if (error.code === "EADDRINUSE") console.error(`Local port ${error.port} is in use. No services started.`);
+      throw error;
+    }
     return;
   }
   if (command === "init" && args.length === 0) {
@@ -142,7 +167,7 @@ async function main([command, ...args]) {
     return;
   }
   if (!["prepare", "audit"].includes(command) || args.length)
-    throw new Error("Expected init, init-demo, audit or prepare without arguments");
+    throw new Error("Expected init, init-demo, audit, prepare or check-ports without arguments");
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on("SIGINT", stop);

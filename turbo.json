@@ -8,17 +8,11 @@
     "HOST",
     "LOG_LEVEL",
     "PATH",
-    "PORT",
-    "TEST_DATABASE_URL",
     "TMPDIR",
     "VITEST_MAX_WORKERS"
   ],
   "globalEnv": [
     "NODE_ENV",
-    "DATABASE_URL",
-    "BETTER_AUTH_SECRET",
-    "GOOGLE_CLIENT_ID",
-    "GOOGLE_CLIENT_SECRET",
     "ENABLE_PASSWORD_AUTH",
     "ENABLE_MAGIC_LINK_AUTH",
     "DISABLE_SIGN_UP",
@@ -34,15 +28,8 @@
     "WEBHOOK_ALLOW_PRIVATE_TARGETS",
     "REFREF_PROJECT_ID",
     "REFREF_PROGRAM_ID",
-    "REFREF_API_KEY",
-    "REFREF_CLIENT_SECRET",
-    "REFREF_WEBHOOK_SECRET",
     "REFREF_API_URL",
-    "REFREF_SEED_API_KEY",
-    "REFREF_SEED_CLIENT_SECRET",
     "REFREF_SEED_LANDING_URL",
-    "REFREF_DEMO_EMAIL",
-    "REFREF_DEMO_PASSWORD",
     "NEXT_PUBLIC_REFREF_API_URL",
     "NEXT_PUBLIC_REFREF_ASSETS_URL",
     "VITE_CORE_URL",
@@ -88,10 +75,11 @@
       "dependsOn": ["^build", "^type:check"]
     },
     "test:run": {
+      "cache": false,
       "dependsOn": ["^build"]
     },
     "test:db": {
-      "passThroughEnv": ["REFREF_TEST_MARKER"],
+      "passThroughEnv": ["REFREF_TEST_MARKER", "TEST_DATABASE_URL"],
       "dependsOn": ["^build"],
       "cache": false
     },

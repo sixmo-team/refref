@@ -123,14 +123,29 @@ No billing network is needed for standalone use. On the isolated test engine, `n
 
 Work only in an admitted offline workspace. `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` require the independent verifier in the isolated worker. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
 
-For source development without Docker, reserve the local ports and use a **new disposable** PostgreSQL 16 cluster on loopback with durability enabled and separate migration and application users. Use `pnpm db:migrate` only with the migration URL of this empty database. Switch to the application role before starting services. Provide application-specific settings from each `.env.example`, the same explicit origins for both SPAs and their servers, a new auth secret, an isolated mail receiver and the desired sign-in policy. Use the same terminal environment across restarts; never share test secrets with production.
+For local work, use a fresh, **admitted** checkout on a loopback-only worker and a new durable PG16 cluster. Run `initdb` and `pg_ctl` unprivileged in a fresh private directory. Listen on `127.0.0.1` with SCRAM and fsync enabled. Use a new database owned by a non-superuser migrator and a separate application role with schema usage and DML, not schema ownership. Set `umask 077`. Do not reuse a database, run the demo setup or mount a Docker socket.
+
+1. Start with an empty environment and disposable home, the verified tools, and no global `PORT`, `DATABASE_URL`, `PG*` or provider credentials. `node scripts/dev.mjs check-ports` must succeed before migrations. Stop on a conflict; never free a port by killing its owner.
+2. In the migration process **only**, set `DATABASE_URL` from the worker's private migration secret and run `pnpm db:migrate`. Return to the application role. Use `psql` with that role and a private password file to inspect `\dt public.*`. `db:generate` and `db:studio` are separate coredb maintenance commands; neither is needed for startup. Do not apply unregistered partner SQL.
+3. Create `apps/{core,api,refer}/.env` individually, mode `0600`, with the application URL of this database and `HOST=127.0.0.1`. Core and API use the same new `BETTER_AUTH_SECRET`, `ENABLE_PASSWORD_AUTH=true`, `DISABLE_SIGN_UP=false` and the same public origins. Configure only the test SMTP/TLS receiver for Core. Do not put credentials in the repository root, an SPA, a `VITE_*` setting or a CLI option. Keep credentials stable across watch restarts.
+4. Use HTTP on localhost: Console `3000`, API `3001`, Refer `3002`, Core `3004`, Assets `3005`, Auth `3006`. Serve Assets on loopback. Keep the demo, website and private data out of this project.
 
 ```bash
-pnpm dev --filter=@refref/core --filter=@refref/api --filter=@refref/refer --filter=@refref/auth --filter=@refref/webapp --filter=@refref/assets
-# Stop dev first. Preview the built Console without the demo store.
-pnpm -F @refref/webapp build
-pnpm -F @refref/webapp preview
+export HOST=127.0.0.1
+pnpm -F @refref/assets build
+pnpm dev --filter=@refref/webapp --filter=@refref/auth-app --filter=@refref/api --filter=@refref/core --filter=@refref/refer --filter=@refref/assets
 ```
+
+Open Console and verify your own account through the isolated receiver. Check API `/openapi` and the static bundles on Assets. The Assets watcher copies built files; rebuild changed bundles separately with `pnpm -F @refref/widget -F @refref/attribution-script build`. Inspect built JS for credentials before using it. For preview stop the SPA watchers; if you stopped the whole group, first restart the four services using the same filters without the SPAs.
+
+```bash
+pnpm -F @refref/webapp -F @refref/auth-app build
+# Run in two separate terminals, on the same SPA origins:
+pnpm -F @refref/webapp preview
+pnpm -F @refref/auth-app preview
+```
+
+Use `pnpm test:run` for units and `pnpm -F @refref/api test:watch` while editing the API. Database tests run only in the disposable runner, browser journeys in the isolated test profile. Stop your own processes and use `pg_ctl` on your own data directory only.
 
 | Command             | Result                                                     |
 | ------------------- | ---------------------------------------------------------- |
