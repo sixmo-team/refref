@@ -1,5 +1,6 @@
 {
   "name": "@refref/core",
+  "files": ["dist", "scripts/*.mjs"],
   "version": "0.1.0",
   "private": true,
   "type": "module",

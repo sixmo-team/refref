@@ -1,5 +1,6 @@
 {
   "name": "@refref/coredb",
+  "files": ["dist", "drizzle", "scripts/migrate.mjs"],
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -21,6 +22,7 @@
   },
   "scripts": {
     "db:generate": "drizzle-kit generate",
+    "db:generate:partner": "drizzle-kit generate --config=drizzle.partner.config.ts",
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "lint": "eslint .",
@@ -45,6 +47,6 @@
     "@typescript/native": "catalog:",
     "drizzle-kit": "^0.31.10",
     "typescript": "catalog:",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   }
 }

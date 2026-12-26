@@ -41,12 +41,8 @@ apps/www
 .idea/
 **/.DS_Store
 
-# Git and Docker
+# The supplied inventory includes CI, Dockerfile, Compose and this file.
 .git/
-.github/
-Dockerfile
-docker-compose.yml
-.dockerignore
 
 # Logs
 **/*.log

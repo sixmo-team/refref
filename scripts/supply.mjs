@@ -170,7 +170,14 @@ function checkWorkspace(root, report, lock) {
     const importer = lock.importers[dir];
     fields(importer, dependencyGroups, 'importer', false);
     for (const group of dependencyGroups) {
-      const dependencies = pkg[group] ?? {};
+      const dependencies = { ...pkg[group] };
+      if (group === 'dependencies') {
+        for (const [name, spec] of Object.entries(pkg.peerDependencies ?? {})) {
+          if (pkg.peerDependenciesMeta?.[name]?.optional === true ||
+              dependencyGroups.some(section => Object.hasOwn(pkg[section] ?? {}, name))) continue;
+          dependencies[name] = spec;
+        }
+      }
       fields(importer[group] ?? {}, Object.keys(dependencies), 'importer dependencies');
       for (const [name, spec] of Object.entries(dependencies)) {
         const entry = importer[group][name];
@@ -283,13 +290,13 @@ function checkGraph(root, report) {
   return [...new Set([...ids, `pnpm@${report.pnpm}`, `undici@${report.undici}`])];
 }
 
-function checkSources(report, versions, issued, now) {
+function checkSources(report, versions, issued, expires) {
   const decisions = new Set();
   for (const name of policy.sources) {
     const data = document(readFileSync(join(report.directory, `sources/${name}.json`)));
     fields(data, ['source', 'generatedAt', 'versions'], 'advisory source');
     const generated = timestamp(data.generatedAt);
-    requireThat(data.source === name && generated <= issued && now - generated < maxAge, 'stale or unknown source');
+    requireThat(data.source === name && generated <= issued && expires - generated <= maxAge, 'stale or unknown source');
     fields(data.versions, versions, 'advisory coverage');
     for (const [id, findings] of Object.entries(data.versions)) {
       requireThat(findings && typeof findings === 'object' && !Array.isArray(findings), 'findings');
@@ -303,7 +310,7 @@ function checkSources(report, versions, issued, now) {
   for (const entry of Object.values(report.exceptions)) {
     fields(entry, ['decision', 'owner', 'test', 'expiresAt'], 'exception');
     requireThat(entry.decision === 'unreachable' && typeof entry.owner === 'string' && entry.owner.trim() &&
-      typeof entry.test === 'string' && entry.test.trim() && timestamp(entry.expiresAt) > now, 'invalid exception');
+      typeof entry.test === 'string' && entry.test.trim() && timestamp(entry.expiresAt) >= expires, 'invalid exception');
   }
 }
 
@@ -343,7 +350,7 @@ export function checkAdmission(root, envelope, now, host) {
       paths.every(path => path.startsWith('store/') || path.startsWith('archives/') || required.includes(path)), 'artifact inventory');
     requireThat(digest(host.nodePath) === report.artifacts['tools/node'], 'Node executable');
     const versions = checkGraph(root, report);
-    checkSources(report, versions, issued, now);
+    checkSources(report, versions, issued, expires);
     return [];
   } catch (error) {
     return [error.message || 'invalid admission'];

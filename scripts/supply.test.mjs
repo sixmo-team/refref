@@ -126,6 +126,38 @@ snapshots:
   return { root, directory, report, host, signed, check, source, versions, input, artifact, lock };
 }
 
+test('a peer auto-installed by pnpm must match the declared range; explicit dev peers take precedence', t => {
+  const { check, input, lock } = fixture(t);
+  const local = { name: 'local', peerDependencies: { esbuild: '^0.28.0', extra: '^1.0.0' },
+    peerDependenciesMeta: { extra: { optional: true } } };
+  input('packages/local/package.json', JSON.stringify(local));
+  assert.notDeepEqual(check(), []);
+  const withPeer = lock.replace('packages/local: {}', `packages/local:
+    dependencies:
+      esbuild:
+        specifier: ^0.28.0
+        version: 0.28.2`);
+  input('pnpm-lock.yaml', withPeer);
+  assert.deepEqual(check(), []);
+  input('pnpm-lock.yaml', withPeer.replace('specifier: ^0.28.0', 'specifier: ^0.27.0'));
+  assert.notDeepEqual(check(), []);
+  input('packages/local/package.json', JSON.stringify({ ...local, devDependencies: { esbuild: '0.28.2' } }));
+  input('pnpm-lock.yaml', withPeer.replace('packages/local:\n    dependencies:', 'packages/local:\n    devDependencies:')
+    .replace('specifier: ^0.28.0', 'specifier: 0.28.2'));
+  assert.deepEqual(check(), []);
+});
+
+test('a signed check must expire no later than its oldest source and every exception', t => {
+  const { check, report, versions, artifact } = fixture(t);
+  const exception = Object.values(report.exceptions)[0];
+  exception.expiresAt = new Date(Date.parse(expiresAt) - 1).toISOString();
+  assert.notDeepEqual(check(), []);
+  exception.expiresAt = expiresAt;
+  artifact('sources/osv.json', JSON.stringify({ source: 'osv', generatedAt: new Date(now - 1).toISOString(), versions }));
+  assert.notDeepEqual(check(), []);
+  report.expiresAt = new Date(Date.parse(expiresAt) - 1).toISOString();
+  assert.deepEqual(check(), []);
+});
 test('a site export must not enter the product even with a digest in the inventory', t => {
   const { input, check } = fixture(t);
   input('apps/www/content/page.mdx', 'site only');
