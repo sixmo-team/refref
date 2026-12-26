@@ -7,6 +7,7 @@ import { PageCard } from "../../components/auth-card";
 import { InvitationSignIn } from "../../components/invitation-sign-in";
 import { authClient } from "../../lib/auth-client";
 import { pageErrorMessage } from "../../lib/localization";
+import { prefilledEmail } from "../../lib/prefill-email";
 
 export const Route = createLazyFileRoute("/accept-invitation/$invitationId")({
   component: InvitationPage,
@@ -16,13 +17,15 @@ function InvitationPage() {
   const router = useRouter();
   const state = Route.useLoaderData();
   const { email, error } = Route.useSearch();
-  const { config } = Route.useRouteContext();
+  const { config, invitationHint } = Route.useRouteContext();
+  const { invitationId } = Route.useParams();
 
   // The loader reads the invitation again with the new session.
   if (!state.signedIn)
     return (
       <InvitationSignIn
-        invitedEmail={email}
+        invitedEmail={prefilledEmail(invitationHint?.path === `/accept-invitation/${invitationId}`
+          ? invitationHint.email : email)}
         signInError={error}
         signInMethods={config.signInMethods}
         onSignedIn={() => router.invalidate()}

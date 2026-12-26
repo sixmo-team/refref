@@ -78,6 +78,10 @@ export function consoleDestination(value: unknown, config: ReturnOrigins, authOr
 function trustedPage(url: URL, value: unknown, config: ReturnOrigins, authOrigin: string) {
   if (url.origin === authOrigin || !config.trustedOrigins.includes(url.origin)) return;
   const path = decodeURIComponent(url.pathname);
+  // Console filters and anchors survive. Do not put credentials, email
+  // addresses or a second URL inside a return link, even when escaped.
+  const decoded = decodeURIComponent(url.pathname + url.search + url.hash);
+  if (/@|\/\/|%[a-f0-9]{2}|(?:^|[?&#;])(?:[\w.-]*(?:token|secret|password)|email|code|key|api[_-]?key|redirect(?:to|_uri)?|next|return(?:to|url)?|callback(?:url)?)=/i.test(decoded)) return;
   if (/^\/(?:api\/)?auth(?:\/|$)/.test(path)) return;
   if (/^\/participant-portal\/join(?:\/|$)/.test(path) &&
       (url.origin !== config.appURL || value !== url.origin + path ||
@@ -103,7 +107,8 @@ export function checkedCallback(value: unknown, config: ReturnOrigins, authOrigi
   if (!/^\/accept-invitation\/[\w-]{1,200}$/.test(url.pathname)) return;
   if (!url.searchParams.size) return url.href;
   const email = url.searchParams.get("email");
-  if (url.searchParams.size === 1 && email && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email)) return url.href;
+  if (url.searchParams.size === 1 && email && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email))
+    return url.origin + url.pathname;
 }
 
 export function resetReturn(value: unknown, config: ReturnOrigins, authOrigin: string): string {

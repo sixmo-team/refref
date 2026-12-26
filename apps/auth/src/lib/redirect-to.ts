@@ -2,8 +2,6 @@ import {
   authAppReturnPath, callbackPath, checkedCallback, consoleDestination, type ReturnOrigins,
 } from "@refref/types";
 
-const ORIGIN = "https://redirect.invalid";
-
 export function safeRedirectTo(value: string | undefined, config: ReturnOrigins, authOrigin: string): string {
   return consoleDestination(value, config, authOrigin) ?? config.appURL;
 }
@@ -13,20 +11,37 @@ export function verifiedCallback(value: string | undefined, authOrigin: string, 
   return checkedCallback(value, config, authOrigin);
 }
 
-/** The auth app never propagates errors, reset tokens or arbitrary query fields. */
-export function authAppHref(to: string, current: { pathname: string; search: string }): string {
-  const path = authAppReturnPath(to);
-  const url = new URL(path, ORIGIN);
-  const search = new URLSearchParams(current.search);
-  const redirect = search.getAll("redirectTo");
-  if (url.pathname === "/callback") {
-    if (!url.search && redirect.length === 1) return callbackPath(redirect[0]);
-    return path;
+/** Only pass a checked destination. Never copy a form hint, OAuth error or reset token. */
+export function authAppHref(to: string, search: string, config: ReturnOrigins, authOrigin: string): string {
+  const url = URL.parse(to, authOrigin);
+  if (!url || url.origin !== authOrigin) return callbackPath(consoleDestination(to, config, authOrigin));
+  if (url.pathname.startsWith("/accept-invitation/") || (url.pathname === "/callback" && url.search)) {
+    const checked = checkedCallback(to, config, authOrigin);
+    return checked?.slice(authOrigin.length) ?? "/callback";
   }
-  const hasQuery = url.searchParams.size > 0;
-  if (!url.searchParams.has("redirectTo") && redirect.length === 1) url.searchParams.set("redirectTo", redirect[0]!);
-  if (!hasQuery && ["/sign-in", "/sign-up", "/check-email"].includes(url.pathname) &&
-      !url.searchParams.has("email") && search.getAll("email").length === 1)
-    url.searchParams.set("email", search.get("email")!);
-  return url.pathname + url.search + url.hash;
+  if (!/^\/(sign-in|sign-up|forgot-password|reset-link-sent|reset-password|check-email|callback)$/.test(url.pathname))
+    return "/callback";
+  const values = (url.searchParams.has("redirectTo") ? url.searchParams : new URLSearchParams(search))
+    .getAll("redirectTo");
+  const next = values.length === 1 ? checkedCallback(values[0], config, authOrigin) : undefined;
+  if (!next) return url.pathname;
+  const target = new URL(next).origin === authOrigin ? next.slice(authOrigin.length) : next;
+  if (url.pathname === "/callback") return authAppReturnPath(target);
+  return `${url.pathname}?${new URLSearchParams({ redirectTo: target })}`;
+}
+
+/** Consume an old query hint or new mail fragment once, before the router starts. */
+export function takeEmailHint(location: Pick<Location, "href">, history: Pick<History, "state" | "replaceState">) {
+  const url = new URL(location.href);
+  const invite = /^\/accept-invitation\/[\w-]{1,200}$/.test(url.pathname);
+  if (!invite && !/^\/sign-(?:in|up)\/?$/.test(url.pathname)) return {};
+  const hash = new URLSearchParams(url.hash.slice(1));
+  const hints = [...url.searchParams.getAll("email"), ...hash.getAll("email")];
+  if (!hints.length) return {};
+  url.searchParams.delete("email");
+  if (hash.has("email")) url.hash = "";
+  history.replaceState(history.state, "", url);
+  const [email] = hints;
+  if (hints.length !== 1 || !email || email.length > 254) return {};
+  return invite ? { invitationHint: { path: url.pathname, email } } : { emailHint: email };
 }

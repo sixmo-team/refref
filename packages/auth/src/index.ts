@@ -844,9 +844,9 @@ export function getAuth(config: AuthConfig): Auth {
         }: Parameters<
           NonNullable<OrganizationOptions["sendInvitationEmail"]>
         >[0]) {
-          // Better Auth accepts an invitation only for its email. The invitation
-          // page of the auth app fills in the email from the link and locks it.
-          const inviteLink = `${linkBaseURL}/accept-invitation/${id}?email=${encodeURIComponent(email)}`;
+          // A fragment never reaches the gateway. The browser consumes this
+          // display hint once; only Better Auth verifies the actual recipient.
+          const inviteLink = `${linkBaseURL}/accept-invitation/${id}#email=${encodeURIComponent(email)}`;
           const workspaceName = mailName(organization.name);
           enqueue("invitation", email, `Join ${workspaceName} on RefRef`, inviteLink, () =>
             renderInvitationEmail({

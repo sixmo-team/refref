@@ -38,10 +38,8 @@ export function ErrorToaster() {
       // Local change: the RefRef text of a known error code first.
       const message =
         authErrorMessage(error) ?? getAuthErrorMessage(error, localization);
-      if (message) {
-        console.error("[Better Auth UI]", error);
-        toast.error(message);
-      }
+      // Local change: never copy auth payloads or transport errors to the console.
+      if (message) toast.error(message);
     };
 
     const mutationCache = queryClient.getMutationCache();
@@ -80,10 +78,8 @@ export function ErrorToaster() {
       const message =
         authErrorMessage(error) ??
         getAuthErrorMessage(error, localization, mutation.options.mutationKey);
-      if (message) {
-        console.error("[Better Auth UI]", error);
-        toast.error(message);
-      }
+      // Local change: never copy auth payloads or transport errors to the console.
+      if (message) toast.error(message);
     };
 
     return () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { callbackPath, callbackRedirectTo } from "@refref/types";
-import { authAppHref, safeRedirectTo, verifiedCallback } from "./redirect-to";
+import { authAppHref, safeRedirectTo, takeEmailHint, verifiedCallback } from "./redirect-to";
 
 const app = "https://app.example.test";
 const authApp = "https://auth.example.test";
@@ -141,7 +141,9 @@ describe("callback path", () => {
 describe("email verification pages", () => {
   it("opens checked return and invitation pages after verification", () => {
     const page = callbackPath(`${app}/orders?one=1&two=2#detail`);
-    for (const path of [page, "/accept-invitation/inv_abc?email=a%40b.test"]) {
+    expect(verifiedCallback("/accept-invitation/inv_abc?email=a%40b.test", authApp, config))
+      .toBe(`${authApp}/accept-invitation/inv_abc`);
+    for (const path of [page, "/accept-invitation/inv_abc"]) {
       expect(verifiedCallback(path, authApp, config)).toBe(`${authApp}${path}`);
       expect(verifiedCallback(`${authApp}${path}`, authApp, config)).toBe(`${authApp}${path}`);
     }
@@ -151,38 +153,37 @@ describe("email verification pages", () => {
       expect(verifiedCallback(value, authApp, config)).toBeUndefined();
   });
 
-  it("does not leak reset credentials, errors or duplicate returns through a navigation", () => {
-    const current = { pathname: "/reset-password", search: "?token=secret&error=x&redirectTo=dest&email=a" };
-    expect(authAppHref("/sign-in", current)).toBe("/sign-in?redirectTo=dest&email=a");
-    expect(authAppHref("/callback", current)).toBe(callbackPath("dest"));
-    expect(authAppHref("/forgot-password", { ...current, search: current.search + "&redirectTo=y" })).toBe("/forgot-password");
-  });
-  it("sends a destination outside the auth app through the callback page", () => {
-    const current = { pathname: "/sign-in", search: "" };
-    const to = `${app}/acme-demo`;
-    expect(authAppHref(to, current)).toBe(callbackPath(to));
-    expect(authAppHref("//evil.test/x", current)).toBe(
-      callbackPath("//evil.test/x"),
-    );
-  });
-
-  it("keeps only the return and email hint on a sign-up link", () => {
-    const current = { pathname: "/sign-in", search: "?redirectTo=x&email=e" };
-    expect(authAppHref("/sign-up", current)).toBe(
-      "/sign-up?redirectTo=x&email=e",
-    );
-    expect(authAppHref("/sign-up", { pathname: "/sign-in", search: "" })).toBe(
-      "/sign-up",
-    );
+  const href = (to: string, search = "") => authAppHref(to, search, config, authApp);
+  it("never forwards reset credentials, hints, duplicates or unverified links", () => {
+    const target = `${app}/work?tab=rules#orders`;
+    const allowed = new URLSearchParams({ redirectTo: target });
+    const current = `?token=secret&error=x&${allowed}&email=ada%40example.test`;
+    expect(href("/sign-in", current)).toBe(`/sign-in?${allowed}`);
+    expect(href("/callback", current)).toBe(callbackPath(target));
+    expect(href("/forgot-password", current + "&redirectTo=y")).toBe("/forgot-password");
+    expect(href("/check-email?redirectTo=https://evil.test", current)).toBe("/check-email");
+    expect(href("/sign-up?email=a%40example.test", current)).toBe(`/sign-up?${allowed}`);
+    expect(href("/reset-password?a=1", current)).toBe(`/reset-password?${allowed}`);
+    expect(href("/sign-up")).toBe("/sign-up");
+    expect(href("//evil.test/x")).toBe("/callback");
+    expect(href(callbackPath("https://evil.test"))).toBe("/callback");
+    expect(href(target)).toBe(callbackPath(target));
+    expect(href("/callback", "?redirectTo=%2Faccept-invitation%2Finv_1")).toBe("/accept-invitation/inv_1");
   });
 
-  it("keeps the redirectTo of the current page on a page with a query", () => {
-    const current = { pathname: "/sign-in", search: "?redirectTo=x&email=e" };
-    expect(authAppHref("/check-email?redirectTo=y", current)).toBe(
-      "/check-email?redirectTo=y",
-    );
-    expect(authAppHref("/reset-password?a=1", current)).toBe(
-      "/reset-password?a=1&redirectTo=x",
-    );
+  it("consumes old query and new fragment hints once, bound to the invitation", () => {
+    for (const hint of ["?email=ada%40example.test", "#email=ada%40example.test"]) {
+      const path = "/accept-invitation/inv_1";
+      const current = new URL(authApp + path + hint);
+      const state = { key: "k" };
+      const history = { state, replaceState: (kept: object, _title: string, url?: URL | string | null) => {
+        expect(kept).toBe(state);
+        current.href = String(url);
+      } };
+      const take = () => takeEmailHint(current, history);
+      expect(take()).toEqual({ invitationHint: { path, email: "ada@example.test" } });
+      expect(current.href).toBe(authApp + path);
+      expect(take()).toEqual({});
+    }
   });
 });

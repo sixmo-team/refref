@@ -3,7 +3,7 @@ import { authClient } from "../../lib/auth-client";
 
 /**
  * The link of the invitation mail:
- * `/accept-invitation/<invitation ID>?email=<invited email>`. A signed-out
+ * `/accept-invitation/<invitation ID>` with a one-use browser hint. A signed-out
  * user signs in or signs up with the invited email, because Better Auth
  * accepts an invitation only for its email. A signed-in user sees the
  * invitation; reading it needs a session.

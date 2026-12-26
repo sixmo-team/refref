@@ -27,9 +27,10 @@ test("checkedReturn: a trusted Console query, fragment and Unicode survive a sin
 test("checkedReturn: invitation and join have separate authorities and grammar", () => {
   const invite = "/accept-invitation/inv_1?email=one%40example.test";
   const join = `${app}/participant-portal/join/Alpha-42_`;
-  assert.equal(check(invite), auth + invite);
+  const clean = `${auth}/accept-invitation/inv_1`;
+  assert.equal(check(invite), clean);
   assert.equal(check(join), join);
-  assert.equal(new URL(resetReturn(invite, config, auth)).searchParams.get("redirectTo"), auth + invite);
+  assert.equal(new URL(resetReturn(invite, config, auth)).searchParams.get("redirectTo"), clean);
   for (const bad of [invite + "&email=x", invite + "&other=value", invite + "#x", join + "?a", join + "#x",
     join + "?", join + "#", join + "/", join + "x".repeat(200), join.replace(app, "https://other.example.test"),
     join.replace("Alpha", "%41lpha"), join.replace("join/", "join/../join/"), `${auth}/callback?redirectTo=%2F`])
@@ -39,6 +40,10 @@ test("checkedReturn: invitation and join have separate authorities and grammar",
 test("checkedReturn: no nested origin escape, duplicate query keys, encoded separators or callback recursion", () => {
   for (const bad of [undefined, 1, {}, "//evil.test", `${auth}/sign-out`, `${auth}/sign-in`, `${app}/api/auth/sign-out`,
     `${app}/a/%2e%2e/sign-in`, `${app}/%61uth/sign-out`, `${app}/%2fother`, `${app}/%255c`, `${app}/%FF`,
+    `${app}/x#access_token=secret`, `${app}/x?to=ada%40example.test`, `${app}/x?%65mail=hidden`,
+    `${app}/x?next=https%3A%2F%2Fexample.test`, `${app}/x?sort=%252F%252Fevil`,
+    `${app}/x?api_key=credential`, `${app}/x?token=bad`, `${app}/x#email=a@example.test`,
+    auth + callbackPath(`${app}/x#token=bad`),
     `${app}/x?next=//bad`, `${app}/x?k=a&%6b=b`, `${app}/x?x=%0A`, `${app}/x\\bad`, `${app}/x\n`,
     "https://user@app.example.test/", "https://@app.example.test/", "https://evil.example.test/",
     `${auth}/callback?redirectTo=abc`, `${auth}/callback?redirectTo=a&redirectTo=b`, `${auth}/callback?x=abc`,

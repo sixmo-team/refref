@@ -464,7 +464,8 @@ describe("getAuth options", () => {
     });
     await configured.drainMail();
     // The invitation page fills in the invited email and locks it.
-    const inviteLink = `${authAppURL}/accept-invitation/${invitation.id}?email=${encodeURIComponent(invitedEmail)}`;
+    const inviteLink = `${authAppURL}/accept-invitation/${invitation.id}#email=${encodeURIComponent(invitedEmail)}`;
+    expect(new URL(inviteLink).search).toBe("");
     expect(sentEmails.at(-1)?.html).toContain(inviteLink);
     expect(sentEmails.at(-1)?.link).toBe(inviteLink);
     // The mail names the Workspace and the expiry that Better Auth sets.

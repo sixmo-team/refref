@@ -23,19 +23,27 @@ export const Route = createFileRoute("/_signed-out")({
     email: typeof search.email === "string" ? search.email : undefined,
   }),
   beforeLoad: async ({ context, location, search }) => {
+    const auth = window.location.origin;
+    const checked = checkedCallback(search.redirectTo, context.config, auth);
+    const redirectTo = checked && new URL(checked).origin === auth ? checked.slice(auth.length) : checked;
     const method = requiredMethod[location.pathname.replace(/\/$/, "")];
     if (method && (!context.config.signInMethods[method] ||
       (location.pathname.replace(/\/$/, "") === "/sign-up" && !context.config.signInMethods.signUp)))
       redirect({
         to: "/sign-in",
-        search: { redirectTo: search.redirectTo, email: search.email },
+        search: { redirectTo },
         replace: true,
         throw: true,
       });
+    if (search.redirectTo && search.redirectTo !== redirectTo) {
+      const safe = new URL(location.pathname, auth);
+      if (redirectTo) safe.searchParams.set("redirectTo", redirectTo);
+      redirect({ href: safe.href, replace: true, throw: true });
+    }
     const { data } = await authClient.getSession();
     if (data)
       redirect({
-        href: checkedCallback(search.redirectTo, context.config, window.location.origin) ?? context.config.appURL,
+        href: checked ?? context.config.appURL,
         replace: true,
         throw: true,
       });

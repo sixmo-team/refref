@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { Route } from "../routes/_signed-out";
 import { prefilledEmail } from "./prefill-email";
@@ -55,7 +56,7 @@ describe("search of the sign-in and sign-up pages", () => {
     });
   });
 
-  it("keeps email when the sign-up of a build without passwords opens sign-in", async () => {
+  it("keeps the approved return, not an email query, when sign-up opens sign-in", async () => {
     const beforeLoad = Route.options.beforeLoad;
     if (typeof beforeLoad !== "function") throw new Error("No beforeLoad");
     const search = {
@@ -67,7 +68,8 @@ describe("search of the sign-in and sign-up pages", () => {
       .then(async () => {
         await beforeLoad({
           context: {
-            config: { signInMethods: { password: false } },
+            config: { appURL: "https://app.example.test", trustedOrigins: ["https://app.example.test"],
+              signInMethods: { password: false } },
           },
           location: { pathname: "/sign-up" },
           search,
@@ -78,6 +80,7 @@ describe("search of the sign-in and sign-up pages", () => {
         (error: unknown) => error,
       );
     expect(thrown).toBeInstanceOf(Response);
-    expect(thrown).toMatchObject({ options: { to: "/sign-in", search } });
+    expect(thrown).toMatchObject({ options: { to: "/sign-in", search: { redirectTo: search.redirectTo } } });
+    expect(thrown).not.toHaveProperty("options.search.email");
   });
 });

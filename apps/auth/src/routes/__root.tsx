@@ -23,6 +23,8 @@ import { authAppHref } from "../lib/redirect-to";
 export interface RouterContext {
   /** The build-time configuration. */
   config: AuthAppConfig;
+  emailHint?: string;
+  invitationHint?: { path: string; email: string };
 }
 
 export const Route = createRootRouteWithContext<RouterContext>()({
@@ -51,10 +53,10 @@ function RootLayout() {
   const navigate = useCallback(
     ({ to, replace }: { to: string; replace?: boolean }) =>
       void router.navigate({
-        href: authAppHref(to, window.location),
+        href: authAppHref(to, window.location.search, config, window.location.origin),
         replace: window.location.pathname === "/reset-password" || replace,
       }),
-    [router],
+    [router, config],
   );
   return (
     <AuthProvider
@@ -90,8 +92,9 @@ function AuthLink({
 }: ComponentProps<"a"> & { href: string; to?: string }) {
   const router = useRouter();
   // The router location, so the link follows a change of the query.
-  const { pathname, searchStr } = useLocation();
-  const target = authAppHref(href, { pathname, search: searchStr });
+  const { config } = Route.useRouteContext();
+  const { searchStr } = useLocation();
+  const target = authAppHref(href, searchStr, config, window.location.origin);
   const open = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
     if (

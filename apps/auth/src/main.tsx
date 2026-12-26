@@ -2,12 +2,13 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { authAppConfigFromEnv } from "./lib/config";
+import { takeEmailHint } from "./lib/redirect-to";
 import { routeTree } from "./routeTree.gen";
 import "./styles.css";
 
 const router = createRouter({
   routeTree,
-  context: { config: authAppConfigFromEnv(import.meta.env) },
+  context: { config: authAppConfigFromEnv(import.meta.env), ...takeEmailHint(window.location, window.history) },
 });
 
 declare module "@tanstack/react-router" {
