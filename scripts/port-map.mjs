@@ -16,8 +16,8 @@ const headers = {
 // Pin the reviewed set, not just its size. A change to a requirement, including
 // the removal of one table-driven variant, needs a new review before release.
 const inventory = {
-  'port-map': '6a423ea2b43b4dc10f910d0f6623c5d8ce08eafb8b234e5016c27c677fd33bd3',
-  parity: 'd1f281137a237b01b63e48ef0c2237f1114b94911a9d5fe6f18c71558188f9f3',
+  'port-map': 'c476e3856368ee89511ef99b45c13f4da770a1c5fba08cba4b8e1af227f0d7db',
+  parity: '503f6da85e5b67ed40967197c050a6e3466e0309d7ac2b0340a1152ab9d65845',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const file = s => typeof s === 'string' && !/[\x00-\x1f\\:]/.test(s) &&
