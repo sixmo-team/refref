@@ -1,12 +1,11 @@
 import type { Metadata } from "next";
-import Script from "next/script";
-import { refrefConfig } from "@/lib/refref-config";
 
 // The same demo image can run with or without a reviewed source offer.
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "ACME - RefRef demo store",
+  referrer: "no-referrer",
   description: "A demo store that sends its signups and purchases to RefRef",
 };
 
@@ -32,13 +31,6 @@ export default function RootLayout({
             <a href={`${source}/source/`} rel="noreferrer">Corresponding source</a>
           </footer>
         )}
-
-        {/* The RefRef landing script exchanges a referral handoff with the API. */}
-        <Script
-          src={refrefConfig.attributionScriptUrl}
-          strategy="afterInteractive"
-          data-api-url={refrefConfig.apiUrl}
-        />
       </body>
     </html>
   );

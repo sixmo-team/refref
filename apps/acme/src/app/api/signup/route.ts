@@ -8,6 +8,7 @@ const input = z.object({
   name: z.string().trim().min(1),
   email: z.string().trim().pipe(z.email()),
   password: z.string().min(1),
+  referralConsent: z.boolean().default(false),
 });
 
 export async function POST(request: NextRequest) {
@@ -17,7 +18,7 @@ export async function POST(request: NextRequest) {
       { error: "Name, email, and password are required" },
       { status: 400 },
     );
-  const { name, email, password } = body.data;
+  const { name, email, password, referralConsent } = body.data;
   const previous = getUserByEmail(email);
   if (previous && !verifyPassword(previous, password))
     return NextResponse.json(
@@ -31,14 +32,14 @@ export async function POST(request: NextRequest) {
     );
 
   const user = previous ?? createUser(email, password, name);
-  const handle = request.headers.has("X-Acme-Skip-Handle")
+  const handle = !referralConsent || request.headers.has("X-Acme-Skip-Handle")
     ? undefined
     : request.cookies.get("refref_handle")?.value;
   try {
-    await registerAcmeSignup(user, handle);
+    await registerAcmeSignup(user, handle, referralConsent);
   } catch (error) {
     if (error instanceof RegistrationConflict)
-      return NextResponse.json({ error: "Demo registration changed" }, { status: 409 });
+      return NextResponse.json({ error: error.message }, { status: 409 });
     return NextResponse.json(
       { error: "Signup not confirmed. Retry with the same email and password." },
       { status: 503 },

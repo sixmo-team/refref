@@ -14,6 +14,7 @@ import {
   getRefRefConfig,
   type RefRefRuntimeConfig,
 } from "./refref-runtime-config";
+import { demoOrigin } from "./refref-config";
 import type { User } from "./state";
 
 const idSchema = z.string().min(1);
@@ -34,7 +35,13 @@ const subscriptionSchema = successSchema.extend({
   participantId: idSchema,
 });
 const historySchema = successSchema.extend({ evidenceId: idSchema });
-const apiUrl = () => process.env.REFREF_API_URL || "http://localhost:3001";
+const revocationSchema = successSchema.extend({
+  projectId: idSchema,
+  id: idSchema,
+  fulfillmentStatus: z.literal("revoked"),
+  delivery: z.object({ status: z.literal("revoked") }),
+  revocation: z.object({ id: idSchema }),
+});
 
 async function refrefRequest<S extends z.ZodType>(
   config: RefRefRuntimeConfig,
@@ -42,7 +49,9 @@ async function refrefRequest<S extends z.ZodType>(
   contract: S,
   body?: unknown,
 ): Promise<z.output<S>> {
-  const response = await fetch(`${apiUrl()}/v1${path}`, {
+  const api = process.env.REFREF_API_URL;
+  const origin = api === "http://api:3001" ? api : demoOrigin(api, 3001);
+  const response = await fetch(`${origin}/v1${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { "Content-Type": "application/json", "X-Api-Key": config.apiKey },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -73,12 +82,14 @@ type Commencement = Extract<
  */
 export async function revokeRefRefReward(rewardId: string) {
   const config = getRefRefConfig();
-  await refrefRequest(
+  const receipt = await refrefRequest(
     config,
     `/rewards/${encodeURIComponent(rewardId)}/revocation`,
-    successSchema,
+    revocationSchema,
     { projectId: config.projectId },
   );
+  if (receipt.id !== rewardId || receipt.projectId !== config.projectId)
+    throw new Error("Unrelated revocation receipt.");
 }
 
 type SubscriptionRecord = {
@@ -135,7 +146,7 @@ export function isRegisteredHere(user: User, config = getRefRefConfig()): boolea
 }
 
 /** Freeze the identity moment before even the enrollment request can fail. */
-async function registerSignup(user: User, handle?: string) {
+async function registerSignup(user: User, handle: string | undefined, consent: boolean) {
   const config = getRefRefConfig();
   const { projectId, programId } = config;
   const participant = participantOf(user);
@@ -145,6 +156,8 @@ async function registerSignup(user: User, handle?: string) {
     (signup && (signup.payload.projectId !== projectId || signup.programId !== programId))
   )
     throw new RegistrationConflict("Registration belongs to another demo.");
+  if (signup?.payload.identify && !consent)
+    throw new RegistrationConflict("This signup already used a referral. To retry it, allow the same referral again.");
   if (!signup) {
     signup = {
       programId,
@@ -155,7 +168,7 @@ async function registerSignup(user: User, handle?: string) {
         participant,
         actor: participant,
         occurredAt: user.createdAt.toISOString(),
-        ...(handle && handle.length <= 4096 && { identify: { handle } }),
+        ...(consent && handle && /^[A-Za-z0-9_-]{1,512}$/.test(handle) && { identify: { handle } }),
       },
     };
     state.signups.set(user.id, signup);
@@ -346,8 +359,8 @@ async function withUserOperation<T>(
   }
 }
 
-export const registerAcmeSignup = (user: User, handle?: string) =>
-  withUserOperation(user.id, () => registerSignup(user, handle));
+export const registerAcmeSignup = (user: User, handle?: string, consent = !!handle) =>
+  withUserOperation(user.id, () => registerSignup(user, handle, consent));
 
 export const recordDemoPayment = (
   user: User,

@@ -1,9 +1,35 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { captureSettled, loadSession, purchasePlan } from "./refref-browser";
+import { captureSettled, captureSignup, loadSession, purchasePlan } from "./refref-browser";
+import { refrefConfig } from "./refref-config";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it("keeps the landing script, widget and capture endpoint on the local demo", () => {
+  vi.stubEnv("NEXT_PUBLIC_REFREF_ASSETS_URL", "https://foreign.test");
+  vi.stubEnv("NEXT_PUBLIC_REFREF_API_URL", "http://localhost:3001.foreign.test");
+  expect(() => refrefConfig.widgetScriptUrl).toThrow("demo origin");
+  expect(() => refrefConfig.attributionScriptUrl).toThrow("demo origin");
+  expect(() => refrefConfig.apiUrl).toThrow("demo origin");
+});
+
+it("loads attribution only for an accepted handoff and still allows signup on a failed script", async () => {
+  const location = new URL("http://localhost:3003/signup?refref_handoff=valid");
+  vi.stubGlobal("window", { location });
+  const script = { dataset: {}, onerror: () => {}, remove: vi.fn() };
+  vi.stubGlobal("document", {
+    cookie: "", createElement: () => script,
+    head: { append: () => script.onerror() },
+  });
+  expect(await captureSignup(true)).toBe(false);
+  expect(script).toMatchObject({
+    src: "http://localhost:3005/scripts/attribution.js", referrerPolicy: "no-referrer",
+    dataset: { apiUrl: "http://localhost:3001", mobile: "off", cookieDomain: "" },
+  });
+  expect(script.remove).toHaveBeenCalledOnce();
 });
 
 it("waits for the landing script's capture", async () => {
@@ -53,6 +79,28 @@ it("does not identify a stale handle if capture fails or leaves a handoff", asyn
   await expect(captureSettled()).resolves.toBe(false);
   location.search = "";
   await expect(captureSettled()).resolves.toBe(true);
+});
+
+it("declining a referral never loads attribution and discards the handoff and cookie", async () => {
+  const location = new URL("http://localhost:3003/signup?refref_handoff=unused&tab=shop");
+  const history = { replaceState: (_state: unknown, _title: string, url: URL) => { location.href = url.href; } };
+  const doc = { cookie: "refref_handle=previous" };
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", { location, history });
+  expect(await captureSignup(false)).toBe(false);
+  expect(location.search).toBe("?tab=shop");
+  expect(doc.cookie).toMatch(/^refref_handle=;.*Max-Age=0/);
+});
+
+it("a refused handoff cannot reuse the previous browser's handle", async () => {
+  const location = new URL("http://localhost:3003/signup?refref_handoff=expired");
+  const doc = { cookie: "refref_handle=previous" };
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", { location, RefRefAttribution: {
+    capture: async () => { location.search = ""; },
+  } });
+  await captureSignup(true);
+  expect(doc.cookie).toMatch(/^refref_handle=;.*Max-Age=0/);
 });
 
 it("retires the old document and its Widget token requests on Back", async () => {

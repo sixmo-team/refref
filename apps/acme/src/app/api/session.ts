@@ -33,8 +33,10 @@ export function startSession(request: NextRequest, user: User, status: 200 | 201
   const session = createSession(user.id);
   const response = NextResponse.json(
     { success: true, user: { id: user.id, email: user.email, name: user.name } },
-    { status },
+    { status, headers: { "Cache-Control": "no-store" } },
   );
+  if (request.cookies.has("refref_handle"))
+    response.cookies.set("refref_handle", "", { path: "/", maxAge: 0 });
   response.cookies.set("session", session.id, {
     httpOnly: true,
     secure: request.nextUrl.protocol === "https:",

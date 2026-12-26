@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { captureSettled } from "@/lib/refref-browser";
+import { captureSignup } from "@/lib/refref-browser";
 
 export default function SignupPage() {
   const [error, setError] = useState("");
@@ -9,6 +9,7 @@ export default function SignupPage() {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (loading) return;
     setError("");
     setLoading(true);
 
@@ -17,14 +18,17 @@ export default function SignupPage() {
       name: formData.get("name") as string,
       email: formData.get("email") as string,
       password: formData.get("password") as string,
+      referralConsent: formData.has("referralConsent"),
     };
 
     try {
       // The backend identifies the browser's handle with the signup.
-      const identify = await captureSettled();
+      const identify = await captureSignup(data.referralConsent);
       const response = await fetch("/api/signup", {
         method: "POST",
-        credentials: "include",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(35_000),
         headers: {
           "Content-Type": "application/json",
           ...(!identify && { "X-Acme-Skip-Handle": "1" }),
@@ -50,7 +54,7 @@ export default function SignupPage() {
   return (
     <div style={{ maxWidth: "400px", margin: "100px auto", padding: "20px" }}>
       <h1>ACME Signup</h1>
-      <p>Create your account</p>
+      <p>Use a made-up name, test email and throwaway password. This demo keeps them in memory.</p>
 
       {error && (
         <div
@@ -69,6 +73,8 @@ export default function SignupPage() {
       )}
 
       <form
+        method="post"
+        action="/api/signup"
         onSubmit={(e) => void handleSubmit(e)}
         style={{ marginTop: "30px" }}
       >
@@ -140,6 +146,12 @@ export default function SignupPage() {
             }}
           />
         </div>
+
+        <label style={{ display: "block", marginBottom: "15px" }}>
+          <input type="checkbox" name="referralConsent" disabled={loading} />{" "}
+          Use my referral link (optional). Allow a first-party cookie to link
+          this signup to the person who referred me.
+        </label>
 
         <button
           type="submit"

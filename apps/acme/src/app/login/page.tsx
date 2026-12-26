@@ -22,7 +22,8 @@ export default function LoginPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
-        credentials: "include",
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
       });
 
       const result = (await response.json()) as { error?: string };
@@ -43,7 +44,7 @@ export default function LoginPage() {
   return (
     <div style={{ maxWidth: "400px", margin: "100px auto", padding: "20px" }}>
       <h1>ACME Login</h1>
-      <p>A demo store for RefRef</p>
+      <p>Use your test account and a throwaway password.</p>
 
       {error && (
         <div
@@ -62,6 +63,8 @@ export default function LoginPage() {
       )}
 
       <form
+        method="post"
+        action="/api/login"
         onSubmit={(e) => void handleSubmit(e)}
         style={{ marginTop: "30px" }}
       >

@@ -2,6 +2,7 @@ import { webhookEventSchemas } from "@refref/api-contracts/v1";
 import { maxCustomQuantity } from "@refref/types";
 import { z } from "zod";
 import { getUserById } from "./state";
+import type { RefRefRuntimeConfig } from "./refref-runtime-config";
 import { grantStorage, storageGrant, markVoided, removeGrant } from "./storage";
 
 /** The custom unit that ACME maps to bonus storage. */
@@ -37,7 +38,7 @@ export function parseRefRefEvent(rawBody: Uint8Array) {
  */
 export async function applyRefRefEvent(
   event: NonNullable<ReturnType<typeof parseRefRefEvent>>,
-  projectId: string,
+  { projectId, programId }: RefRefRuntimeConfig,
   signedId: string,
   revoke: (rewardId: string) => Promise<void>,
 ): Promise<number> {
@@ -45,16 +46,23 @@ export async function applyRefRefEvent(
   const { reward } = event.data;
   if (event.projectId !== projectId || reward.projectId !== projectId) return 403;
   const { beneficiary, benefitKind, custom, discount, money } = reward;
-  if (event.id !== signedId || !reward.id.trim() || !beneficiary.externalId.trim() ||
-      !beneficiary.participantId.trim() ||
+  if (event.id !== signedId || !reward.id.trim() || !reward.programId.trim() ||
+      !reward.ruleId.trim() || !reward.eventId.trim() || !reward.termsVersionId.trim() ||
+      !beneficiary.externalId.trim() || !beneficiary.participantId.trim() ||
       (benefitKind === "custom") !== !!custom || (benefitKind === "discount") !== !!discount ||
       (benefitKind === "cash" || benefitKind === "credit") !== !!money ||
-      (custom && (custom.quantity < 1 || custom.quantity > maxCustomQuantity)) ||
+      (custom && (!custom.customUnitId.trim() || custom.quantity < 1 || custom.quantity > maxCustomQuantity)) ||
       (event.type === "reward.voided" && !reward.void?.id.trim())) return 400;
   const storage = beneficiary.kind === "individual" && custom?.unitKey === storageUnitKey;
   const existing = storageGrant(reward.id);
   if (existing && (!storage || existing.userId !== beneficiary.externalId ||
-      existing.megabytes !== custom?.quantity)) return 400;
+      existing.unitId !== custom?.customUnitId || existing.megabytes !== custom.quantity)) return 400;
+  if (!storage || !custom) return 202;
+  if (reward.programId !== programId) return 403;
+  const user = getUserById(beneficiary.externalId);
+  if (!user?.refref) return 404;
+  if (user.refref.projectId !== projectId || user.refref.programId !== programId) return 403;
+  if (user.refref.participantId !== beneficiary.participantId) return 400;
   if (event.type === "reward.voided") {
     markVoided(reward.id);
     if (!existing) return 204;
@@ -68,9 +76,7 @@ export async function applyRefRefEvent(
     removeGrant(reward.id);
     return 204;
   }
-  if (!storage || !custom || reward.void) return 202;
-  const userId = beneficiary.externalId;
-  if (!getUserById(userId)) return 404;
+  if (reward.void) return 202;
   // A Reward voided here earlier is not granted.
-  return grantStorage(reward.id, userId, custom.quantity) ? 204 : 202;
+  return grantStorage(reward.id, user.id, custom.customUnitId, custom.quantity) ? 204 : 202;
 }

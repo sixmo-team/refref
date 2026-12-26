@@ -10,7 +10,7 @@ import { GET as token } from "../refref/token/route";
 import { POST as signup } from "./route";
 
 const credentials = { email: "buyer@example.test", password: "password" };
-const form = { ...credentials, name: "Buyer" };
+const form = { ...credentials, name: "Buyer", referralConsent: true };
 const order = { planId: "pro", requestId: "00000000-0000-4000-8000-000000000001" };
 function request(path: string, body?: unknown, cookie = "", headers = {}) {
   return new NextRequest(`https://store.test/api/${path}`, {
@@ -127,6 +127,31 @@ it("keeps credential failures private when the demo configuration is unavailable
   await expectStoreDenied(cookie, 503);
   await expectDenied(await login(request("login", { ...credentials, password: "wrong" })), 401);
   await expectDenied(await login(request("login", credentials)), 503);
+});
+
+it.each([undefined, false])("does not identify from a cookie without opt-in (%s)", async (referralConsent) => {
+  const response = await signup(request("signup", { ...form, referralConsent }, "refref_handle=prior"));
+  expect(response.status).toBe(201);
+  expect(facts.find((fact) => fact.type === "signup")).not.toHaveProperty("identify");
+  expect(response.cookies.get("refref_handle")?.maxAge).toBe(0);
+});
+
+it("does not send a frozen handle without renewed permission on retry", async () => {
+  unavailable = "/v1/track/events";
+  await expectDenied(await signup(request("signup", form, "refref_handle=first")), 503);
+  const before = facts.length;
+  unavailable = undefined;
+  await expectDenied(await signup(request("signup", { ...form, referralConsent: false })), 409);
+  expect(facts).toHaveLength(before);
+  const resumed = await signup(request("signup", form, "refref_handle=changed"));
+  expect(resumed.status).toBe(201);
+  expect(facts.at(-1)).toEqual(facts[before - 1]);
+});
+
+it("does not pass through arbitrary contact data in a handle cookie", async () => {
+  const response = await signup(request("signup", form, "refref_handle=private%40example.test"));
+  expect(response.status).toBe(201);
+  expect(facts.find((fact) => fact.type === "signup")).not.toHaveProperty("identify");
 });
 
 it("does not bind an earlier cookie after a failed handoff", async () => {

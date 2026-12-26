@@ -1,13 +1,13 @@
 import { NextRequest } from "next/server";
 import { Webhook } from "standardwebhooks";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createUser, clearAllData } from "@/lib/state";
+import { createUser as createAccount, clearAllData } from "@/lib/state";
 import { bonusStorage, clearStorageGrants } from "@/lib/storage";
 import { verifyRefRefSignature } from "@/lib/webhook-signature";
 
 const secret = `whsec_${Buffer.from("the secret of the ACME test endpoint").toString("base64")}`;
 vi.mock("@/lib/refref-runtime-config", () => ({
-  getRefRefConfig: () => ({ webhookSecret: secret, projectId: "prj_1" }),
+  getRefRefConfig: () => ({ webhookSecret: secret, projectId: "prj_1", programId: "prg_1" }),
 }));
 const revoke = vi.hoisted(() => vi.fn<(rewardId: string) => Promise<void>>());
 vi.mock("@/lib/refref-server", () => ({ revokeRefRefReward: revoke }));
@@ -18,6 +18,12 @@ beforeEach(() => {
   clearStorageGrants();
   revoke.mockReset().mockResolvedValue(undefined);
 });
+
+function createUser(...args: Parameters<typeof createAccount>) {
+  const user = createAccount(...args);
+  user.refref = { projectId: "prj_1", programId: "prg_1", participantId: "ptc_1" };
+  return user;
+}
 
 /** Standard Webhooks headers from the reference library. */
 const sign = (body: string, key = secret, at = new Date()) => ({
@@ -96,6 +102,43 @@ it("grants the storage of a signed custom reward once, however often it arrives"
   expect((await post(body)).status).toBe(204);
   expect((await post(body)).status).toBe(204);
   expect(bonusStorage(user.id)).toBe(500);
+});
+
+it("does not fulfill storage for incomplete registration or a different participant or program", async () => {
+  const account = createAccount("pending@example.test", "pw", "Pending");
+  const grant = event(account.id);
+  const send = () => post(JSON.stringify(grant));
+  expect((await send()).status).toBe(404);
+  account.refref = { projectId: "prj_1", programId: "prg_1", participantId: "ptc_other" };
+  expect((await send()).status).toBe(400);
+  account.refref.participantId = "ptc_1";
+  grant.data.reward.programId = "prg_other";
+  expect((await send()).status).toBe(403);
+  expect(bonusStorage(account.id)).toBe(0);
+});
+
+it("shares an accepted grant with the separately loaded dashboard route in the demo server", async () => {
+  const user = createUser("recipient@example.test", "pw", "Recipient");
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubGlobal("storageGrants", undefined);
+  vi.stubGlobal("voidedRewards", undefined);
+  try {
+    // Separate Next route bundles evaluate the storage module independently.
+    vi.resetModules();
+    const receiver = await import("./route");
+    const body = JSON.stringify(event(user.id));
+    const reply = await receiver.POST(new NextRequest("http://localhost:3003/refref/webhook", {
+      method: "POST", headers: sign(body), body,
+    }));
+    expect(reply.status).toBe(204);
+    vi.resetModules();
+    const dashboard = await import("@/lib/storage");
+    expect(dashboard.bonusStorage(user.id)).toBe(500);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });
 
 it("refuses a body that the secret did not sign", async () => {
@@ -199,6 +242,10 @@ it("rejects malformed, cross-project and misdirected signed rewards before grant
   expect(await send(event(second.id, {}, "reward.voided"))).toBe(400);
   const changed = { ...grant.data.reward.custom, quantity: 750 };
   expect(await send(event(id, { custom: changed }, "reward.voided"))).toBe(400);
+  const wrongUnit = { ...grant.data.reward.custom, customUnitId: "cun_other" };
+  expect(await send(event(id, { custom: wrongUnit }, "reward.voided"))).toBe(400);
+  const wrongIdentity = { ...grant.data.reward.beneficiary, participantId: "ptc_other" };
+  expect(await send(event(id, { beneficiary: wrongIdentity }, "reward.voided"))).toBe(400);
   expect(revoke).not.toHaveBeenCalled();
   expect(bonusStorage(second.id)).toBe(0);
   expect(bonusStorage(id)).toBe(500);

@@ -71,7 +71,7 @@ async function storeSignup(name, cookie) {
   const email = `${name.toLowerCase()}-${randomUUID().slice(0, 8)}@example.com`;
   const { response, body } = await call(`${urls.store}/api/signup`, {
     ...json(
-      { name, email, password: randomUUID() },
+      { name, email, password: randomUUID(), referralConsent: Boolean(cookie) },
       cookie ? { Cookie: cookie } : {},
     ),
     expect: [201],

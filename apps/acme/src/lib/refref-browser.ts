@@ -1,26 +1,61 @@
-/** A failed or unfinished handoff must not identify an older handle cookie. */
-export async function captureSettled(timeoutMs = 3000): Promise<boolean> {
-  const attribution = (
-    window as Window & { RefRefAttribution?: { capture(): Promise<void> } }
-  ).RefRefAttribution;
-  if (attribution) {
-    const timeout = Promise.withResolvers<boolean>();
-    const timer = setTimeout(() => timeout.resolve(false), timeoutMs);
-    try {
-      const finished = await Promise.race([
-        attribution.capture().then(() => true),
-        timeout.promise,
-      ]);
-      if (!finished) return false;
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer);
+import { refrefConfig } from "./refref-config";
+
+type LandingWindow = Window & { RefRefAttribution?: { capture(): Promise<void> } };
+
+/** The native script starts capture on load. Do not fetch it before opt-in. */
+export async function captureSignup(consent: boolean) {
+  const url = new URL(window.location.href);
+  const handoff = url.searchParams.has("refref_handoff");
+  // A refused or new handoff must not attribute a signup to an older visit.
+  if (!consent || handoff)
+    document.cookie = "refref_handle=; Path=/; Max-Age=0; SameSite=Lax";
+  if (!consent) {
+    if (handoff) {
+      url.searchParams.delete("refref_handoff");
+      window.history.replaceState(window.history.state, "", url);
     }
+    return false;
   }
-  // The landing script also resolves after a retryable failure, leaving
-  // the unexchanged handoff in the URL.
-  return !new URLSearchParams(window.location.search).has("refref_handoff");
+  if (!handoff) return true;
+  if ((window as LandingWindow).RefRefAttribution) return captureSettled();
+  const script = document.createElement("script");
+  try {
+    script.src = refrefConfig.attributionScriptUrl;
+    script.dataset.apiUrl = refrefConfig.apiUrl;
+  } catch {
+    return false;
+  }
+  script.dataset.mobile = "off";
+  script.dataset.cookieDomain = "";
+  script.referrerPolicy = "no-referrer";
+  const loaded = Promise.withResolvers<void>();
+  script.onload = () => loaded.resolve();
+  script.onerror = () => loaded.reject(new Error("Capture unavailable"));
+  document.head.append(script);
+  try {
+    return await captureSettled(3000, loaded.promise);
+  } finally {
+    script.remove();
+  }
+}
+
+/** Loading and exchange share one deadline, including on a failed handoff. */
+export async function captureSettled(timeoutMs = 3000, loaded?: Promise<void>): Promise<boolean> {
+  const timeout = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => timeout.resolve(false), timeoutMs);
+  async function exchange() {
+    if (loaded) await loaded;
+    await (window as LandingWindow).RefRefAttribution?.capture();
+    // A retryable failure leaves the handoff in the URL.
+    return !new URLSearchParams(window.location.search).has("refref_handoff");
+  }
+  try {
+    return await Promise.race([exchange(), timeout.promise]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export type StoreSession = {
@@ -71,6 +106,7 @@ export async function purchasePlan(userId: string, planId: string) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Acme-User": userId },
     body: JSON.stringify({ planId, requestId }),
+    redirect: "error",
     signal: AbortSignal.timeout(35_000),
   });
   if (!response.ok) {

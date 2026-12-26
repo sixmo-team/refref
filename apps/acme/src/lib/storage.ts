@@ -4,26 +4,24 @@
  * because RefRef may deliver one event more than once, and a voided Reward
  * is remembered so that a late `reward.earned` cannot grant it again.
  */
-type Grant = { userId: string; megabytes: number };
+type Grant = { userId: string; unitId: string; megabytes: number };
 const globalForStorage = globalThis as unknown as {
   storageGrants?: Map<string, Grant>;
   voidedRewards?: Set<string>;
 };
-const grants = globalForStorage.storageGrants ?? new Map<string, Grant>();
-const voided = globalForStorage.voidedRewards ?? new Set<string>();
-if (process.env.NODE_ENV !== "production") {
-  globalForStorage.storageGrants = grants;
-  globalForStorage.voidedRewards = voided;
-}
+// Like the account ledger, share these across Next's per-route bundles.
+const grants = (globalForStorage.storageGrants ??= new Map<string, Grant>());
+const voided = (globalForStorage.voidedRewards ??= new Set<string>());
 
 /** Grants `megabytes` to `userId` for `rewardId`, once, unless it was voided. */
 export function grantStorage(
   rewardId: string,
   userId: string,
+  unitId: string,
   megabytes: number,
 ) {
   if (voided.has(rewardId)) return false;
-  if (!grants.has(rewardId)) grants.set(rewardId, { userId, megabytes });
+  if (!grants.has(rewardId)) grants.set(rewardId, { userId, unitId, megabytes });
   return true;
 }
 

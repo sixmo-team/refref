@@ -5,6 +5,7 @@ import {
   paymentInputSchema,
   recordDemoPayment,
   registerAcmeSignup,
+  revokeRefRefReward,
   widgetToken,
 } from "./refref-server";
 import type { User } from "./state";
@@ -337,6 +338,38 @@ describe("ACME trusted backend integration", () => {
     const before = calls.length;
     await expect(recordDemoPayment(other, order)).rejects.toThrow();
     expect(calls).toHaveLength(before);
+  });
+
+  it("never sends a workspace key or signup to a non-demo API origin", async () => {
+    for (const url of ["https://service.test", "http://localhost:3001@service.test", "http://api:3001/?log="]) {
+      vi.stubEnv("REFREF_API_URL", url);
+      await expect(registerAcmeSignup(user())).rejects.toThrow("demo origin");
+    }
+    expect(calls).toHaveLength(0);
+    vi.stubEnv("REFREF_API_URL", "http://api:3001");
+    const account = user();
+    await registerAcmeSignup(account);
+    expect(account.refref?.participantId).toBe("participant");
+  });
+
+  it("only accepts the revocation receipt for this project and reward, not a generic 2xx", async () => {
+    const receipt = {
+      success: true, id: "reward", projectId: "project", fulfillmentStatus: "revoked",
+      delivery: { status: "revoked" }, revocation: { id: "ack" },
+    };
+    for (const body of [
+      { success: true }, { ...receipt, projectId: "other" }, { ...receipt, id: "another" },
+      { ...receipt, fulfillmentStatus: "revocation_pending" }, { ...receipt, revocation: null },
+    ]) {
+      vi.stubGlobal("fetch", async () => Response.json(body));
+      await expect(revokeRefRefReward("reward")).rejects.toThrow();
+    }
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      expect(new URL(url).pathname).toBe("/v1/rewards/reward/revocation");
+      expect(JSON.parse(String(init.body))).toEqual({ projectId: "project" });
+      return Response.json(receipt);
+    });
+    await expect(revokeRefRefReward("reward")).resolves.toBeUndefined();
   });
 
   // A code outside the /v1 enum is not named; the status still identifies it.

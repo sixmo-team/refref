@@ -229,9 +229,19 @@ test("storeSession: incomplete signup cannot log in, retry completes one identit
     expect(loggedIn).toEqual(first);
     await page.getByTestId("purchase-link").click();
     await expect(page.getByTestId("purchase-pro")).toBeVisible();
-    await page.goto(`${store}/signup`);
+    let captures = 0;
+    page.on("request", request => {
+      if (request.url() === `${stand.origins.api}/v1/capture`) captures++;
+    });
+    await page.goto(first.link);
+    await expect(page.getByRole("checkbox", { name: /use my referral link/i })).not.toBeChecked();
     const second = await register(page, stand, account("Second"));
     expect(second.link).not.toBe(first.link);
+    expect(captures).toBe(0);
+    expect((await page.context().cookies(store)).some(c => c.name === "refref_handle")).toBe(false);
+    await expect.poll(async () => (await read(stand, `events?participantId=${second.participantId}`)).data, eventual)
+      .toMatchObject([{ type: "signup", processingState: "complete" }]);
+    expect((await read(stand, "referrals")).data).toEqual([]);
     await page.goBack();
     await page.getByTestId("back-to-dashboard").click();
     await expect(page.getByTestId("acme-dashboard-content")).toContainText(second.id);
@@ -393,23 +403,33 @@ async function referral(stand: JourneyStand, program: Program, sender: Page, buy
   const copied = await sender.evaluate(() => navigator.clipboard.readText());
   expect(copied).toBe(referrer.link);
   expect(await buyer.context().cookies()).toEqual([]);
-  const [redirect, capture, landing] = await Promise.all([
-    buyer.waitForResponse(copied),
-    buyer.waitForResponse(r => r.url() === `${api}/v1/capture` && r.request().method() === "POST"),
-    buyer.goto(copied),
-  ]);
-  expect([redirect.status(), capture.status(), landing?.status()]).toEqual([307, 200, 200]);
+  const [redirect, landing] = await Promise.all([buyer.waitForResponse(copied), buyer.goto(copied)]);
+  expect([redirect.status(), landing?.status()]).toEqual([307, 200]);
   const location = new URL(redirect.headers().location!);
   expect(landing?.url()).toBe(location.href);
   expect(`${location.origin}${location.pathname}`).toBe(`${store}/signup`);
   expect([...location.searchParams.keys()]).toEqual(["refref_handoff"]);
   expect(location.searchParams.get("refref_handoff")).toBeTruthy();
-  expect(capture.request().postDataJSON()).toEqual({ handoffToken: location.searchParams.get("refref_handoff") });
-  const { handle } = await capture.json();
+  const permission = buyer.getByRole("checkbox", { name: /use my referral link/i });
+  await expect(permission).not.toBeChecked();
+  await expect(buyer).toHaveURL(location.href);
+  expect((await buyer.context().cookies(store)).some(c => c.name === "refref_handle")).toBe(false);
+  await permission.check();
+  const [capture, signup, referee] = await Promise.all([
+    buyer.waitForResponse(r => r.url() === `${api}/v1/capture` && r.request().method() === "POST")
+      .then(async response => ({ response, body: await response.json() })),
+    buyer.waitForRequest(r => r.url() === `${store}/api/signup` && r.method() === "POST"),
+    register(buyer, stand, account("Buyer"), program),
+    buyer.waitForURL(`${store}/signup`),
+  ]);
+  expect(capture.response.status()).toBe(200);
+  expect(capture.response.request().postDataJSON()).toEqual({ handoffToken: location.searchParams.get("refref_handoff") });
+  const { handle } = capture.body;
   expect(Boolean(handle)).toBe(true);
-  await expect(buyer).toHaveURL(`${store}/signup`);
-  expect((await buyer.context().cookies(store)).some(c => c.name === "refref_handle" && c.value === handle)).toBe(true);
-  const referee = await register(buyer, stand, account("Buyer"), program);
+  expect((await signup.headerValue("cookie"))?.split("; ").includes(`refref_handle=${handle}`)).toBe(true);
+  expect(signup.postDataJSON().referralConsent).toBe(true);
+  expect(await signup.headerValue("referer")).toBeNull();
+  expect((await buyer.context().cookies(store)).some(c => c.name === "refref_handle")).toBe(false);
   expect(referee.participantId).not.toBe(referrer.participantId);
   const reloaded = await widget(buyer, stand, async () => { await buyer.reload(); return referee.id; }, program);
   expect(reloaded).toEqual(referee);
@@ -614,6 +634,9 @@ for (const name of ["deliveryRoundTrip", "voidRetry"] as const) {
         const reward = original.data.reward;
         const variant = (patch: object) => ({ ...original, data: { reward: { ...reward, id: randomUUID(), ...patch } } });
         expect(await send(variant({ projectId: seed.projectId }))).toBe(403);
+        expect(await send(variant({ programId: program.otherProgram }))).toBe(403);
+        expect(await send(variant({ beneficiary: { ...reward.beneficiary, participantId: referee.participantId } }))).toBe(400);
+        expect(await send(variant({ id: grant.id, custom: { ...reward.custom, customUnitId: randomUUID() } }))).toBe(400);
         expect(await send(variant({ custom: { ...reward.custom, quantity: -500 } }))).toBe(400);
         expect(await send(variant({ beneficiary: { ...reward.beneficiary, externalId: randomUUID() } }))).toBe(404);
         expect(await send(variant({ beneficiary: { ...reward.beneficiary, kind: "group" } }))).toBe(202);
