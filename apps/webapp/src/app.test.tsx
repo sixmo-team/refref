@@ -86,7 +86,8 @@ const authClient = vi.hoisted(() => ({
     setActive: vi.fn(),
     getActiveMemberRole: vi.fn(),
   },
-  apiKey: { list: vi.fn(), create: vi.fn(), delete: vi.fn() },
+  apiKey: { delete: vi.fn() },
+  $fetch: vi.fn(),
   useSession: vi.fn(),
   useListOrganizations: vi.fn(),
   useActiveOrganization: vi.fn(),
@@ -278,7 +279,7 @@ beforeEach(() => {
       refetch: () => {},
     };
   });
-  authClient.apiKey.list.mockResolvedValue({ apiKeys: [] });
+  authClient.$fetch.mockResolvedValue({ items: [] });
 });
 
 afterEach(() => {
@@ -556,9 +557,9 @@ describe("Workspace API keys", () => {
   it("list the keys of the Workspace of the URL for an owner", async () => {
     await open("/ws_a/settings/api-keys");
     await waitFor(() => expect(text()).toContain("No API keys yet"));
-    expect(authClient.apiKey.list).toHaveBeenCalledWith({
+    expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
       query: { organizationId: "ws_a" },
-      fetchOptions: { throw: true },
+      throw: true,
     });
   });
 
@@ -570,7 +571,7 @@ describe("Workspace API keys", () => {
         "Only a Workspace owner or admin can manage API keys",
       ),
     );
-    expect(authClient.apiKey.list).not.toHaveBeenCalled();
+    expect(authClient.$fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -594,9 +595,9 @@ describe("Workspace URL", () => {
   it("show the Workspace API keys of the URL's Workspace after setting it active", async () => {
     await open("/ws_b/settings/api-keys");
     await waitFor(() =>
-      expect(authClient.apiKey.list).toHaveBeenCalledWith({
+      expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
         query: { organizationId: "ws_b" },
-        fetchOptions: { throw: true },
+        throw: true,
       }),
     );
   });

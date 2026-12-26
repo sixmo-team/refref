@@ -1,9 +1,11 @@
 import { pruneRequestLimits, schema, type DBType } from "@refref/coredb";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import type { Auth } from "@refref/auth";
 import {
+  apiKeyAccess,
+  maxApiKeyDays,
   apiKeyPresetPermissions,
   apiKeyPresets,
   apiKeyResources,
@@ -80,6 +82,70 @@ export default async function authRoutes(
   };
   const sessionOf = (cookie: string | undefined) =>
     auth.api.getSession({ headers: new Headers({ cookie: cookie ?? "" }) });
+  // BA slices after reading a bounded set. Read only the fields of the
+  // management view and check membership again for every page.
+  const inventoryQuery = z.strictObject({
+    organizationId: z.string().min(1).max(128),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    before: z.base64url().max(2048).optional(),
+  });
+  const keyPosition = z.strictObject({
+    organizationId: z.string(),
+    id: z.string().min(1).max(128),
+    at: z.iso.datetime({ local: true, precision: 6 }),
+  });
+  fastify.get("/api/auth/refref/api-keys", async (request, reply) => {
+    reply.header("cache-control", privateNoStore);
+    if (request.headers.origin && !consoleOrigins.includes(request.headers.origin))
+      return reply.code(403).send({ message: "Origin not allowed." });
+    const session = await sessionOf(request.headers.cookie);
+    if (!session) return reply.code(401).send({ message: "Sign in again." });
+    const parsed = inventoryQuery.safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ message: "Invalid page." });
+    const { organizationId, limit, before } = parsed.data;
+    const membership = await fastify.db.query.workspaceMember.findFirst({
+      columns: { role: true },
+      where: and(
+        eq(schema.workspaceMember.userId, session.user.id),
+        eq(schema.workspaceMember.workspaceId, organizationId),
+      ),
+    });
+    if (membership?.role !== "admin" && membership?.role !== "owner")
+      return reply.code(403).send({ message: "Workspace owner or admin required." });
+    const { id, createdAt, name, start, configId, permissions, expiresAt, lastRequest, referenceId } = schema.apikey;
+    let boundary;
+    if (before !== undefined) {
+      const position = keyPosition.safeParse(jsonBody(Buffer.from(before, "base64url")));
+      if (!position.success || position.data.organizationId !== organizationId)
+        return reply.code(400).send({ message: "Invalid cursor." });
+      boundary = sql`(${createdAt}, ${id}) < (${position.data.at}::timestamp, ${position.data.id})`;
+    }
+    const keys = await fastify.db
+      .select({
+        id, name, configId, createdAt, expiresAt, lastRequest, start, permissions,
+        // Date loses the last three digits of a PostgreSQL timestamp.
+        at: sql<string>`to_char(${createdAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
+      })
+      .from(schema.apikey)
+      .where(and(eq(referenceId, organizationId), boundary))
+      .orderBy(desc(createdAt), desc(id))
+      .limit(limit + 1);
+    const hasMore = keys.length > limit;
+    if (hasMore) keys.pop();
+    const last = keys.at(-1);
+    const nextCursor = hasMore && last
+      ? Buffer.from(JSON.stringify({ organizationId, id: last.id, at: last.at })).toString("base64url")
+      : undefined;
+    const items = keys.map(({ at: _at, permissions, start, ...row }) => {
+      const access = apiKeyAccess(permissions && jsonBody(Buffer.from(permissions)));
+      return {
+        ...row,
+        start: start?.slice(0, 16) ?? null,
+        permissions: access ? apiKeyStatements(access.permissions, access.projectIds) : null,
+      };
+    });
+    return { items, nextCursor };
+  });
   // A scoped API key. Better Auth accepts key permissions only
   // from the server, so the Console creates keys here. Better Auth checks
   // that the session user may create keys in the Workspace (owner or admin).
@@ -87,7 +153,7 @@ export default async function authRoutes(
     organizationId: z.string().min(1).max(128),
     configId: z.enum(projectEnvironments),
     name: z.string().trim().min(1).max(64),
-    expiresIn: z.int().min(86_400).max(63_072_000).optional(),
+    expiresIn: z.int().min(86_400).max(maxApiKeyDays * 86_400).optional(),
     preset: z.enum(apiKeyPresets),
     // Only for the custom preset.
     permissions: z

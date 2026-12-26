@@ -10,6 +10,7 @@ import {
   migratedDatabase,
   type TenantWorld,
 } from "../../../packages/coredb/test/tenant-world.js";
+import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 import { signUpVerified } from "./verified-sign-up.js";
@@ -31,7 +32,9 @@ beforeAll(async () => {
   world = await createTenantWorld(sql);
   app = await buildApp({
     db,
+    sendEmail: testEmailSender,
     env: parseEnv({
+      REFREF_MAIL_TRANSPORT: "capture",
       NODE_ENV: "test",
       LOG_LEVEL: "silent",
       DATABASE_URL: "postgres://unused@localhost/unused",
@@ -89,6 +92,24 @@ const createKey = (payload: Record<string, unknown>, from = origin) =>
     },
   });
 
+it.each(["live", "sandbox"])("issues a two-year %s key but never rounds out-of-range values", async (configId) => {
+  const start = Date.now();
+  const issued = await createKey({ configId, expiresIn: 63_072_000 });
+  expect(issued.statusCode, issued.body).toBe(200);
+  const expiry = Date.parse(issued.json<{ expiresAt: string }>().expiresAt);
+  expect(expiry).toBeGreaterThanOrEqual(start + 63_072_000_000);
+  expect(expiry).toBeLessThanOrEqual(Date.now() + 63_072_000_000);
+  for (const expiresIn of [-1, 0, 86_399, 86_400.5, 63_072_001, 731 * 86_400]) {
+    expect((await createKey({ configId, expiresIn })).statusCode).toBe(400);
+  }
+  const permanent = await createKey({ configId });
+  expect(permanent.statusCode).toBe(200);
+  const never = permanent.json<{ id: string; expiresAt: string | null }>();
+  expect(never.expiresAt).toBeNull();
+  const persisted = await db.select({ expiresAt: schema.apikey.expiresAt }).from(schema.apikey)
+    .where(eq(schema.apikey.id, never.id));
+  expect(persisted).toEqual([{ expiresAt: null }]);
+});
 it("creates a scoped key with its permissions and Projects", async () => {
   const response = await createKey({ projectIds: [world.p1.projectId] });
   expect(response.statusCode, response.body).toBe(200);

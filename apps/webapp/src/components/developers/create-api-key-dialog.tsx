@@ -129,7 +129,7 @@ export function CreateApiKeyDialog({
 }: CreateApiKeyDialogProps) {
   const [name, setName] = useState("");
   const [environment, setEnvironment] = useState<ProjectEnvironment>("live");
-  const [expiresIn, setExpiresIn] = useState("0"); // Never (default)
+  const [expiresIn, setExpiresIn] = useState("7776000");
   const [preset, setPreset] = useState<ApiKeyPreset>("integration");
   const [custom, setCustom] = useState<Record<string, string[]>>({});
   const [allProjects, setAllProjects] = useState(true);
@@ -151,7 +151,7 @@ export function CreateApiKeyDialog({
       if (!workspaceId) throw new Error("No active workspace");
       // The key configuration is the key's environment; its permissions and
       // Projects are set by core.
-      return z.object({ key: z.string() }).parse(
+      const { key } = z.object({ key: z.string() }).parse(
         await authClient.$fetch("/refref/api-keys", {
           method: "POST",
           throw: true,
@@ -165,9 +165,10 @@ export function CreateApiKeyDialog({
           },
         }),
       );
+      // Never retain the one-time secret in the QueryClient mutation cache.
+      setCreatedKey(key);
     },
-    onSuccess: (data) => {
-      setCreatedKey(data.key);
+    onSuccess: () => {
       toast.success("API key created successfully");
       onCreated();
     },
@@ -204,7 +205,7 @@ export function CreateApiKeyDialog({
   const handleClose = () => {
     setName("");
     setEnvironment("live");
-    setExpiresIn("0");
+    setExpiresIn("7776000");
     setPreset("integration");
     setCustom({});
     setAllProjects(true);
@@ -426,7 +427,9 @@ export function CreateApiKeyDialog({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              When this key should expire and become invalid
+              {expiresIn === "0"
+                ? "This key stays valid until you revoke it."
+                : "When this key should expire and become invalid"}
             </p>
           </div>
         </div>

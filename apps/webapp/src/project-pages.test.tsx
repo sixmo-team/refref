@@ -109,22 +109,24 @@ const authClient = vi.hoisted(() => {
     },
     useSession: () => sessionState,
     useListOrganizations: () => ({ data: organizations, isPending: false }),
-    apiKey: {
-      list: () =>
-        Promise.resolve({
-          apiKeys: [
-            {
-              id: "key-a",
-              name: "Production backend",
-              configId: "live",
-              start: "rr_live_ab",
-              expiresAt: null,
-              createdAt: new Date("2026-09-01T00:00:00.000Z"),
-              lastRequest: null,
-            },
-          ],
-        }),
-    },
+    $fetch: vi.fn((_path: string, { query }: { query: { before?: string } }): Promise<unknown> =>
+      Promise.resolve({
+        items: [
+          {
+            id: query.before ? "key-b" : "key-a",
+            name: query.before ? "Older service" : "Production backend",
+            configId: query.before ? "sandbox" : "live",
+            start: "rr_live_ab",
+            expiresAt: null,
+            createdAt: "2026-09-01T00:00:00.000Z",
+            lastRequest: null,
+            permissions: { projects: ["*"] },
+          },
+        ],
+        nextCursor: query.before ? undefined : "older",
+      }),
+    ),
+    apiKey: { delete: vi.fn().mockResolvedValue({}) },
   };
 });
 vi.mock("./lib/auth-client", () => ({ authClient }));
@@ -1819,6 +1821,94 @@ describe("Customer profile", () => {
     expect(text()).toContain("Purchased");
   });
 
+  it("continues only this customer's events and outgoing referrals from the preview", async () => {
+    const events = Array.from({ length: 101 }, (_, index) => ({
+      ...event,
+      id: `event-${200 - index}`,
+      sourceEventId: `source-${200 - index}`,
+      participantId: referrer.id,
+      type: index === 100 ? "custom_first_review" : "custom_review",
+    }));
+    const referrals = Array.from({ length: 101 }, (_, index) => ({
+      ...referral,
+      id: `referral-${200 - index}`,
+      touchId: `touch-${200 - index}`,
+      refereeParticipantId: `customer-${200 - index}`,
+      bindingEventId: `signup-${200 - index}`,
+    }));
+    core[`GET ${acmePath}/participants/participant-a`] = () => ({
+      participant: referrer,
+      enrollments: [enrollment],
+      refCodes: [code],
+      links: [link],
+      referredBy: null,
+      referrals: referrals.slice(0, 100),
+      events: events.slice(0, 100),
+    });
+    const eventRoute = `GET ${acmePath}/events`;
+    const referralRoute = `GET ${acmePath}/referrals`;
+    core[eventRoute] = () => events.slice(100);
+    core[referralRoute] = () => referrals.slice(100);
+    const router = await open("/ws_a/prj_acme/participants/participant-a?tab=activity");
+    await waitFor(() => expect(text()).toContain("Load more events"));
+    expect(text()).not.toContain("Sent first_review");
+    expect(requests(eventRoute)).toEqual([]);
+    expect(requests(referralRoute)).toEqual([]);
+    click(button("Load more events"));
+    await waitFor(() => expect(text()).toContain("Sent first_review"));
+    expect(requests(eventRoute)[0]?.query).toEqual({
+      participantId: "participant-a", offset: "0", beforeId: "event-101",
+    });
+    expect(text()).not.toContain("Load more events");
+    click(button("Load more referrals"));
+    await waitFor(() => expect(text()).not.toContain("Load more referrals"));
+    expect(requests(referralRoute)[0]?.query).toEqual({
+      referrerParticipantId: "participant-a", offset: "0", beforeId: "referral-101",
+    });
+    click(find("[role=tab]", "Referrals101"));
+    await waitFor(() =>
+      expect(document.querySelector('a[href="/ws_a/prj_acme/participants/customer-100"]')).not.toBeNull(),
+    );
+    expect(text()).not.toContain("100 newest referrals");
+
+    // Same subject and cursor values: only Project scope separates the pages.
+    const sandbox = "prj_acme_sandbox";
+    const path = `/apps/v1/workspaces/ws_a/projects/${sandbox}`;
+    core[`GET ${path}`] = () => ({
+      ...project,
+      id: sandbox,
+      environment: "sandbox",
+      liveProjectId: project.id,
+      slug: "acme-sandbox",
+      counterpartId: project.id,
+    });
+    core[`GET ${path}/participants/participant-a`] = () => ({
+      participant: { ...referrer, projectId: sandbox, name: "Robin" },
+      enrollments: [],
+      refCodes: [],
+      links: [],
+      referredBy: null,
+      referrals: [],
+      events: events.slice(0, 100).map((row) => ({ ...row, projectId: sandbox })),
+    });
+    for (const list of ["participants", "programs", "purchases", "rewards", "purchase-totals"])
+      core[`GET ${path}/${list}`] = () => [];
+    core[`GET ${path}/events`] = () => [];
+    await act(() =>
+      router.navigate({
+        to: "/$workspaceId/$projectId/participants/$id",
+        params: { workspaceId: "ws_a", projectId: sandbox, id: referrer.id },
+        search: { tab: "activity" },
+      }),
+    );
+    await waitFor(() => expect(text()).toContain("What has Robin done?"));
+    expect(text()).not.toContain("Sent first_review");
+    expect(requests(`GET ${path}/events`)).toEqual([]);
+    click(button("Load more events"));
+    await waitFor(() => expect(text()).not.toContain("Load more events"));
+    expect(text()).toContain("Loaded 100 events");
+  });
+
   it("shows who referred a customer, and their events in the activity", async () => {
     core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/participants"] =
       () => [{ ...referrer, isReferrer: true, isReferee: false }];
@@ -2431,6 +2521,52 @@ describe("Developers", () => {
     );
   });
 
+  it("keeps loaded decisions on a page error and counts the last outcome exactly once", async () => {
+    const route = `GET ${acmePath}/events/event-a/diagnosis`;
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      id: `decision-${200 - index}`,
+      programId: program.id,
+      ruleId: `rule-${index}`,
+      termsVersionId: `version-${index}`,
+      outcome: index === 100 ? "earned" : "no_reward",
+      reason: index === 100 ? "qualified" : "terms_disabled",
+    }));
+    let fail = true;
+    core[route] = (_, url) => {
+      const cursor = url.searchParams.get("beforeId");
+      if (cursor && fail) {
+        fail = false;
+        return json(409, { error: { code: "CONFLICT", message: "Page unavailable." } });
+      }
+      return {
+        evidence: "stored_event_and_accounting",
+        event,
+        attribution: [],
+        evaluations: cursor === "decision-101" ? rows.slice(100) : rows.slice(0, 100),
+        evaluationsLimit: 100,
+        limitations: [],
+      };
+    };
+    await open("/ws_a/prj_acme/developers?tab=events");
+    await waitFor(() => expect(text()).toContain("source-event-a"));
+    click(find<HTMLButtonElement>('button[aria-label="Expand row"]'));
+    await waitFor(() => expect(text()).toContain("100 loaded"));
+    expect(requests(route)[0]?.query).toEqual({});
+    click(button("Load more decisions"));
+    await waitFor(() => expect(text()).toContain("Page unavailable."));
+    expect(text()).toContain("100 not earned");
+    click(button("Load more decisions"));
+    await waitFor(() => expect(text()).toContain("1 earned"));
+    expect(text()).toContain("100 not earned");
+    expect(text()).toContain("101 loaded");
+    expect(text()).not.toContain("Load more decisions");
+    expect(requests(route).map(({ query }) => query)).toEqual([
+      {},
+      { beforeId: "decision-101" },
+      { beforeId: "decision-101" },
+    ]);
+  });
+
   it("filter the loaded events by the status of the URL", async () => {
     await open("/ws_a/prj_acme/developers?tab=events&status=processed");
     await waitFor(() =>
@@ -2495,11 +2631,58 @@ describe("Developers", () => {
     ).toEqual([]);
   });
 
+  it.each([
+    ["2 years", 63_072_000, 503],
+    ["Never", undefined, 503],
+    ["90 days", 7_776_000, 403],
+    ["90 days", 7_776_000, 401],
+  ] as const)("keeps a %s secret through a transient inventory error only (%s, HTTP %s)", async (label, expiresIn, status) => {
+    await open("/ws_a/prj_acme/developers?tab=api-keys");
+    await waitFor(() => expect(text()).toContain("Production backend"));
+    click(button("Create key"));
+    await waitFor(() => expect(find("#name")).toBeTruthy());
+    enter(find<HTMLInputElement>("#name"), "Operations");
+    const expiry = find<HTMLButtonElement>("#expiry");
+    expect(expiry.textContent).toContain("90 days");
+    if (label !== "90 days") {
+      click(expiry);
+      await waitFor(() => expect(find("[role='option']", label)).toBeTruthy());
+      click(find("[role='option']", label));
+    }
+    authClient.$fetch.mockResolvedValueOnce({ key: "one-use-value" })
+      .mockRejectedValueOnce(Object.assign(new Error("unavailable"), { status }));
+    click(find<HTMLButtonElement>('[role="dialog"] button', "Create key"));
+    await waitFor(() => expect(text()).toContain("Could not load API keys"));
+    expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", expect.objectContaining({
+      method: "POST", body: expect.objectContaining({ organizationId: "ws_a", expiresIn }),
+    }));
+    const visible = () => [...document.querySelectorAll("input")].some(el => el.value === "one-use-value");
+    expect(visible()).toBe(status === 503);
+    expect(queryClient.getMutationCache().getAll().some(m => JSON.stringify(m.state)?.includes("one-use-value"))).toBe(false);
+    if (status === 503) {
+      click(button("Done"));
+      await waitFor(() => expect(visible()).toBe(false));
+      click(button("Retry"));
+      await waitFor(() => expect(text()).toContain("Production backend"));
+      click(button("Create key"));
+      await waitFor(() => expect(find("#expiry").textContent).toContain("90 days"));
+    }
+  });
   it("list the Workspace API keys with their environment", async () => {
     await open("/ws_a/prj_acme/developers?tab=api-keys");
     await waitFor(() => expect(text()).toContain("Production backend"));
     expect(text()).toContain("Live");
     expect(text()).toContain("rr_live_ab");
+    click(button("Load more API keys"));
+    await waitFor(() => expect(text()).toContain("Older service"));
+    expect(text()).toContain("Sandbox");
+    expect(text()).not.toContain("Load more API keys");
+    click(find<HTMLButtonElement>('button[aria-label="Revoke Older service"]'));
+    await waitFor(() => expect(text()).toContain("Revoke Older service?"));
+    click(button("Revoke key"));
+    await waitFor(() => expect(authClient.apiKey.delete).toHaveBeenCalledWith({
+      keyId: "key-b", configId: "sandbox", fetchOptions: { throw: true },
+    }));
   });
 });
 

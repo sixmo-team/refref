@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
 import {
-  skipToken,
   useMutation,
-  useQuery,
+  useInfiniteQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useTable } from "@tanstack/react-table";
 import { KeyRound, Plus } from "lucide-react";
+import { apiKeyInventory } from "@refref/types";
 import { toast } from "@refref/ui/components/toast";
 import { ColumnPicker } from "@refref/ui/components/column-picker";
 import { gridColumns } from "@refref/ui/components/columns";
@@ -38,14 +38,15 @@ import {
   environmentLabels,
 } from "./create-api-key-dialog";
 
-async function listKeys(workspaceId: string) {
-  const result = await authClient.apiKey.list({
-    query: { organizationId: workspaceId },
-    fetchOptions: { throw: true },
-  });
-  return result.apiKeys;
+async function listKeys(workspaceId: string, before?: string) {
+  return apiKeyInventory.parse(
+    await authClient.$fetch("/refref/api-keys", {
+      query: { organizationId: workspaceId, ...(before && { before }) },
+      throw: true,
+    }),
+  );
 }
-type ApiKey = Awaited<ReturnType<typeof listKeys>>[number];
+type ApiKey = Awaited<ReturnType<typeof listKeys>>["items"][number];
 
 const column = gridColumns<ApiKey>();
 const noKeys: ApiKey[] = [];
@@ -58,14 +59,34 @@ const noKeys: ApiKey[] = [];
 export function ApiKeysPanel() {
   const workspaceId = useWorkspaceId();
   const isAdmin = useIsWorkspaceAdmin();
+  if (isAdmin === false)
+    return (
+      <EmptyState
+        icon={<KeyRound />}
+        title="Only a Workspace owner or admin can manage API keys"
+        description="Ask an owner or admin to create a key for your server."
+      />
+    );
+  if (!workspaceId || !isAdmin) return null;
+  return <WorkspaceKeys key={workspaceId} workspaceId={workspaceId} />;
+}
+
+function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<ApiKey | null>(null);
   const queryKey = ["workspace-api-keys", workspaceId];
-  const keys = useQuery({
+  const keys = useInfiniteQuery({
     queryKey,
-    queryFn: workspaceId && isAdmin ? () => listKeys(workspaceId) : skipToken,
+    queryFn: ({ pageParam }) => listKeys(workspaceId, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.nextCursor,
+    gcTime: 0,
   });
+  const rows = useMemo(
+    () => keys.data?.pages.flatMap((page) => page.items) ?? noKeys,
+    [keys.data],
+  );
   const refresh = () => void queryClient.invalidateQueries({ queryKey });
   const revoke = useMutation({
     // Better Auth finds a key through its configuration (its environment).
@@ -146,21 +167,23 @@ export function ApiKeysPanel() {
   const table = useTable({
     features: dataGridFeatures,
     columns,
-    data: keys.data ?? noKeys,
+    data: rows,
     state: { columnVisibility: columnView.columnVisibility },
     onColumnVisibilityChange: columnView.onColumnVisibilityChange,
     getRowId: (key) => key.id,
   });
 
-  if (isAdmin === false)
-    return (
-      <EmptyState
-        icon={<KeyRound />}
-        title="Only a Workspace owner or admin can manage API keys"
-        description="Ask an owner or admin to create a key for your server."
-      />
-    );
-
+  const accessDenied = keys.error && "status" in keys.error &&
+    (keys.error.status === 401 || keys.error.status === 403);
+  const loadError = (
+    <div role="alert" className="p-3 text-[13px]">
+      Could not load API keys. Check your Workspace access.
+      <Button variant="ghost" onClick={() => void keys.refetch()}>Retry</Button>
+    </div>
+  );
+  // Revoked access unmounts the one-time secret. A transient refresh
+  // failure must not discard the only copy before the operator saves it.
+  if (accessDenied) return loadError;
   const createButton = (
     <Button size="sm" className="h-7" onClick={() => setCreating(true)}>
       <Plus /> Create key
@@ -169,7 +192,7 @@ export function ApiKeysPanel() {
 
   return (
     <>
-      {keys.data?.length === 0 ? (
+      {keys.error ? loadError : keys.data && rows.length === 0 ? (
         <EmptyState
           icon={<KeyRound />}
           title="No API keys yet"
@@ -191,15 +214,10 @@ export function ApiKeysPanel() {
             </>
           }
         >
-          {keys.error && (
-            <p role="alert" className="text-danger p-3 text-[13px]">
-              {keys.error.message}
-            </p>
-          )}
           <DataGrid
             table={table}
-            recordCount={keys.data?.length ?? 0}
-            isLoading={keys.isLoading || isAdmin === undefined}
+            recordCount={rows.length}
+            isLoading={keys.isLoading}
             loadingMessage="Loading API keys…"
             tableLayout={{ width: "auto", headerBorder: true, rowBorder: true }}
             tableClassNames={{ base: "text-[13px]" }}
@@ -208,6 +226,15 @@ export function ApiKeysPanel() {
               <DataGridTable />
             </DataGridContainer>
           </DataGrid>
+          {keys.hasNextPage && (
+            <Button
+              variant="ghost"
+              disabled={keys.isFetching}
+              onClick={() => void keys.fetchNextPage()}
+            >
+              Load more API keys
+            </Button>
+          )}
         </DataPanel>
       )}
 
@@ -219,7 +246,7 @@ export function ApiKeysPanel() {
       />
 
       <AlertDialog
-        open={revoking !== null}
+        open={!keys.error && revoking !== null}
         onOpenChange={(open) => !open && setRevoking(null)}
       >
         <AlertDialogContent>

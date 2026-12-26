@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   apiKeyResources,
+  projectEnvironments,
   type ApiKeyPreset,
   type ApiKeyResource,
 } from "./referral-values";
@@ -90,6 +91,24 @@ export function knownApiKeyPermissions(
 }
 
 const storedPermissions = z.record(z.string(), z.array(z.string()));
+
+/** Better Auth uses days, the HTTP contract uses seconds. */
+export const maxApiKeyDays = 730;
+
+/** Management projection only. Never accept a raw Better Auth key or metadata. */
+export const apiKeyInventory = z.strictObject({
+  items: z.array(z.strictObject({
+    id: z.string(),
+    configId: z.enum(projectEnvironments),
+    name: z.string().nullable(),
+    start: z.string().nullable(),
+    permissions: storedPermissions.nullable(),
+    createdAt: z.coerce.date(),
+    expiresAt: z.coerce.date().nullable(),
+    lastRequest: z.coerce.date().nullable(),
+  })).max(100),
+  nextCursor: z.string().min(1).optional(),
+});
 
 /**
  * The access of a scoped key from its Better Auth `permissions`: the
