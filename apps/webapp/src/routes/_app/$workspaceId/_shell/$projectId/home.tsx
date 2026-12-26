@@ -38,8 +38,7 @@ import { SetupChecklist } from "../../../../../components/setup-checklist";
 import { projectHref, useUrlWorkspaceId } from "../../../../../lib/console";
 import {
   useHomeData,
-  type HomeData,
-  type PeriodMetric,
+  type HomeReferrer,
 } from "../../../../../lib/home-data";
 import { useHasManyPrograms } from "../../../../../lib/program-dimension";
 
@@ -60,14 +59,6 @@ export const Route = createFileRoute(
   component: HomePage,
 });
 
-const change = (metric: PeriodMetric) =>
-  metric.previous === undefined || metric.previous === 0
-    ? undefined
-    : (metric.count - metric.previous) / metric.previous;
-
-/** The hint of a KPI: `complete` when the loaded records cover the period. */
-const hint = (metric: PeriodMetric, complete: string) =>
-  metric.since ? `Since ${formatDay(metric.since)} only` : complete;
 
 /** A card of a dashboard row: header with a question and one control. */
 function Card({
@@ -126,14 +117,16 @@ function HomePage() {
   const href = (page: string) => projectHref(workspaceId, projectId, page);
 
   if (data.isLoading) return <PageSkeleton />;
-  if (data.error) throw data.error;
+  if (data.error) return (
+    <div role="alert">
+      {data.error.message} <Button size="sm" onClick={data.retry}>Retry report</Button>
+    </div>
+  );
 
   // A Project of loyalty Programs has rewards but no referrals.
   const showReports = data.checklist.referral || data.hasRewards;
   const totalSignups = data.funnel.reduce((sum, item) => sum + item.signups, 0);
   const totalPaid = data.funnel.reduce((sum, item) => sum + item.paid, 0);
-  // Signups whose stage is known: an older referral may have bought before
-  // the newest loaded purchases.
   const totalKnown = data.funnel.reduce((sum, item) => sum + item.known, 0);
 
   return (
@@ -163,40 +156,40 @@ function HomePage() {
             {
               id: "signups",
               label: "Referred signups",
-              hint: hint(data.signups, `Last ${period} days`),
+              hint: `Last ${period} days`,
               icon: <UserPlus />,
               accent: "chart-1",
               value: formatCount(data.signups.count),
-              change: change(data.signups),
-              trend: data.signups.daily,
+              change: data.signups.change,
+              trend: data.signups.series,
             },
             {
               id: "purchases",
               label: "Purchases",
-              hint: hint(data.purchases, "By referred customers"),
+              hint: "By referred customers",
               icon: <ShoppingBag />,
               accent: "chart-2",
               value: formatCount(data.purchases.count),
-              change: change(data.purchases),
-              trend: data.purchases.daily,
+              change: data.purchases.change,
+              trend: data.purchases.series,
             },
             {
               id: "revenue",
               label: "Attributed revenue",
-              hint: hint(data.revenue, "Paid by referred customers"),
+              hint: "Paid by referred customers",
               icon: <Banknote />,
               accent: "chart-3",
               value: <MoneyTotal items={data.revenue.money ?? []} />,
-              trend: data.revenue.daily,
+              trend: data.revenue.series,
             },
             {
               id: "rewards",
               label: "Rewards earned",
-              hint: hint(data.rewards, "Net of voids"),
+              hint: "Net of voids",
               icon: <Gift />,
               accent: "chart-4",
               value: <MoneyTotal items={data.rewards.money ?? []} />,
-              trend: data.rewards.daily,
+              trend: data.rewards.series,
             },
           ]}
         />
@@ -261,7 +254,7 @@ function HomePage() {
                   </span>{" "}
                   referred signups paid
                   {totalKnown < totalSignups &&
-                    `; ${formatCount(totalSignups - totalKnown)} older ones may have paid before the newest loaded purchases`}
+                    `; ${formatCount(totalSignups - totalKnown)} with incomplete purchase history`}
                 </div>
               </div>
               {manyPrograms ? (
@@ -290,7 +283,7 @@ function HomePage() {
                     },
                     {
                       id: "paid",
-                      label: "Paid",
+                      label: totalKnown < totalSignups ? "Paid (known history)" : "Paid",
                       count: totalPaid,
                       base: totalKnown,
                     },
@@ -310,13 +303,13 @@ function HomePage() {
                   {
                     id: "signups",
                     label: "Referred signups",
-                    values: data.signups.daily,
+                    values: data.signups.series,
                     color: "chart-1",
                   },
                   {
                     id: "purchases",
                     label: "Purchases",
-                    values: data.purchases.daily,
+                    values: data.purchases.series,
                     color: "chart-3",
                   },
                 ]}
@@ -341,7 +334,7 @@ function HomePage() {
             >
               <ReferralWorth
                 revenue={data.revenue.money ?? []}
-                rewards={data.rewards.money ?? []}
+                rewards={data.referralRewards}
                 purchases={data.purchases.count}
                 signups={data.signups.count}
               />
@@ -459,7 +452,7 @@ function StageBars({
                   {formatCount(stage.count)}
                 </span>
                 {before !== undefined &&
-                  ` · ${formatRate(stage.count, before)} of the stage before`}
+                  ` · ${formatRate(stage.count, before)} of ${formatCount(before)}`}
               </span>
             </div>
             <div className="bg-muted relative h-2.5 overflow-hidden rounded-full">
@@ -502,7 +495,7 @@ function FunnelBars({
             <span className="truncate font-medium">{item.name}</span>
             <span className="text-muted-foreground shrink-0 text-[12px] tabular-nums">
               <span className="text-foreground font-medium">{item.paid}</span>{" "}
-              of {item.signups} paid · {formatRate(item.paid, item.known)}
+              of {item.known} known paid · {formatRate(item.paid, item.known)}
             </span>
           </div>
           <div className="bg-muted relative h-2.5 overflow-hidden rounded-full">
@@ -551,7 +544,7 @@ function ReferralWorth({
   if (
     revenueTotals.length > 1 ||
     rewardTotals.length > 1 ||
-    (income && cost && income.currency !== cost.currency)
+    (income && cost && (income.currency !== cost.currency || income.exponent !== cost.exponent))
   )
     return (
       <p className="text-muted-foreground p-4 text-[13px]">
@@ -616,7 +609,7 @@ function TopReferrers({
   referrers,
   href,
 }: {
-  referrers: HomeData["topReferrers"];
+  referrers: HomeReferrer[];
   href: (id: string) => string;
 }) {
   if (referrers.length === 0)

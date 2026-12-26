@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import {
   formatTotals,
@@ -6,24 +6,21 @@ import {
   sumByCurrency,
   type Money,
 } from "@refref/ui/lib/format";
-import {
-  purchaseLimit,
-  purchasesCoveredFrom,
-  useReferralRows,
-  type ReferralRow,
-} from "./referral-rows";
+import { useConsoleQuery } from "./console";
 
 type Program = ConsoleResponse<"program.getAll">[number];
-type Participant = NonNullable<ReferralRow["referrer"]>;
-
-/** Core list pages hold 50 records; the page loads the five newest pages. */
-const pageSize = 50;
-export const referralLimit = 5 * pageSize;
-export { purchaseLimit };
-/** `useReferralRows` loads the five newest pages of rewards. */
-export const rewardLimit = 5 * pageSize;
-/** `useReferralRows` resolves names from the five newest participant pages. */
-export const peopleLimit = 5 * pageSize;
+type Report = ConsoleResponse<"analytics.period">;
+type Period = Report["current"];
+export type ReferrerBreakdown = Period["byReferrer"][number];
+export type BreakdownTotals = Pick<ReferrerBreakdown,
+  "signups" | "known" | "paid" | "purchases" | "revenue" | "rewards" | "referralRewards" | "custom" | "adjustments"
+>;
+export type ProgramBreakdown = BreakdownTotals & {
+  id: string;
+  name: string;
+  kind: Program["kind"];
+  enrolled: number;
+};
 
 export type Grain = "day" | "week";
 
@@ -92,492 +89,179 @@ export function calendarPeriod(
 export const bucketIndex = (buckets: Bucket[], date: Date): number =>
   buckets.findIndex((bucket) => date >= bucket.start && date < bucket.end);
 
-/** The breakdown tabs of the page. */
-/** A metric of the selected period, as far as the loaded records cover it. */
 export interface MetricData {
-  /** The number of records in the period. */
   count: number;
-  /** Money metrics: the amounts of the period, one item per record. */
+  previousCount: number;
   money?: Money[];
-  /** The currency that `series` is in, for a money metric. */
-  currency?: { code: string; exponent: number };
-  /** False when the loaded records do not reach back to the period start. */
-  complete: boolean;
-  /** The oldest moment that the loaded records cover, when not complete. */
-  since?: Date;
-  /**
-   * The change against the previous period of the same length. Undefined
-   * unless both periods are loaded in full, the previous value is not
-   * zero, and (for money) both periods have one and the same currency.
-   */
-  change?: number;
-  /** One value per bucket, oldest first; null for a bucket not covered. */
-  series: (number | null)[];
-  /** The previous period on the same buckets, only when covered in full. */
-  previousSeries?: number[];
-  /** The total of the previous period, only when covered in full. */
-  previousCount?: number;
   previousMoney?: Money[];
-}
-
-/** One row of a breakdown: sums over the period. */
-export interface BreakdownTotals {
-  signups: number;
-  /** Referrals of the period whose referred customer paid. */
-  paid: number;
-  /**
-   * Referrals whose stage is known: the base of signup to paid, without the
-   * ones that may have paid before the loaded purchases.
-   */
-  known: number;
-  purchases: number;
-  revenue: Money[];
-  rewards: Money[];
-}
-
-export interface ProgramBreakdown extends BreakdownTotals {
-  id: string;
-  name: string;
-  kind: Program["kind"];
-  /** Enrollments now, not for the period (no per-period count exists). */
-  enrolled: number;
-  /** Rewards of referrers and referred customers, for the return. */
-  referralRewards: Money[];
-}
-
-export interface ReferrerBreakdown extends BreakdownTotals {
-  id: string;
-  participant: Participant | undefined;
-}
-
-/** Revenue ÷ rewards, per currency where both exist. */
-interface ReturnOnRewards {
-  ratios: { currency: string; ratio: number }[];
-  complete: boolean;
+  currency?: { code: string; exponent: number };
   change?: number;
+  series: number[];
+  previousSeries: number[];
+}
+
+const change = (current: number, previous: number) =>
+  previous === 0 ? undefined : (current - previous) / previous;
+
+export function returnRatios(revenue: Money[], rewards: Money[]) {
+  const income = sumByCurrency(revenue);
+  return sumByCurrency(rewards).flatMap(({ amount, currency, exponent }) => {
+    const paid = income.find((m) => m.currency === currency && m.exponent === exponent);
+    return !paid || amount <= 0n ? [] : [
+      { currency, exponent, ratio: Number(paid.amount) / Number(amount) },
+    ];
+  });
+}
+
+function amountIn(money: Money[], main: Money | undefined) {
+  return money.find((m) => m.currency === main?.currency && m.exponent === main.exponent)?.amount ?? 0n;
+}
+
+/** All rows go to the CSV. Only the displayed ranking is capped. */
+export function sortReferrers<T extends { id: string; signups: number; revenue: Money[] }>(
+  rows: T[], main: Money | undefined,
+) {
+  return [...rows].sort((a, b) => {
+    const left = amountIn(a.revenue, main);
+    const right = amountIn(b.revenue, main);
+    return left === right
+      ? b.signups - a.signups || a.id.localeCompare(b.id)
+      : left < right ? 1 : -1;
+  });
+}
+
+type Metric = "signups" | "purchases" | "revenue" | "rewards";
+type Measures = Pick<Period, "signups" | "purchases" | "revenue" | "rewards" | "rewardCount">;
+type Series = Measures & { series: (Measures & { index: number })[] };
+
+export function metric(
+  key: Metric, length: number, current: Series | undefined, previous: Series | undefined,
+): MetricData {
+  const count = key === "rewards" ? "rewardCount" : key === "revenue" ? "purchases" : key;
+  const money = key === "revenue" || key === "rewards" ? key : undefined;
+  const now = money ? current?.[money] ?? [] : [];
+  const before = money ? previous?.[money] ?? [] : [];
+  const main = mainCurrencyTotal(now) ?? mainCurrencyTotal(before);
+  const series = (period: Series | undefined) => {
+    const values = Array<number>(length).fill(0);
+    for (const point of period?.series ?? []) {
+      values[point.index] = money
+        ? Number(amountIn(point[money], main)) / 10 ** (main?.exponent ?? 0)
+        : point[count];
+    }
+    return values;
+  };
+  const total = current?.[count] ?? 0;
+  const prior = previous?.[count] ?? 0;
+  const same = (m: Money) => m.currency === main?.currency && m.exponent === main.exponent;
+  return {
+    count: total, previousCount: prior, series: series(current), previousSeries: series(previous),
+    ...(money && { money: now, previousMoney: before }),
+    ...(main && { currency: { code: main.currency, exponent: main.exponent } }),
+    change: !money ? change(total, prior) : now.every(same) && before.every(same)
+      ? change(Number(amountIn(now, main)), Number(amountIn(before, main))) : undefined,
+  };
+}
+
+/** One clock for all comparisons, including a retry or change of period. */
+export function usePeriod(
+  projectId: string, days: number | undefined, grain: Grain, programId?: string, clock?: number,
+) {
+  const [opened] = useState(() => Date.now());
+  const [timeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const now = clock ?? opened;
+  const period = useMemo(() => calendarPeriod(now, days ?? 30, grain), [now, days, grain]);
+  const query = useConsoleQuery("analytics.period", {
+    programId, grain, timeZone,
+    end: new Date(now).toISOString(),
+    ...(days === undefined ? { start: "all" } : {
+      start: new Date(period.start).toISOString(),
+      previousStart: new Date(period.previousStart).toISOString(),
+      previousEnd: new Date(period.previousEnd).toISOString(),
+    }),
+  }, projectId);
+  return { query, period };
 }
 
 export interface AnalyticsData {
+  programs: Program[];
+  programId?: string;
+  hasReferrals: boolean;
+  hasRewards: boolean;
   isLoading: boolean;
   error: Error | null;
-  programs: Program[];
-  /** The Program of the filter, when it names a Program of the Project. */
-  programId: string | undefined;
-  /** True when the Project has at least one referral, in any period. */
-  hasReferrals: boolean;
-  /** True when a reward is loaded, for a Project of loyalty Programs only. */
-  hasRewards: boolean;
+  retry: () => void;
   periodStart: Date;
-  /** The start and end (exclusive) of each chart bucket. */
   buckets: Bucket[];
   signups: MetricData;
   purchases: MetricData;
   revenue: MetricData;
   rewards: MetricData;
-  returnOnRewards: ReturnOnRewards;
+  returnOnRewards: {
+    ratios: { currency: string; ratio: number }[];
+    change?: number;
+  };
   byProgram: ProgramBreakdown[];
-  /** The top referrers by revenue, then by signups. */
   byReferrer: ReferrerBreakdown[];
-  /** Which lists hit their load limit, so older records are not seen. */
-  truncated: { referrals: boolean; purchases: boolean; rewards: boolean };
-  /**
-   * Referrers of the period that are not among the newest loaded people:
-   * they show without a name.
-   */
-  unresolvedReferrers: number;
+  activity: Report["activity"];
+  repeatBuyers: number;
+  referralRewards: Money[];
+  adjustments: Money[];
+  custom: Period["custom"];
 }
 
-const oldest = (dates: Date[]) =>
-  dates.reduce(
-    (min, date) => Math.min(min, date.getTime()),
-    Number.POSITIVE_INFINITY,
-  );
-
-const empty = (): BreakdownTotals => ({
-  signups: 0,
-  paid: 0,
-  known: 0,
-  purchases: 0,
-  revenue: [],
-  rewards: [],
-});
-
-/** The currency with the largest total, for a chart in one currency. */
-function mainCurrency(money: Money[]) {
-  const first = mainCurrencyTotal(money);
-  return first && { code: first.currency, exponent: first.exponent };
-}
-
-const change = (current: number, previous: number | undefined) =>
-  previous === undefined || previous === 0
-    ? undefined
-    : (current - previous) / previous;
-
-/** Revenue ÷ rewards for each currency that has both. */
-export function returnRatios(revenue: Money[], rewards: Money[]) {
-  const paid = new Map(
-    sumByCurrency(revenue).map((item) => [item.currency, item.amount]),
-  );
-  return sumByCurrency(rewards).flatMap((reward) => {
-    const amount = paid.get(reward.currency);
-    return amount === undefined || reward.amount <= 0n
-      ? []
-      : [
-          {
-            currency: reward.currency,
-            ratio: Number(amount) / Number(reward.amount),
-          },
-        ];
-  });
-}
-
-/**
- * The data of Analytics for the last `days` days. The Console contracts
- * have no time series, breakdowns, or comparison periods, so the page sums
- * the newest loaded referrals (250), purchases (100), and rewards (250) on
- * the client, as Home does. Each metric says whether the loaded records
- * cover the period, and a change shows only when both periods are covered.
- */
 export function useAnalyticsData(
   projectId: string,
-  {
-    days,
-    program,
-    grain,
-  }: { days: number; program: string | undefined; grain: Grain },
+  { days, program, grain }: { days: number; program?: string; grain: Grain },
 ): AnalyticsData {
-  // The five newest pages of referrals; the participant, purchase, and
-  // reward queries inside are shared, so they load once.
-  const first = useReferralRows(projectId, 0);
-  const pages = [
-    first,
-    useReferralRows(projectId, pageSize),
-    useReferralRows(projectId, 2 * pageSize),
-    useReferralRows(projectId, 3 * pageSize),
-    useReferralRows(projectId, 4 * pageSize),
-  ];
-  // One clock per visit, so the periods do not move between renders.
-  const [now] = useState(() => Date.now());
-  const programs = first.programs;
-  const programId = programs.some((item) => item.id === program)
-    ? program
-    : undefined;
-  const inProgram = (id: string) => programId === undefined || id === programId;
-
-  // A list that repeats a page (an offset it ignores) must not count twice.
-  const allRows = [
-    ...new Map(
-      pages
-        .flatMap((page) => page.rows ?? [])
-        .map((row) => [row.referral.id, row]),
-    ).values(),
-  ];
-  const purchases = first.purchases;
-  const rewards = first.rewards;
-  const truncated = {
-    referrals: (pages.at(-1)?.rows?.length ?? 0) >= pageSize,
-    purchases: purchases.length >= purchaseLimit,
-    rewards: rewards.length >= rewardLimit,
-  };
-
-  const period = calendarPeriod(now, days, grain);
-  const { start, previousStart, previousEnd, buckets } = period;
-
-  // The oldest moment each list covers in full: everything newer than its
-  // oldest loaded record is loaded, because lists are newest first. A
-  // purchase counts only when its referee's referral is loaded too.
-  const referralsFrom = truncated.referrals
-    ? oldest(allRows.map((row) => row.referral.bindingOccurredAt))
-    : Number.NEGATIVE_INFINITY;
-  const purchasesFrom = Math.max(
-    referralsFrom,
-    purchasesCoveredFrom(purchases),
-  );
-  const rewardsFrom = truncated.rewards
-    ? oldest(rewards.map((item) => item.createdAt))
-    : Number.NEGATIVE_INFINITY;
-
-  const rows = allRows.filter((row) => inProgram(row.referral.programId));
-  const referralOf = new Map(
-    allRows.map((row) => [row.referral.refereeParticipantId, row]),
-  );
-  const referred = purchases.flatMap((purchase) => {
-    const row = referralOf.get(purchase.participantId);
-    return row && inProgram(row.referral.programId) ? [{ purchase, row }] : [];
-  });
-  const earned = rewards.flatMap((reward) =>
-    reward.void === null &&
-    reward.netAmountMinor !== null &&
-    reward.currency !== null &&
-    inProgram(reward.programId)
-      ? [
-          {
-            reward,
-            money: {
-              amount: reward.netAmountMinor,
-              currency: reward.currency,
-              exponent: reward.currencyExponent ?? 2,
-            },
-          },
-        ]
-      : [],
-  );
-  const purchaseMoney = (item: (typeof referred)[number]): Money => ({
-    amount: item.purchase.paidAmountMinor,
-    currency: item.purchase.currency,
-    exponent: item.purchase.currencyExponent,
-  });
-
-  const within = (date: Date, from: number, to: number) =>
-    date.getTime() >= from && date.getTime() < to;
-
-  /** Values per bucket; null for a bucket that is not covered in full. */
-  function bucketed(
-    items: { at: Date; value: number }[],
-    periodBuckets: Bucket[],
-    coveredFrom: number,
-  ) {
-    const values: (number | null)[] = periodBuckets.map((bucket) =>
-      bucket.start.getTime() >= coveredFrom ? 0 : null,
-    );
-    for (const item of items) {
-      const slot = bucketIndex(periodBuckets, item.at);
-      const value = values[slot];
-      if (typeof value === "number") values[slot] = value + item.value;
-    }
-    return values;
-  }
-
-  /** A metric over the dated items; `amount` makes it a money metric. */
-  function metric<Item>(
-    items: Item[],
-    at: (item: Item) => Date,
-    coveredFrom: number,
-    amount?: (item: Item) => Money,
-  ): MetricData {
-    const current = items.filter((item) => within(at(item), start, now));
-    const before = items.filter((item) =>
-      within(at(item), previousStart, previousEnd),
-    );
-    const complete = coveredFrom <= start;
-    const previousComplete = coveredFrom <= previousStart;
-    const money = amount && current.map(amount);
-    const previousMoney = amount && before.map(amount);
-    const currency =
-      money && previousMoney
-        ? (mainCurrency(money) ?? mainCurrency(previousMoney))
-        : undefined;
-    const valueOf = (item: Item) => {
-      if (!amount) return 1;
-      const value = amount(item);
-      return value.currency === currency?.code
-        ? Number(value.amount) / 10 ** value.exponent
-        : 0;
-    };
-    const points = (list: Item[]) =>
-      list.map((item) => ({ at: at(item), value: valueOf(item) }));
-    const currencies = new Set(
-      [...(money ?? []), ...(previousMoney ?? [])].map((m) => m.currency),
-    );
-    const sum = (list: Item[]) =>
-      points(list).reduce((total, point) => total + point.value, 0);
-    return {
-      count: current.length,
-      ...(money && { money }),
-      ...(currency && { currency }),
-      complete,
-      ...(!complete && { since: new Date(coveredFrom) }),
-      ...(complete &&
-        previousComplete &&
-        (!amount || currencies.size === 1) && {
-          change: change(sum(current), sum(before)),
+  const programs = useConsoleQuery("program.getAll", {}, projectId);
+  const { query, period } = usePeriod(projectId, days, grain, program);
+  const data = useMemo(() => {
+    const current = query.data?.current;
+    const previous = query.data?.previous;
+    const ratios = returnRatios(current?.revenue ?? [], current?.referralRewards ?? []);
+    const prior = returnRatios(previous?.revenue ?? [], previous?.referralRewards ?? []);
+    const a = ratios[0];
+    const b = prior[0];
+    const stats = (key: Metric) => metric(key, period.buckets.length, current, previous);
+    const totals = new Map(current?.byProgram.map((row) => [row.id, row]));
+    const byProgram = (programs.data ?? [])
+      .filter((item) => !program || item.id === program)
+      .map((item) => ({
+        id: item.id, name: item.name, enrolled: item.enrollmentCount, kind: item.kind,
+        ...(totals.get(item.id) ?? {
+          signups: 0, known: 0, paid: 0, purchases: 0, revenue: [], rewards: [],
+          referralRewards: [], adjustments: [], custom: [],
         }),
-      series: bucketed(points(current), buckets, coveredFrom),
-      ...(previousComplete && {
-        previousSeries: bucketed(
-          points(before),
-          period.previousBuckets,
-          coveredFrom,
-        )
-          // Covered in full, so no bucket is null.
-          .map((value) => value ?? 0),
-        previousCount: before.length,
-        ...(previousMoney && { previousMoney }),
-      }),
+      }))
+      .sort((a, b) => b.signups - a.signups || b.purchases - a.purchases);
+    return {
+      programs: programs.data ?? [], programId: program,
+      hasReferrals: query.data?.hasReferrals ?? false,
+      hasRewards: query.data?.hasRewards ?? false,
+      periodStart: new Date(period.start), buckets: period.buckets,
+      signups: stats("signups"), purchases: stats("purchases"),
+      revenue: stats("revenue"), rewards: stats("rewards"),
+      byProgram,
+      byReferrer: sortReferrers(current?.byReferrer ?? [], mainCurrencyTotal(current?.revenue ?? [])),
+      referralRewards: current?.referralRewards ?? [],
+      repeatBuyers: current?.repeatBuyers ?? 0,
+      activity: query.data?.activity ?? [],
+      adjustments: current?.adjustments ?? [],
+      custom: current?.custom ?? [],
+      returnOnRewards: {
+        ratios,
+        change: a && b && ratios.length === 1 && prior.length === 1 &&
+          a.currency === b.currency && a.exponent === b.exponent ? change(a.ratio, b.ratio) : undefined,
+      },
     };
-  }
-
-  const signups = metric(
-    rows,
-    (row) => row.referral.bindingOccurredAt,
-    referralsFrom,
-  );
-  const purchaseMetric = metric(
-    referred,
-    (item) => item.purchase.paidAt,
-    purchasesFrom,
-  );
-  const revenue = metric(
-    referred,
-    (item) => item.purchase.paidAt,
-    purchasesFrom,
-    purchaseMoney,
-  );
-  const rewardMetric = metric(
-    earned,
-    (item) => item.reward.createdAt,
-    rewardsFrom,
-    (item) => item.money,
-  );
-
-  // Return on rewards: attributed revenue ÷ rewards of referral roles (a
-  // loyalty reward is not paid for a referral).
-  const referralRewards = earned.filter(
-    (item) => item.reward.beneficiaryRole !== "subject",
-  );
-  const periodOf = <Item>(
-    items: Item[],
-    at: (item: Item) => Date,
-    from: number,
-    to: number,
-  ) => items.filter((item) => within(at(item), from, to));
-  const returnNow = returnRatios(
-    periodOf(referred, (i) => i.purchase.paidAt, start, now).map(purchaseMoney),
-    periodOf(referralRewards, (i) => i.reward.createdAt, start, now).map(
-      (i) => i.money,
-    ),
-  );
-  const returnBefore = returnRatios(
-    periodOf(
-      referred,
-      (i) => i.purchase.paidAt,
-      previousStart,
-      previousEnd,
-    ).map(purchaseMoney),
-    periodOf(
-      referralRewards,
-      (i) => i.reward.createdAt,
-      previousStart,
-      previousEnd,
-    ).map((i) => i.money),
-  );
-  const returnComplete = revenue.complete && rewardMetric.complete;
-  const [onlyNow] = returnNow;
-  const [onlyBefore] = returnBefore;
-  const returnOnRewards: ReturnOnRewards = {
-    ratios: returnNow,
-    complete: returnComplete,
-    ...(returnNow.length === 1 &&
-      returnBefore.length === 1 &&
-      onlyNow &&
-      onlyBefore &&
-      onlyNow.currency === onlyBefore.currency &&
-      Math.max(purchasesFrom, rewardsFrom) <= previousStart && {
-        change: change(onlyNow.ratio, onlyBefore.ratio),
-      }),
-  };
-
-  // Breakdowns of the period. Their rows add up to the stat row.
-  const periodRows = rows.filter((row) =>
-    within(row.referral.bindingOccurredAt, start, now),
-  );
-  const periodPurchases = referred.filter((item) =>
-    within(item.purchase.paidAt, start, now),
-  );
-  const periodRewards = earned.filter((item) =>
-    within(item.reward.createdAt, start, now),
-  );
-
-  const byProgram: ProgramBreakdown[] = programs
-    .filter((item) => inProgram(item.id))
-    .map((item) => {
-      const own = periodRows.filter(
-        (row) => row.referral.programId === item.id,
-      );
-      const bought = periodPurchases.filter(
-        (p) => p.row.referral.programId === item.id,
-      );
-      const ownRewards = periodRewards.filter(
-        (r) => r.reward.programId === item.id,
-      );
-      return {
-        id: item.id,
-        name: item.name,
-        kind: item.kind,
-        enrolled: item.enrollmentCount,
-        signups: own.length,
-        paid: own.filter((row) => row.stage === "Purchased").length,
-        known: own.filter((row) => row.stage !== "Signed up or later").length,
-        purchases: bought.length,
-        revenue: bought.map(purchaseMoney),
-        rewards: ownRewards.map((r) => r.money),
-        referralRewards: ownRewards
-          .filter((r) => r.reward.beneficiaryRole !== "subject")
-          .map((r) => r.money),
-      };
-    })
-    .sort((a, b) => b.signups - a.signups || b.purchases - a.purchases);
-
-  const referrers = new Map<string, ReferrerBreakdown>();
-  const referrerOf = (id: string) => {
-    const existing = referrers.get(id);
-    if (existing) return existing;
-    const participant = first.people.get(id);
-    const entry: ReferrerBreakdown = {
-      id,
-      participant,
-      ...empty(),
-    };
-    referrers.set(id, entry);
-    return entry;
-  };
-  for (const row of periodRows) {
-    const entry = referrerOf(row.referral.referrerParticipantId);
-    entry.signups += 1;
-    if (row.stage === "Purchased") entry.paid += 1;
-    if (row.stage !== "Signed up or later") entry.known += 1;
-  }
-  for (const item of periodPurchases) {
-    const entry = referrerOf(item.row.referral.referrerParticipantId);
-    entry.purchases += 1;
-    entry.revenue.push(purchaseMoney(item));
-  }
-  for (const item of periodRewards)
-    if (item.reward.beneficiaryRole === "referrer")
-      referrerOf(item.reward.beneficiaryParticipantId).rewards.push(item.money);
-
-  const revenueCurrency = revenue.currency?.code;
-  const revenueIn = (money: Money[]) =>
-    money
-      .filter((item) => item.currency === revenueCurrency)
-      .reduce((total, item) => total + Number(item.amount), 0);
-  const byReferrer = [...referrers.values()]
-    .sort(
-      (a, b) =>
-        revenueIn(b.revenue) - revenueIn(a.revenue) || b.signups - a.signups,
-    )
-    .slice(0, 50);
-
+  }, [programs.data, program, query.data, period]);
   return {
-    isLoading: pages.some((page) => page.isLoading),
-    error: pages.find((page) => page.error)?.error ?? null,
-    programs,
-    programId,
-    hasReferrals: allRows.length > 0,
-    hasRewards: rewards.length > 0,
-    periodStart: new Date(start),
-    buckets,
-    signups,
-    purchases: purchaseMetric,
-    revenue,
-    rewards: rewardMetric,
-    returnOnRewards,
-    byProgram,
-    byReferrer,
-    truncated,
-    unresolvedReferrers: [...referrers.values()].filter(
-      (entry) => entry.participant === undefined,
-    ).length,
+    ...data, isLoading: programs.isLoading || query.isLoading, error: programs.error ?? query.error,
+    retry() {
+      if (programs.error) void programs.refetch();
+      if (query.error) void query.refetch();
+    },
   };
 }
 

@@ -4,7 +4,6 @@ import {
   Banknote,
   BarChart3,
   Gift,
-  Info,
   Repeat,
   ShoppingBag,
   UserPlus,
@@ -26,12 +25,7 @@ import { useHasManyPrograms } from "../../../../../../lib/program-dimension";
 import {
   formatReturn,
   moneyText,
-  peopleLimit,
-  purchaseLimit,
-  referralLimit,
-  rewardLimit,
   useAnalyticsData,
-  type AnalyticsData,
   type MetricData,
 } from "../../../../../../lib/analytics-data";
 import {
@@ -177,7 +171,11 @@ function AnalyticsPage() {
     void navigate({ search: (previous) => ({ ...previous, ...next }) });
 
   if (data.isLoading) return <PageSkeleton />;
-  if (data.error) throw data.error;
+  if (data.error) return (
+    <div role="alert">
+      {data.error.message} <Button size="sm" onClick={data.retry}>Retry report</Button>
+    </div>
+  );
 
   const header = (
     <PageHeader
@@ -253,8 +251,6 @@ function AnalyticsPage() {
       </div>
     );
 
-  const hint = (item: MetricData, complete: string) =>
-    item.since ? `Since ${formatDay(item.since)} only` : complete;
   const selected = data[metric];
   const sameLength = `${days} days`;
   const bucketLabels = data.buckets.map((bucket) =>
@@ -273,17 +269,13 @@ function AnalyticsPage() {
   const otherCurrencies =
     isMoney &&
     sumByCurrency(selected.money ?? []).some(
-      (total) => total.currency !== currency?.code,
+      (total) => total.currency !== currency?.code || total.exponent !== currency.exponent,
     );
-  const showPrevious = compare && selected.previousSeries !== undefined;
   const chartDescription = [
     `${grain === "week" ? "By week" : "By day"}, last ${sameLength}`,
     otherCurrencies &&
       `in ${currency?.code}; other currencies are in the totals`,
-    compare &&
-      (showPrevious
-        ? `dashed: the ${sameLength} before`
-        : "the previous period is not loaded"),
+    compare && `dashed: the ${sameLength} before`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -292,7 +284,12 @@ function AnalyticsPage() {
     <div className="flex-1 space-y-3 overflow-auto p-5">
       {header}
 
-      <PartialNote data={data} />
+      {data.adjustments.length > 0 && (
+        <p>Reward adjustments recorded in this period: {moneyText(data.adjustments)}</p>
+      )}
+      {data.custom.length > 0 && (
+        <p>Custom rewards: {data.custom.map((unit) => `${unit.quantity} ${unit.name}`).join(" · ")}</p>
+      )}
 
       {/* No sparklines: the chart below is the one trend of the page. */}
       <KpiStrip
@@ -302,7 +299,7 @@ function AnalyticsPage() {
           {
             id: "signups",
             label: "Referred signups",
-            hint: hint(data.signups, `Last ${sameLength}`),
+            hint: `Last ${sameLength}`,
             icon: <UserPlus />,
             accent: "chart-1",
             value: formatCount(data.signups.count),
@@ -311,7 +308,7 @@ function AnalyticsPage() {
           {
             id: "purchases",
             label: "Purchases",
-            hint: hint(data.purchases, "By referred customers"),
+            hint: "By referred customers",
             icon: <ShoppingBag />,
             accent: "chart-2",
             value: formatCount(data.purchases.count),
@@ -320,7 +317,7 @@ function AnalyticsPage() {
           {
             id: "revenue",
             label: "Attributed revenue",
-            hint: hint(data.revenue, "Paid by referred customers"),
+            hint: "Paid by referred customers",
             icon: <Banknote />,
             accent: "chart-3",
             value: <MoneyTotal items={data.revenue.money ?? []} />,
@@ -329,7 +326,7 @@ function AnalyticsPage() {
           {
             id: "rewards",
             label: "Rewards earned",
-            hint: hint(data.rewards, "Net of voids"),
+            hint: "Net of voids",
             icon: <Gift />,
             accent: "chart-4",
             value: <MoneyTotal items={data.rewards.money ?? []} />,
@@ -338,9 +335,7 @@ function AnalyticsPage() {
           {
             id: "return",
             label: "Return on rewards",
-            hint: data.returnOnRewards.complete
-              ? "Revenue ÷ referral rewards"
-              : "From the loaded records",
+            hint: "Revenue ÷ referral rewards",
             icon: <Repeat />,
             accent: "chart-2",
             value: formatReturn(data.returnOnRewards.ratios),
@@ -367,7 +362,7 @@ function AnalyticsPage() {
           <MetricChart
             label={metricCopy[metric].label}
             values={selected.series}
-            {...(showPrevious && {
+            {...(compare && {
               previous: selected.previousSeries,
               previousLabel: `Previous ${sameLength}`,
               previousTotal: totalText(selected, metric, true),
@@ -414,45 +409,3 @@ function totalText(item: MetricData, metric: Metric, previous: boolean) {
   return count === undefined ? undefined : formatCount(count);
 }
 
-/**
- * One line when the loaded records do not cover the period: which metric,
- * from when, and why. Changes stay hidden for those metrics.
- */
-function PartialNote({ data }: { data: AnalyticsData }) {
-  const notes = [
-    data.signups.since &&
-      `referred signups count from ${formatDay(data.signups.since)} (the ${referralLimit} newest referrals)`,
-    data.purchases.since &&
-      `purchases and revenue count from ${formatDay(data.purchases.since)} (the ${purchaseLimit} newest purchases)`,
-    data.rewards.since &&
-      `rewards count from ${formatDay(data.rewards.since)} (the ${rewardLimit} newest rewards)`,
-  ].filter(Boolean);
-  const unresolved = data.unresolvedReferrers;
-  if (notes.length === 0 && unresolved === 0) return null;
-  return (
-    <div className="text-muted-foreground space-y-1 text-[12px]">
-      {notes.length > 0 && (
-        <p className="flex items-start gap-2">
-          <Info className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            Partial period: {notes.join("; ")}. Older days show as gaps, and
-            their changes are hidden.
-          </span>
-        </p>
-      )}
-      {/* Names resolve from the newest people only. */}
-      {unresolved > 0 && (
-        <p className="flex items-start gap-2">
-          <Info className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            {unresolved === 1
-              ? "1 referrer is"
-              : `${formatCount(unresolved)} referrers are`}{" "}
-            not among the {peopleLimit} newest people, so Top referrers shows
-            them without a name.
-          </span>
-        </p>
-      )}
-    </div>
-  );
-}

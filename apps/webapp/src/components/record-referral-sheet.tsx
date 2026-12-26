@@ -55,7 +55,7 @@ export function RecordReferralSheet({
   const [tried, setTried] = useState(false);
   const record = useConsoleMutation("referrals.record", {
     projectId,
-    invalidates: ["referrals.getAll"],
+    invalidates: ["referrals.getAll", "analytics.period", "analytics.summary", "program.getAll"],
   });
 
   const eligible = (programs ?? []).filter(

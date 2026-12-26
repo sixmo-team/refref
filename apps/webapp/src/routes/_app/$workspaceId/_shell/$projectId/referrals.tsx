@@ -32,7 +32,7 @@ import type {
   FilterField,
   FilterQuery,
 } from "@refref/ui/components/reui/filters/filters-types";
-import { projectHref, useUrlWorkspaceId } from "../../../../../lib/console";
+import { projectHref, useConsoleHistory, useUrlWorkspaceId } from "../../../../../lib/console";
 import {
   formatMinor,
   formatTotals,
@@ -44,7 +44,6 @@ import { nonCashLabel, voidReasons } from "../../../../../lib/reward-rows";
 import {
   paidShare,
   participantName,
-  purchaseLimit,
   unknownStageNote,
   useReferralRows,
   type ReferralRow,
@@ -78,43 +77,21 @@ function sumMoney(items: Money[]) {
   return items.length === 0 ? undefined : formatTotals(sumByCurrency(items));
 }
 
-const revenueOf = (row: ReferralRow) =>
-  sumMoney(
-    row.purchases.map((p) => ({
-      amount: p.paidAmountMinor,
-      currency: p.currency,
-      exponent: p.currencyExponent,
-    })),
+function rewardMoney(rewards: ReferralRow["rewards"]): Money[] {
+  return rewards.flatMap((reward) =>
+    !reward.voided && reward.amount !== null && reward.currency && reward.exponent !== null
+      ? [{ amount: reward.amount, currency: reward.currency, exponent: reward.exponent }]
+      : [],
   );
+}
 
-/**
- * The reward of the referrer for this referral, in words: the net money,
- * the discount ("20% off reward"), or "Reward voided"; undefined for none.
- */
 function referrerRewardOf(row: ReferralRow): string | undefined {
-  const own = row.rewards.filter(
-    (reward) =>
-      reward.beneficiaryParticipantId === row.referral.referrerParticipantId,
-  );
-  const live = own.filter((reward) => reward.void === null);
-  const money = sumMoney(
-    live.flatMap((reward) =>
-      reward.netAmountMinor !== null && reward.currency !== null
-        ? [
-            {
-              amount: reward.netAmountMinor,
-              currency: reward.currency,
-              exponent: reward.currencyExponent ?? 2,
-            },
-          ]
-        : [],
-    ),
-  );
+  const own = row.rewards.filter((reward) => reward.referrer);
+  const money = sumMoney(rewardMoney(own));
   const parts = [
     money && `${money} reward`,
-    ...live
-      .filter((reward) => reward.amountMinor === null)
-      .map((reward) => `${nonCashLabel(reward)} reward`),
+    ...own.filter((reward) => !reward.voided && reward.amount === null)
+      .map((reward) => `${reward.count > 1 ? `${reward.count} × ` : ""}${nonCashLabel(reward)} reward`),
   ].filter(Boolean);
   if (parts.length > 0) return parts.join(" + ");
   return own.length > 0 ? "Reward voided" : undefined;
@@ -136,7 +113,7 @@ const filterFields: FilterField[] = [
       value: stage,
       label:
         stage === "Signed up or later"
-          ? "Signed up or later (older purchases not loaded)"
+          ? "Signed up or later (incomplete purchase history)"
           : stage,
     })),
     operators: DEFAULT_FILTER_OPERATORS.select.filter(
@@ -257,26 +234,8 @@ function ReferralsPage() {
   // Signup to paid over the referrals whose stage is known.
   const share = paidShare(counted);
   const unknownStage = counted.length - share.known;
-  const revenue = sumMoney(
-    purchased.flatMap((row) =>
-      row.purchases.map((p) => ({
-        amount: p.paidAmountMinor,
-        currency: p.currency,
-        exponent: p.currencyExponent,
-      })),
-    ),
-  );
-  const rewardsTotal = sumMoney(
-    visible.flatMap((row) =>
-      row.rewards
-        .filter((r) => r.void === null && r.currency !== null)
-        .map((r) => ({
-          amount: r.netAmountMinor ?? 0n,
-          currency: r.currency ?? "USD",
-          exponent: r.currencyExponent ?? 2,
-        })),
-    ),
-  );
+  const revenue = sumMoney(purchased.flatMap((row) => row.revenue));
+  const rewardsTotal = sumMoney(counted.flatMap((row) => rewardMoney(row.rewards)));
   const activeReferrers = new Set(
     counted.map((row) => row.referral.referrerParticipantId),
   ).size;
@@ -359,8 +318,8 @@ function ReferralsPage() {
           return {
             align: "end",
             strong: true,
-            primary: revenueOf(row) ?? "-",
-            secondary: reward ? `${reward} reward` : "No reward yet",
+            primary: sumMoney(row.revenue) ?? "-",
+            secondary: reward ?? (row.referral.facts ? "No reward yet" : "Reward history unavailable"),
           };
         },
         { align: "end" },
@@ -490,7 +449,7 @@ function ReferralsPage() {
               title="Attributed revenue"
               description="Paid by referred customers"
               value={revenue ?? "-"}
-              caption="newest purchases"
+              caption="all purchases of loaded referrals"
               stats={[
                 { label: "Referrals that bought", value: purchased.length },
                 {
@@ -520,7 +479,7 @@ function ReferralsPage() {
             title="All referrals"
             description={
               unknownStage > 0
-                ? `One row for each referred person. ${unknownStage} older ${unknownStage === 1 ? "referral shows" : "referrals show"} "Signed up or later": purchases older than the ${purchaseLimit} newest are not loaded.`
+                ? `${unknownStage} with incomplete purchase history. These referrals are excluded from signup to paid.`
                 : "One row for each referred person. Expand a row for the journey."
             }
             toolbarEnd={
@@ -656,6 +615,9 @@ function Journey({
   onVoid?: () => void;
 }) {
   const voided = row.referral.void;
+  const { projectId, id: referralId } = row.referral;
+  const purchases = useConsoleHistory("events.purchases", { offset: 0, referralId }, projectId);
+  const rewards = useConsoleHistory("rewards.getAll", { offset: 0, referralId }, projectId);
   const steps = [
     {
       at: row.referral.bindingOccurredAt,
@@ -665,7 +627,7 @@ function Journey({
       amount: undefined as string | undefined,
       tone: "neutral" as const,
     },
-    ...row.purchases.map((purchase) => ({
+    ...(purchases.data?.pages.flat() ?? []).map((purchase) => ({
       at: purchase.paidAt,
       title: "Purchased",
       detail: `${purchase.resourceType} ${purchase.externalResourceId}`,
@@ -676,13 +638,13 @@ function Journey({
       ),
       tone: "success" as const,
     })),
-    ...row.rewards.map((reward) => {
+    ...(rewards.data?.pages.flat() ?? []).map((reward) => {
       // A voided reward's net is 0: show what it was for.
       const amount = reward.void ? reward.amountMinor : reward.netAmountMinor;
       return {
         at: reward.createdAt,
         title: reward.void ? "Reward voided" : "Reward earned",
-        detail:
+        detail: reward.void ? `${reasonLabel(reward.void.reasonCode)}: ${reward.void.reason}` :
           reward.beneficiaryParticipantId === row.referral.referrerParticipantId
             ? `For the referrer, ${participantName(row.referrer, reward.beneficiaryParticipantId)}`
             : "For the referred customer",
@@ -739,6 +701,18 @@ function Journey({
             })}
           </span>
           <span className="text-right tabular-nums">{step.amount ?? "-"}</span>
+        </div>
+      ))}
+      {([["purchases", purchases], ["rewards", rewards]] as const).map(([label, history]) => (
+        <div key={label}>
+          {history.isLoading && <p>Loading {label}…</p>}
+          {history.error && <p role="alert">{history.error.message}</p>}
+          {(history.hasNextPage || history.error) && (
+            <Button size="sm" variant="outline" disabled={history.isFetching}
+              onClick={() => void (history.hasNextPage ? history.fetchNextPage() : history.refetch())}>
+              {history.error ? "Retry" : "Load more"} {label}
+            </Button>
+          )}
         </div>
       ))}
     </div>

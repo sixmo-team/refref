@@ -4,6 +4,7 @@ import {
   formatTotals,
   mainCurrencyTotal,
   quantityText,
+  sumByCurrency,
 } from "@refref/ui/lib/format";
 
 // The symbols depend on the locale; the test pins en-US.
@@ -13,6 +14,11 @@ describe.runIf(locale === "en-US")("formatMinor", () => {
   it("keeps the locale's own currency tidy", () => {
     expect(formatMinor(2000n, "USD", 2)).toBe("$20.00");
     expect(formatMinor(900n, "JPY", 0)).toBe("¥900");
+  });
+
+  it("keeps the last cent beyond signed int64", () => {
+    expect(formatMinor(9223372036854775809n, "USD", 2)).toBe("$92,233,720,368,547,758.09");
+    expect(formatMinor(-1n, "USD", 2)).toBe("-$0.01");
   });
 
   it("tells dollar currencies apart", () => {
@@ -28,6 +34,11 @@ describe.runIf(locale === "en-US")("formatMinor", () => {
 });
 
 describe("mainCurrencyTotal", () => {
+  it("separates scales even when the code matches", () => {
+    const values = [0, 2].map((exponent) => ({ amount: 10n, currency: "USD", exponent }));
+    expect(sumByCurrency(values)).toEqual(values);
+  });
+
   it("is the total of the currency with the largest total", () => {
     expect(
       mainCurrencyTotal([

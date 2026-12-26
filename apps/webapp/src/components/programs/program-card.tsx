@@ -54,18 +54,6 @@ export function ProgramCard({
   const notInstalled = status === "active" && program.enrollmentCount === 0;
   const trend = loyalty ? activity?.rewardsDaily : activity?.referralsDaily;
   const focal = loyalty ? activity?.rewards : activity?.referrals;
-  // The loaded records can stop inside the 30 days (a full page); the
-  // counts are then since that day only, as on Analytics.
-  const focalSince = loyalty
-    ? activity?.since.rewards
-    : activity?.since.referrals;
-  // The second line: revenue from referred customers, or for a loyalty
-  // Program the value of the rewards earned.
-  const detailSince = !loyalty
-    ? activity?.since.purchases
-    : activity?.since.rewards;
-  const sinceText = (date: Date | undefined) =>
-    date ? ` since ${formatDay(date)}` : "";
   const params = { workspaceId, projectId, id: program.id };
 
   return (
@@ -90,7 +78,7 @@ export function ProgramCard({
           <div className="min-w-0">
             <div className="text-muted-foreground text-[11px]">
               {loyalty ? "Rewards earned" : "Referred signups"},{" "}
-              {focalSince ? `since ${formatDay(focalSince)}` : "last 30 days"}
+              last 30 days
             </div>
             <div className="font-heading mt-1 text-[26px] leading-none font-semibold tabular-nums">
               {focal === undefined ? "-" : formatCount(focal)}
@@ -112,18 +100,25 @@ export function ProgramCard({
               {" · "}
               {!loyalty ? (
                 <>
-                  {money(activity.revenue)} revenue{sinceText(detailSince)}
+                  {money(activity.revenue)} revenue
                 </>
               ) : (
                 <>
                   {money(activity.rewardValue)} in rewards
-                  {sinceText(detailSince)}
                 </>
               )}
             </>
           )}
         </p>
         <div className="mt-auto flex items-center gap-2 border-t px-3 py-2">
+          <Link
+            to="/$workspaceId/$projectId/analytics"
+            params={{ workspaceId, projectId }}
+            search={{ program: program.id }}
+            className="text-[12px] hover:underline"
+          >
+            View Analytics
+          </Link>
           {status === "draft" ? (
             <span className="text-muted-foreground truncate text-[12px]">
               Not live yet

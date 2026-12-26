@@ -45,11 +45,10 @@ const breakdownTitle: Record<Breakdown, string> = {
  * chart; undefined when the period has no revenue in it.
  */
 function shareOf(items: Money[], data: AnalyticsData) {
-  const currency = data.revenue.currency?.code;
+  const currency = data.revenue.currency;
   const inCurrency = (money: Money[]) =>
-    money
-      .filter((item) => item.currency === currency)
-      .reduce((total, item) => total + Number(item.amount), 0);
+    Number(money.find((item) => item.currency === currency?.code &&
+      item.exponent === currency.exponent)?.amount ?? 0n);
   const total = inCurrency(data.revenue.money ?? []);
   return total === 0 ? undefined : inCurrency(items) / total;
 }
@@ -74,6 +73,7 @@ export function Breakdowns({
   const tabs = breakdowns.filter(
     (item) => showPrograms || item.value !== "programs",
   );
+  const top = useMemo(() => data.byReferrer.slice(0, 50), [data.byReferrer]);
   const share = (row: BreakdownTotals) => shareOf(row.revenue, data);
   const shareText = (row: BreakdownTotals) => {
     const value = share(row);
@@ -81,11 +81,13 @@ export function Breakdowns({
   };
   const footnote = {
     programs: `Sums of the last ${days} days. Enrolled counts today's enrollments.`,
-    referrers: `The top ${Math.min(50, data.byReferrer.length)} referrers by revenue in the last ${days} days. Rewards earned are the referrer's own.`,
+    referrers: `Top ${Math.min(50, data.byReferrer.length)} of ${data.byReferrer.length} referrers by revenue in the last ${days} days. CSV includes all referrers. Rewards earned are the referrer's own.`,
   }[breakdown];
 
   const exportCsv = () => {
     const rate = (row: BreakdownTotals) => formatRate(row.paid, row.known);
+    const custom = (row: BreakdownTotals) => row.custom
+      .map((unit) => `${unit.id}: ${unit.quantity} ${unit.name}`).join("; ");
     const rows: (string | number)[][] =
       breakdown === "programs"
         ? [
@@ -95,10 +97,13 @@ export function Breakdowns({
               "Enrolled now",
               "Referred signups",
               "Paid",
+              "Known",
               "Signup to paid",
               "Purchases",
               "Revenue",
               "Rewards",
+              "Custom rewards",
+              "Reward adjustments",
               "Return on rewards",
             ],
             ...data.byProgram.map((row) => [
@@ -107,10 +112,13 @@ export function Breakdowns({
               row.enrolled,
               row.signups,
               row.paid,
+              row.known,
               rate(row),
               row.purchases,
               csvMoney(row.revenue),
               csvMoney(row.rewards),
+              custom(row),
+              csvMoney(row.adjustments),
               formatReturn(returnRatios(row.revenue, row.referralRewards)),
             ]),
           ]
@@ -120,11 +128,14 @@ export function Breakdowns({
               "Email",
               "Referred signups",
               "Paid",
+              "Known",
               "Signup to paid",
               "Purchases",
               "Revenue",
               "Share of revenue",
               "Rewards earned",
+              "Custom rewards",
+              "Reward adjustments",
             ],
             ...data.byReferrer.map((row) => [
               displayNameOf({
@@ -135,11 +146,14 @@ export function Breakdowns({
               row.participant?.email ?? "",
               row.signups,
               row.paid,
+              row.known,
               rate(row),
               row.purchases,
               csvMoney(row.revenue),
               shareText(row),
               csvMoney(row.rewards),
+              custom(row),
+              csvMoney(row.adjustments),
             ]),
           ];
     downloadCsv(`analytics-${breakdown}-${days}d.csv`, rows);
@@ -185,7 +199,7 @@ export function Breakdowns({
         <ProgramGrid rows={data.byProgram} />
       ) : (
         <ReferrerGrid
-          rows={data.byReferrer}
+          rows={top}
           shareText={shareText}
           share={share}
           days={days}
@@ -304,8 +318,8 @@ function ProgramGrid({ rows }: { rows: ProgramBreakdown[] }) {
       })),
       programColumn.rate("rate", "Signup → paid", (row) => ({
         numerator: row.paid,
-        denominator: row.signups,
-        secondary: `${formatCount(row.paid)} paid`,
+        denominator: row.known,
+        secondary: `${formatCount(row.paid)} paid of ${formatCount(row.known)} known`,
       })),
       programColumn.text("revenue", "Revenue", revenueCell, { align: "end" }),
       programColumn.text(
@@ -372,8 +386,8 @@ function ReferrerGrid({
       })),
       referrerColumn.rate("rate", "Signup → paid", (row) => ({
         numerator: row.paid,
-        denominator: row.signups,
-        secondary: `${formatCount(row.paid)} paid`,
+        denominator: row.known,
+        secondary: `${formatCount(row.paid)} paid of ${formatCount(row.known)} known`,
       })),
       referrerColumn.text("revenue", "Revenue", revenueCell, { align: "end" }),
       referrerColumn.text("share", "Share", shareCell(shareText, share), {

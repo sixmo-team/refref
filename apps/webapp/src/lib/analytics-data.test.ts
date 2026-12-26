@@ -1,9 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { bucketIndex, calendarPeriod } from "./analytics-data";
+import { bucketIndex, calendarPeriod, metric, returnRatios, sortReferrers } from "./analytics-data";
 
 // Local times, so the test holds in any time zone.
 const local = (day: number, hour = 0, month = 8) =>
   new Date(2026, month, day, hour);
+
+describe("complete native series", () => {
+  const dollars = (amount: bigint) => ({ currency: "USD", exponent: 2, amount });
+  it("ranks every referrer before display, without rounding adjacent large amounts", () => {
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      id: String(index), signups: 101 - index, revenue: [dollars(9007199254740992n)],
+    }));
+    rows[100]!.revenue = [dollars(9007199254740993n)];
+    const ranked = sortReferrers(rows, dollars(1n));
+    expect(ranked[0]?.id).toBe("100");
+    expect(ranked.at(-1)?.id).toBe("99");
+  });
+
+  it("does not mix exponents, loyalty or a missing denominator into return", () => {
+    const yen = { currency: "JPY", exponent: 0, amount: 10n };
+    expect(returnRatios([dollars(1000n), yen], [dollars(100n), { ...yen, amount: 0n }]))
+      .toEqual([{ currency: "USD", exponent: 2, ratio: 10 }]);
+    expect(returnRatios([dollars(1000n)], [{ ...dollars(1n), exponent: 0 }])).toEqual([]);
+  });
+
+  it("fills gaps, compares partial days, and skips change with zero previous purchases", () => {
+    const zero = { signups: 0, purchases: 0, revenue: [], rewards: [], rewardCount: 0 };
+    const data = metric("purchases", 3, {
+      ...zero, purchases: 101, series: [{ ...zero, index: 2, purchases: 101 }],
+    }, { ...zero, series: [] });
+    expect(data.series).toEqual([0, 0, 101]);
+    expect(data.previousSeries).toEqual([0, 0, 0]);
+    expect(data.change).toBeUndefined();
+  });
+});
 
 describe("calendarPeriod", () => {
   const now = local(30, 15).getTime();

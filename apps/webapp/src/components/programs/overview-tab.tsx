@@ -22,7 +22,6 @@ import { SegmentedControl } from "@refref/ui/components/segmented-control";
 import { Button } from "@refref/ui/components/ui/button";
 import {
   formatCount,
-  formatDay,
   formatRate,
   quantityText,
   type Money,
@@ -46,12 +45,6 @@ const change = (current: number, previous: number | undefined) =>
 const money = (items: Money[]) =>
   items.length === 0 ? "0" : <MoneyTotal items={items} />;
 
-/**
- * The period of a count: `period`, or "Since <day> only" when the loaded
- * records stop inside it, as on Analytics.
- */
-const periodHint = (since: Date | undefined, period: string) =>
-  since ? `Since ${formatDay(since)} only` : period;
 
 /** A card of the overview: a question as its title, one control, actions at the bottom. */
 function Card({
@@ -97,7 +90,7 @@ function Card({
 /**
  * Is the Program working? Its counts and trend, where referrals stop (or
  * which rules pay, for loyalty), and what it pays now. The counts come from
- * `analytics.summary`; trends and money from the newest loaded records.
+ * `analytics.summary`; trends and period totals from `analytics.period`.
  */
 export function OverviewTab({
   projectId,
@@ -118,29 +111,18 @@ export function OverviewTab({
     { programId: program.id },
     projectId,
   );
-  const last30 = useProgramActivity(projectId, 30);
+  const [now] = useState(() => Date.now());
+  const last30 = useProgramActivity(projectId, 30, program.id, now);
   const inPeriod = useProgramActivity(
-    projectId,
-    period === "all" ? undefined : Number(period),
+    projectId, period === "all" ? undefined : Number(period), program.id, now,
   );
+  const failed = last30.error ? last30 : inPeriod.error ? inPeriod : undefined;
   const loaded = !last30.isLoading && !last30.error;
   const month = last30.activity(program.id);
   const recent = inPeriod.activity(program.id);
   const counts = summary.data;
   const loyalty = program.kind === "loyalty";
-  // A breakdown counts only what every list it reads covers.
-  const cutOff = (
-    loyalty
-      ? [recent.since.rewards]
-      : [recent.since.purchases, recent.since.rewards]
-  )
-    .filter((date) => date !== undefined)
-    .sort((a, b) => b.getTime() - a.getTime())[0];
-  const periodText = cutOff
-    ? `since ${formatDay(cutOff)} only`
-    : period === "all"
-      ? "all loaded records"
-      : `the last ${period} days`;
+  const periodText = period === "all" ? "all time" : `the last ${period} days`;
   const tab = (name: "rules" | "widget" | "tracking") => ({
     tab: name,
   });
@@ -267,6 +249,12 @@ export function OverviewTab({
           </ol>
         </section>
       )}
+      {failed && (
+        <p role="alert" className="text-danger text-[13px]">
+          {failed.error?.message}{" "}
+          <Button size="sm" variant="outline" onClick={() => void failed.retry()}>Retry report</Button>
+        </p>
+      )}
       {summary.error && (
         <p role="alert" className="text-danger text-[13px]">
           {summary.error.message}
@@ -287,7 +275,7 @@ export function OverviewTab({
                 {
                   id: "rewards",
                   label: "Rewards earned",
-                  hint: `${periodHint(month.since.rewards, "Last 30 days")}, voids excluded`,
+                  hint: "Last 30 days, voids excluded",
                   icon: <Gift />,
                   accent: "chart-2",
                   value: loaded ? formatCount(month.rewards) : "-",
@@ -297,7 +285,7 @@ export function OverviewTab({
                 {
                   id: "value",
                   label: "Reward value",
-                  hint: periodHint(month.since.rewards, "Last 30 days"),
+                  hint: "Last 30 days",
                   icon: <Banknote />,
                   accent: "chart-3",
                   value: loaded ? money(month.rewardValue) : "-",
@@ -305,7 +293,7 @@ export function OverviewTab({
                 {
                   id: "rewarded",
                   label: "Members rewarded",
-                  hint: periodHint(month.since.rewards, "Last 30 days"),
+                  hint: "Last 30 days",
                   icon: <UserCheck />,
                   accent: "chart-4",
                   value: loaded ? formatCount(month.beneficiaries) : "-",
@@ -315,7 +303,7 @@ export function OverviewTab({
                 {
                   id: "referrals",
                   label: "Referred signups",
-                  hint: periodHint(month.since.referrals, "Last 30 days"),
+                  hint: "Last 30 days",
                   icon: <UserPlus />,
                   accent: "chart-1",
                   value: loaded ? formatCount(month.referrals) : "-",
@@ -333,7 +321,7 @@ export function OverviewTab({
                 {
                   id: "revenue",
                   label: "Attributed revenue",
-                  hint: periodHint(month.since.purchases, "Last 30 days"),
+                  hint: "Last 30 days",
                   icon: <Banknote />,
                   accent: "chart-3",
                   value: loaded ? money(month.revenue) : "-",
@@ -341,7 +329,7 @@ export function OverviewTab({
                 {
                   id: "rewards",
                   label: "Rewards earned",
-                  hint: `${periodHint(month.since.rewards, "Last 30 days")}${counts ? ` · ${formatCount(counts.earnedRewards)} in all` : ""}`,
+                  hint: `Last 30 days${counts ? ` · ${formatCount(counts.earnedRewards)} in all` : ""}`,
                   icon: <Gift />,
                   accent: "chart-4",
                   value: loaded ? formatCount(month.rewards) : "-",
@@ -361,7 +349,7 @@ export function OverviewTab({
           description={
             loyalty
               ? `Rewards earned by rule, ${periodText}`
-              : `Referred signups, then a purchase, then the referrer's reward, ${periodText}`
+              : `Referred signups, ${periodText}, with their purchases and rewards`
           }
           control={
             <SegmentedControl
@@ -396,7 +384,9 @@ export function OverviewTab({
           }
         >
           <div className="p-4">
-            {!loaded ? (
+            {inPeriod.error ? (
+              <p>Report unavailable.</p>
+            ) : inPeriod.isLoading || rules.isLoading ? (
               <div className="bg-muted h-40 animate-pulse rounded-lg" />
             ) : loyalty ? (
               <RuleBars rules={rules.data ?? []} byRule={recent.byRule} />
@@ -404,8 +394,10 @@ export function OverviewTab({
               <Funnel
                 stages={[
                   { label: "Referred signups", count: recent.referrals },
-                  { label: "Purchased", count: recent.purchased },
-                  { label: "Referrer rewarded", count: recent.rewarded },
+                  { label: recent.known < recent.referrals
+                    ? `Purchased (${recent.known} known, ${recent.referrals - recent.known} unknown)`
+                    : "Purchased", count: recent.purchased, base: recent.known },
+                  { label: "Referrer rewarded", count: recent.rewarded, base: recent.referrals },
                 ]}
               />
             )}
@@ -453,8 +445,8 @@ export function OverviewTab({
   );
 }
 
-/** Each stage as a bar, with the share of the stage before it. */
-function Funnel({ stages }: { stages: { label: string; count: number }[] }) {
+/** Rewarded and purchased are independent: a signup alone can earn a reward. */
+function Funnel({ stages }: { stages: { label: string; count: number; base?: number }[] }) {
   const first = stages[0]?.count ?? 0;
   if (first === 0)
     return (
@@ -464,8 +456,8 @@ function Funnel({ stages }: { stages: { label: string; count: number }[] }) {
     );
   return (
     <ol className="space-y-4">
-      {stages.map((stage, index) => {
-        const before = stages[index - 1]?.count;
+      {stages.map((stage) => {
+        const before = stage.base;
         return (
           <li key={stage.label} className="space-y-1.5 text-[13px]">
             <div className="flex items-baseline justify-between gap-2">
@@ -476,7 +468,7 @@ function Funnel({ stages }: { stages: { label: string; count: number }[] }) {
                 </span>
                 {before !== undefined &&
                   formatRate(stage.count, before) !== "-" &&
-                  ` · ${formatRate(stage.count, before)} of the step before`}
+                  ` · ${formatRate(stage.count, before)} of ${formatCount(before)}`}
               </span>
             </div>
             <div className="bg-muted h-2.5 overflow-hidden rounded-full">

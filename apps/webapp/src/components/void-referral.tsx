@@ -32,6 +32,8 @@ export function VoidReferral({
       "rewards.getAll",
       "events.getAll",
       "analytics.summary",
+      "analytics.period",
+      "events.purchaseTotals",
     ],
   });
   return (
