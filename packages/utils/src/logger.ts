@@ -78,14 +78,20 @@ export function serializeRequest(request: FastifyRequest) {
   return route ? { method: request.method, route } : { method: request.method };
 }
 
+// Pino accepts a field map. Fastify's built-in `err` shape requires a raw
+// message and stack; neither is part of the application logging contract.
+const errorSerializers: Record<string, typeof logCause> = {
+  err: logCause,
+  cause: logCause,
+  error: logCause,
+};
+
 export function loggerOptions(level: LogLevel) {
   return {
     level,
     serializers: {
       req: serializeRequest,
-      err: logCause,
-      cause: logCause,
-      error: logCause,
+      ...errorSerializers,
     },
   } satisfies FastifyServerOptions["logger"];
 }
