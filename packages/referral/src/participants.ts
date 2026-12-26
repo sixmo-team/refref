@@ -1,4 +1,4 @@
-import { schema } from "@refref/coredb";
+import { partnerSchema, schema } from "@refref/coredb";
 import {
   rekeyParticipantSchema,
   type ParticipantRef,
@@ -14,6 +14,7 @@ import {
   type Transaction,
 } from "./service.js";
 import { recordParticipantsCreated } from "./webhook-events.js";
+import { partnerInstalled } from "./partner/scope.js";
 
 export type Participant = typeof schema.participant.$inferSelect;
 
@@ -111,7 +112,7 @@ export async function ensureParticipants(
  * read after them sees a rekey of these IDs that committed first. Returns
  * the distinct refs in that order.
  */
-async function lockExternalIds(
+export async function lockExternalIds(
   tx: Transaction,
   projectId: string,
   refs: readonly ParticipantRef[],
@@ -262,6 +263,23 @@ export function rekeyParticipant(principal: Principal, input: unknown) {
         namedParticipant(projectId, named),
         "no key update",
       );
+      // The SQL guard blocks writes. Check the resolved participant after
+      // R2 as well: a retry through a retired alias may perform no INSERT.
+      if (await partnerInstalled(tx)) {
+        const { identity } = partnerSchema;
+        const [protectedId] = await tx
+          .select({ id: identity.participantId })
+          .from(identity)
+          .where(
+            and(
+              eq(identity.projectId, projectId),
+              eq(identity.participantId, party.id),
+              inArray(identity.origin, ["tenant", "console"]),
+            ),
+          )
+          .limit(1);
+        if (protectedId) fail("forbidden", "Protected participant identity.");
+      }
       if (party.externalId !== newExternalId) {
         if (party.externalId !== named.externalId)
           fail(

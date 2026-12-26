@@ -1,4 +1,5 @@
 export * from "./intake.js";
+export { requirePartnerScope } from "./partner/scope.js";
 export {
   enrollParticipant,
   enrollParticipantById,
@@ -41,6 +42,7 @@ export {
 } from "./delivery-settings.js";
 export { upsertParticipant } from "./registration.js";
 export { participantByRef, rekeyParticipant } from "./participants.js";
+export { joinProgram, requireOwner, verifyOwnership } from "./partner/membership.js";
 export { recordReferral } from "./recorded-referrals.js";
 export { rewardLedger } from "./ledger.js";
 export {
@@ -52,6 +54,7 @@ export {
   listPublicRewards,
 } from "./delivery.js";
 export { listWebhookEvents } from "./webhook-events.js";
+export { webhookTransportFromEnv } from "./webhook-origins.js";
 export {
   listCustomUnits,
   createCustomUnit,

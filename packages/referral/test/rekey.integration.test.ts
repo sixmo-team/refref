@@ -1,4 +1,4 @@
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema as partner, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import type { ParticipantRef } from "@refref/api-contracts/v1";
 import { eq } from "drizzle-orm";
@@ -117,6 +117,57 @@ const renames = (f: Fixture) =>
     .orderBy(schema.participantRekey.createdAt);
 
 describe("participant rekey", () => {
+  it("denies a protected tenant rekey even through a retired alias or an apparent no-op", async () => {
+    const f = await fixture();
+    const projectId = f.projectId;
+    await db.insert(partner.projectPolicy).values({ projectId, ingress: "partner", customerKind: "group" });
+    const group = { kind: "group" as const, externalId: "old-tenant" };
+    const { participantId } = await accepted(upsertParticipant(f.principal, { projectId, participant: group }));
+    await accepted(rekey(f, group, "tenant"));
+    const current = { ...group, externalId: "tenant" };
+    const gate = hold(db, (tx) => tx.insert(partner.identity).values({
+      projectId, participantId, origin: "tenant", ...current,
+    }));
+    await gate.pid;
+    const racing = run(rekey(f, current, "new-tenant"));
+    try {
+      await expect.poll(() => lockWaiters(db), { timeout: 3000 }).toBe(1);
+    } finally {
+      await gate.release();
+    }
+    const denied = { ok: false, code: "forbidden" };
+    expect(await racing).toEqual(denied);
+    expect(await run(rekey(f, group, "tenant"))).toEqual(denied);
+    expect(await run(rekey(f, current, "tenant"))).toEqual(denied);
+    expect(await renames(f)).toHaveLength(1);
+    expect(await participants(f)).toContainEqual({ id: participantId, ...current });
+    // The policy alone never prevents an ordinary individual from rekeying.
+    expect((await accepted(rekey(f, f.old, "renamed"))).participantId).toBe(f.participantId);
+  });
+
+  it("protects the owner-bound console subject but not a classic mapping", async () => {
+    for (const origin of ["console", "classic"] as const) {
+      const f = await fixture();
+      const { projectId, participantId } = f;
+      await db.insert(partner.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+      const userId = `${f.key}-user`;
+      if (origin === "console") {
+        await db.insert(schema.user).values({ id: userId, name: userId, email: `${userId}@example.test`, emailVerified: true });
+        await db.insert(partner.owner).values({ projectId, participantId, userId, verifiedBy: userId });
+      }
+      await db.insert(partner.identity).values({
+        projectId, participantId, origin, ...f.old, userId: origin === "console" ? userId : null,
+      });
+      const result = await run(rekey(f, f.old, "next"));
+      if (origin === "console") {
+        expect(result).toEqual({ ok: false, code: "forbidden" });
+        expect(await renames(f)).toEqual([]);
+      } else {
+        expect(result).toMatchObject({ ok: true, value: { participantId, externalId: "next" } });
+      }
+    }
+  });
+
   it("renames the participant, retires the old ID with the principal, and converges on a retry", async () => {
     const f = await fixture();
     const renamed = await accepted(rekey(f, f.old, "uuid-1"));
