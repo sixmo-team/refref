@@ -113,11 +113,25 @@ const programInput = ({ id, ...request }: Record<string, unknown>) => ({
   programId: id,
 });
 
+function memberCommand(edit: Auth["editWorkspaceMember"], operation: "workspace.updateRole" | "workspace.removeMember") {
+  return (principal: Principal, input: unknown) => Effect.gen(function* () {
+    const body = consoleContracts[operation].request.parse(input);
+    const role = "role" in body ? body.role : null;
+    const status = yield* Effect.promise(() => edit(principal.id, principal.workspaceId, body.memberId, role));
+    if (status === "not_member") return yield* Effect.fail(new ReferralError({ code: "not_found", message: "Member not found." }));
+    if (status === "forbidden") return yield* Effect.fail(new ReferralError({ code: "forbidden", message: "Member change not allowed." }));
+    if (status === "last_owner") return yield* Effect.fail(new ReferralError({ code: "conflict", message: "A Workspace must keep an owner." }));
+    return { memberId: body.memberId };
+  });
+}
 export const consoleServiceRoutes = (
   webhookTransport: WebhookTransport,
   /** Leaves a Workspace (`leaveWorkspace` of `@refref/auth`). */
   leaveWorkspace: Auth["leaveWorkspace"],
+  editWorkspaceMember: Auth["editWorkspaceMember"],
 ): ConsoleRoutes => ({
+  "workspace.updateRole": { admin: true, service: memberCommand(editWorkspaceMember, "workspace.updateRole") },
+  "workspace.removeMember": { admin: true, service: memberCommand(editWorkspaceMember, "workspace.removeMember") },
   // Every member can leave, except the last owner.
   "workspace.leave": {
     service: (principal) =>
@@ -342,11 +356,13 @@ export default async function consoleRoutePlugin(
   options: {
     webhookTransport: WebhookTransport;
     leaveWorkspace: Auth["leaveWorkspace"];
+    editWorkspaceMember: Auth["editWorkspaceMember"];
   },
 ) {
   const table = consoleServiceRoutes(
     options.webhookTransport,
     options.leaveWorkspace,
+    options.editWorkspaceMember,
   );
   for (const operation of Object.keys(table) as ConsoleOperation[])
     addConsoleRoute(fastify, operation, table[operation]);

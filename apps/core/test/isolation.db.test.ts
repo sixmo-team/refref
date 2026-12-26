@@ -923,6 +923,8 @@ const workspaceRequests: Partial<Record<ConsoleOperation, () => Request>> = {
     url: "https://example.test",
   }),
   "workspace.leave": () => ({}),
+  "workspace.updateRole": () => ({ memberId: "member-a", role: "admin" }),
+  "workspace.removeMember": () => ({ memberId: "member-a" }),
 };
 
 // The path names the Workspace, the guard checks the user's membership in it, and the session's active Workspace plays no part.

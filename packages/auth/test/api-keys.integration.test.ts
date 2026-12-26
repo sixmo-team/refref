@@ -635,6 +635,42 @@ describe("getAuth options", () => {
   });
 });
 
+describe("Serialized Workspace ownership", () => {
+  it("keeps exactly one owner when the other owner leaves concurrently with demotion", async () => {
+    const owner = await signUp(), peer = await signUp();
+    const workspaceId = await ownedWorkspaceId(owner.userId);
+    await auth.api.addMember({ body: { userId: peer.userId, organizationId: workspaceId, role: "owner" } });
+    const [target] = await db.select({ id: schema.workspaceMember.id }).from(schema.workspaceMember)
+      .where(and(eq(schema.workspaceMember.workspaceId, workspaceId), eq(schema.workspaceMember.userId, peer.userId)));
+    const [leave, demote] = await Promise.all([
+      auth.leaveWorkspace(owner.userId, workspaceId),
+      auth.editWorkspaceMember(peer.userId, workspaceId, target!.id, "member"),
+    ]);
+    expect([leave.status, demote].sort()).toEqual(leave.status === "left"
+      ? ["last_owner", "left"] : ["changed", "last_owner"]);
+    expect(await db.$count(schema.workspaceMember, and(eq(schema.workspaceMember.workspaceId, workspaceId),
+      eq(schema.workspaceMember.role, "owner")))).toBe(1);
+  });
+
+  it("uses current scope and role for every edit, including stale admin requests", async () => {
+    const owner = await signUp(), peer = await signUp();
+    const workspaceId = await ownedWorkspaceId(owner.userId);
+    await auth.api.addMember({ body: { userId: peer.userId, organizationId: workspaceId, role: "admin" } });
+    const members = await db.select().from(schema.workspaceMember).where(eq(schema.workspaceMember.workspaceId, workspaceId));
+    const adminId = members.find(row => row.userId === peer.userId)!.id;
+    const ownerId = members.find(row => row.userId === owner.userId)!.id;
+    expect(await auth.editWorkspaceMember(peer.userId, workspaceId, ownerId, null)).toBe("forbidden");
+    expect(await auth.editWorkspaceMember(peer.userId, workspaceId, adminId, "owner")).toBe("forbidden");
+    expect(await auth.editWorkspaceMember(peer.userId, await ownedWorkspaceId(peer.userId), adminId, null)).toBe("not_member");
+    expect(await auth.editWorkspaceMember(owner.userId, workspaceId, adminId, "member")).toBe("changed");
+    expect(await auth.editWorkspaceMember(peer.userId, workspaceId, adminId, "admin")).toBe("forbidden");
+    await auth.api.setActiveOrganization({ body: { organizationId: workspaceId }, headers: peer.headers });
+    expect(await auth.editWorkspaceMember(owner.userId, workspaceId, adminId, null)).toBe("changed");
+    const current = await auth.api.getSession({ headers: peer.headers });
+    expect(current?.session.activeOrganizationId).toBe(await ownedWorkspaceId(peer.userId));
+    expect(await memberships(owner.userId)).toEqual([{ workspaceId, role: "owner" }]);
+  });
+});
 describe("Workspace deletion", () => {
   it("rejects deleteOrganization and keeps the members and the active Workspace", async () => {
     const owner = await signUp();

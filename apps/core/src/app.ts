@@ -141,8 +141,8 @@ export async function buildApp(options: {
           (async (scope) => {
             await scope.register(consoleRoutes, {
               webhookTransport,
-              leaveWorkspace: (userId, workspaceId) =>
-                auth.leaveWorkspace(userId, workspaceId),
+              leaveWorkspace: auth.leaveWorkspace,
+              editWorkspaceMember: auth.editWorkspaceMember,
             });
           }),
       });

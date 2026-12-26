@@ -132,6 +132,7 @@ beforeAll(async () => {
       });
       await scope.register(consoleRoutes, {
         webhookTransport: { allowPrivateTargets: false, allowedOrigins: new Set<string>([]) },
+        editWorkspaceMember: () => Promise.reject(new Error("No route test changes membership.")),
         leaveWorkspace: () =>
           Promise.reject(new Error("No route test leaves a Workspace.")),
       });

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { noInput, text } from "./common";
+import { workspaceRoles } from "@refref/types";
+import { id, noInput, text } from "./common";
 
 /** Core's refusal of `workspace.leave` for the last owner of the Workspace. */
 export const lastOwnerLeaveMessage =
@@ -12,6 +13,14 @@ export const lastOwnerLeaveMessage =
  * own Workspace, or null when only the participant portal remains.
  */
 export const workspaceContracts = {
+  "workspace.updateRole": {
+    request: z.strictObject({ memberId: id, role: z.enum(workspaceRoles) }),
+    response: z.object({ memberId: id }),
+  },
+  "workspace.removeMember": {
+    request: z.strictObject({ memberId: id }),
+    response: z.object({ memberId: id }),
+  },
   "workspace.leave": {
     request: noInput,
     response: z.object({ workspaceId: text.nullable() }),

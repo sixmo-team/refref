@@ -58,6 +58,7 @@ import {
 } from "@refref/email-templates";
 import { partnerInstalled, partnerSchema, schema as coredbSchema, verifiedPerson, type DBType } from "@refref/coredb";
 import { isConsoleSignup } from "./admission.js";
+import { mayEditMember, singleRole } from "./member-role.js";
 import { createId, type EntityType } from "@refref/id";
 import {
   defaultWorkspaceName,
@@ -415,6 +416,8 @@ export type Auth = BetterAuthInstance<RefRefAuthOptions> & {
   /** Finish outstanding account mail before closing the database. */
   drainMail(): Promise<void>;
   enablePersonalWorkspace(userId: string): Promise<void>;
+  editWorkspaceMember(userId: string, workspaceId: string, memberId: string,
+    role: "member" | "admin" | "owner" | null): Promise<"changed" | "forbidden" | "not_member" | "last_owner">;
   /**
    * The member leaves a Workspace, with the cleanup of a removal. See
    * `leaveWorkspace` in `getAuth`.
@@ -611,6 +614,44 @@ export function getAuth(config: AuthConfig): Auth {
     return destination;
   }
 
+  type WorkspaceTx = Parameters<Parameters<DBType["transaction"]>[0]>[0];
+
+  // Every ownership change takes this lock before checking the actor, target
+  // and remaining owners. BA's public split read/write endpoints are disabled.
+  async function lockWorkspace(tx: WorkspaceTx, workspaceId: string) {
+    await tx.select({ id: schema.workspace.id }).from(schema.workspace)
+      .where(eq(schema.workspace.id, workspaceId)).for("update");
+  }
+
+  async function lastOwner(tx: WorkspaceTx, workspaceId: string) {
+    const { workspaceMember } = schema;
+    return (await tx.$count(workspaceMember, and(eq(workspaceMember.workspaceId, workspaceId),
+      eq(workspaceMember.role, "owner")))) === 1;
+  }
+
+  const editWorkspaceMember: Auth["editWorkspaceMember"] = async (userId, workspaceId, memberId, role) => {
+    const member = schema.workspaceMember;
+    const result = await db.transaction(async tx => {
+      await lockWorkspace(tx, workspaceId);
+      const scope = eq(member.workspaceId, workspaceId);
+      const [actor] = await tx.select({ role: member.role }).from(member)
+        .where(and(scope, eq(member.userId, userId)));
+      if (!actor) return "not_member" as const;
+      if (!(await verifiedPerson(tx, userId)) || (actor.role !== "admin" && actor.role !== "owner"))
+        return "forbidden" as const;
+      const target = and(scope, eq(member.id, memberId));
+      const [entry] = await tx.select({ userId: member.userId, role: member.role }).from(member).where(target);
+      if (!entry) return "not_member" as const;
+      if (!mayEditMember(actor.role, entry.role, role, entry.userId === userId)) return "forbidden" as const;
+      if (entry.role === "owner" && role !== "owner" && await lastOwner(tx, workspaceId)) return "last_owner" as const;
+      if (role === null) await tx.delete(member).where(target);
+      else await tx.update(member).set({ role }).where(target);
+      return { userId: entry.userId };
+    });
+    if (typeof result === "string") return result;
+    if (role === null) await memberGone(result.userId, workspaceId);
+    return "changed";
+  };
   /**
    * The member `userId` leaves the Workspace `workspaceId` with the cleanup
    * of a removal (`memberGone`). It refuses the last owner. The lock of the
@@ -621,27 +662,16 @@ export function getAuth(config: AuthConfig): Auth {
     userId: string,
     workspaceId: string,
   ): Promise<LeaveResult> {
-    const { workspace, workspaceMember } = schema;
+    const { workspaceMember } = schema;
     const left = await db.transaction(async (tx) => {
-      await tx
-        .select({ id: workspace.id })
-        .from(workspace)
-        .where(eq(workspace.id, workspaceId))
-        .for("update");
+      await lockWorkspace(tx, workspaceId);
       const ofWorkspace = eq(workspaceMember.workspaceId, workspaceId);
       const [member] = await tx
         .select({ role: workspaceMember.role })
         .from(workspaceMember)
         .where(and(ofWorkspace, eq(workspaceMember.userId, userId)));
       if (!member) return "not_member";
-      if (
-        member.role === "owner" &&
-        (await tx.$count(
-          workspaceMember,
-          and(ofWorkspace, eq(workspaceMember.role, "owner")),
-        )) === 1
-      )
-        return "last_owner";
+      if (member.role === "owner" && await lastOwner(tx, workspaceId)) return "last_owner";
       await tx
         .delete(workspaceMember)
         .where(and(ofWorkspace, eq(workspaceMember.userId, userId)));
@@ -785,7 +815,7 @@ export function getAuth(config: AuthConfig): Auth {
     // `/organization/leave`, so a member who left would keep sessions on
     // that Workspace. Core's `workspace.leave` route runs `leaveWorkspace`
     // instead.
-    disabledPaths: ["/organization/leave"],
+    disabledPaths: ["/organization/leave", "/organization/update-member-role", "/organization/remove-member"],
     // A failed social sign-in returns to the callback page of the auth app,
     // not to the error page of core.
     onAPIError: { errorURL: `${linkBaseURL}/callback` },
@@ -926,6 +956,10 @@ export function getAuth(config: AuthConfig): Auth {
           if (!safe) throw new APIError("BAD_REQUEST", { message: "Invalid callback destination." });
           if (safe !== target) (normalized[value === undefined ? "query" : "body"] ??= {})[key] = safe;
         }
+        // The BA UI submits single-choice roles as a one-item array. BA itself
+        // accepts mixed roles, which a RefRef Workspace cannot represent.
+        if (ctx.path === "/organization/invite-member" && !singleRole(ctx.body?.role))
+          throw new APIError("BAD_REQUEST", { message: "Choose one Workspace role." });
         if (ctx.path === "/sign-in/social") {
           const target = ctx.body?.newUserCallbackURL ?? ctx.body?.callbackURL;
           await addOAuthServerContext({ consoleSignup: isConsoleSignup(target, returns, linkBaseURL) });
@@ -1026,6 +1060,7 @@ export function getAuth(config: AuthConfig): Auth {
   const auth: Auth = Object.assign(instance, {
     drainMail,
     enablePersonalWorkspace,
+    editWorkspaceMember,
     leaveWorkspace,
   });
   return auth;

@@ -39,7 +39,7 @@ export { templateTermsInput } from "./program-templates";
 
 /**
  * Every Console operation, by name. The `project.getAll`, `project.create`,
- * `programTemplates.getAll`, and `workspace.leave` operations act on the
+ * `programTemplates.getAll`, and `workspace.*` operations act on the
  * Workspace of their path. Each other operation acts on the Project that its
  * route names.
  */
@@ -100,6 +100,8 @@ export const consoleRoutes = {
     path: `${workspacePath}/program-templates`,
   },
   "workspace.leave": { method: "POST", path: `${workspacePath}/leave` },
+  "workspace.updateRole": { method: "POST", path: `${workspacePath}/team/role` },
+  "workspace.removeMember": { method: "POST", path: `${workspacePath}/team/remove` },
   "project.get": { method: "GET", path: projectPath },
   "project.update": { method: "PATCH", path: projectPath },
   "project.updateMobileApp": {

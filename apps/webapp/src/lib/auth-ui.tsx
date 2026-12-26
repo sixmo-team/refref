@@ -46,8 +46,8 @@ export function AuthUI({ children }: { children: ReactNode }) {
         ?.slug,
   });
   const client = useMemo(
-    () => authUIClient((workspaceId) => openAfterLeave(router, workspaceId)),
-    [router],
+    () => authUIClient(workspaceId, next => openAfterLeave(router, next)),
+    [workspaceId, router],
   );
   const plugins = useMemo(
     () => [organizationPlugin({ ...organizationPluginOptions, slug })],
@@ -73,8 +73,10 @@ export function AuthUI({ children }: { children: ReactNode }) {
     },
     [router],
   );
+  if (workspaceId && !slug) return <p role="alert">Workspace no longer available.</p>;
   return (
     <AuthProvider
+      key={workspaceId}
       authClient={client}
       {...options}
       queryClient={queryClient}
@@ -96,10 +98,21 @@ export function AuthUI({ children }: { children: ReactNode }) {
  * Auth UI calls it with `throw: true`, so it returns the data and throws on
  * an error.
  */
-function authUIClient(open: (workspaceId: string | null) => void) {
+function authUIClient(expectedId: string, open: (workspaceId: string | null) => void) {
+  function scope(organizationId: string) {
+    if (!expectedId || expectedId !== organizationId) throw new Error("Workspace changed");
+    return expectedId;
+  }
+  const removeMember = async ({ organizationId, memberIdOrEmail }: { organizationId: string; memberIdOrEmail: string }) =>
+    consoleClient(scope(organizationId), "workspace.removeMember", { memberId: memberIdOrEmail });
+  const updateMemberRole = async (input: { organizationId: string; memberId: string; role: string | string[] }) => {
+    const role = Array.isArray(input.role) && input.role.length === 1 ? input.role[0] : input.role;
+    if (role !== "member" && role !== "admin" && role !== "owner") throw new Error("Choose one Workspace role");
+    return consoleClient(scope(input.organizationId), "workspace.updateRole", { memberId: input.memberId, role });
+  };
   const leave = async ({ organizationId }: { organizationId: string }) => {
     const { workspaceId } = await consoleClient(
-      organizationId,
+      scope(organizationId),
       "workspace.leave",
       {},
     );
@@ -107,8 +120,12 @@ function authUIClient(open: (workspaceId: string | null) => void) {
     return { workspaceId };
   };
   const organization = new Proxy(authClient.organization, {
-    get: (target, key, receiver) =>
-      key === "leave" ? leave : (Reflect.get(target, key, receiver) as unknown),
+    get(target, key, receiver) {
+      if (key === "leave") return leave;
+      if (key === "removeMember") return removeMember;
+      if (key === "updateMemberRole") return updateMemberRole;
+      return Reflect.get(target, key, receiver) as unknown;
+    },
   });
   return new Proxy(authClient, {
     get: (target, key, receiver) =>

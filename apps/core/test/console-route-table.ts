@@ -33,6 +33,8 @@ export interface ConsoleScope {
 const adminOnly: Record<ConsoleOperation, boolean> = {
   // Every member can leave; the service refuses the last owner.
   "workspace.leave": false,
+  "workspace.updateRole": true,
+  "workspace.removeMember": true,
   "project.getAll": false,
   "programTemplates.getAll": false,
   "project.create": true,

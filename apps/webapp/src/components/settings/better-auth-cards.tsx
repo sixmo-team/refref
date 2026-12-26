@@ -4,6 +4,7 @@ import { OrganizationProfile } from "@refref/ui/components/auth/organization/org
 import { ChangeEmail } from "@refref/ui/components/auth/settings/account/change-email";
 import { UserProfile } from "@refref/ui/components/auth/settings/account/user-profile";
 import { AuthUI } from "../../lib/auth-ui";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 
 /**
  * The Better Auth UI cards of the settings pages, with their provider. The
@@ -31,11 +32,12 @@ export function WorkspaceGeneralCards() {
  * manage.
  */
 export function WorkspaceMembersCards() {
+  const admin = useIsWorkspaceAdmin();
   return (
     <AuthUI>
       <div className="flex flex-col gap-6">
         <OrganizationMembers />
-        <OrganizationInvitations />
+        {admin && <OrganizationInvitations />}
       </div>
     </AuthUI>
   );
