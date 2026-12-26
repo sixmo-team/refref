@@ -96,7 +96,7 @@ export function AuthUI({ children }: { children: ReactNode }) {
  * Auth UI calls it with `throw: true`, so it returns the data and throws on
  * an error.
  */
-function authUIClient(open: (workspaceId: string) => void) {
+function authUIClient(open: (workspaceId: string | null) => void) {
   const leave = async ({ organizationId }: { organizationId: string }) => {
     const { workspaceId } = await consoleClient(
       organizationId,

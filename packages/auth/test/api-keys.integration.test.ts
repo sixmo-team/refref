@@ -149,6 +149,20 @@ async function ownedWorkspaceId(userId: string) {
 }
 
 describe("Workspace slugs", () => {
+  it("does not grant a Workspace to a portal password registration or repair one after verification", async () => {
+    const email = nextEmail();
+    const server = createAuth({ appURL: webappURL });
+    const response = await post(server, "/sign-up/email", { email, password, name: "Partner",
+      callbackURL: `${webappURL}/participant-portal/join/paid_1` });
+    expect(response.status).toBe(200);
+    const { user } = await response.json() as { user: { id: string } };
+    expect(await memberships(user.id)).toEqual([]);
+    await server.drainMail();
+    await verifyEmail(email, server);
+    expect((await signIn(email, server)).ok).toBe(true);
+    expect(await memberships(user.id)).toEqual([]);
+    expect(await memberships((await signUp()).userId)).toEqual([{ workspaceId: expect.any(String), role: "owner" }]);
+  });
   it("accepts a former reserved segment, since no URL uses the slug", async () => {
     const owner = await signUp();
     const created = await auth.api.createOrganization({
@@ -842,6 +856,32 @@ describe("methodMatrix: native magic links", () => {
     expect(rejected.origin + rejected.pathname).toBe(clean);
     expect(rejected.searchParams.has("email")).toBe(false);
     expect(session(replay)).toBe(false);
+  });
+  it("keeps a portal signup without a personal Workspace through list, login and leaving a team", async () => {
+    const email = nextEmail();
+    const server = instance();
+    const portal = `${webappURL}/participant-portal/join/signup_1`;
+    const response = await verify(server, await send(server, email, portal));
+    expect(response.headers.get("location")).toBe(portal);
+    expect(session(response)).toBe(true);
+    const [user] = await db.select().from(schema.user).where(eq(schema.user.email, email));
+    const id = user!.id;
+    expect(await memberships(id)).toEqual([]);
+    const other = instance();
+    const again = await verify(other, await send(other, email));
+    const headers = { cookie: again.headers.getSetCookie().map(c => c.split(";")[0]).join("; ") };
+    const { baseURL } = await other.$context;
+    const list = () => other.handler(new Request(`${baseURL}/organization/list`, { headers }));
+    expect(await (await list()).json()).toEqual([]);
+    expect((await post(other, "/organization/create", { name: "Blocked", slug: "blocked-portal" }, authAppURL, headers)).status).toBe(403);
+    const owner = await signUp();
+    const workspaceId = await ownedWorkspaceId(owner.userId);
+    await db.insert(schema.workspaceMember).values({ workspaceId, userId: id, role: "member" });
+    expect(await other.leaveWorkspace(id, workspaceId)).toEqual({ status: "left", workspaceId: null });
+    expect(await (await list()).json()).toEqual([]);
+    await Promise.all([other.enablePersonalWorkspace(id), server.enablePersonalWorkspace(id)]);
+    expect(await memberships(id)).toEqual([{ workspaceId: expect.any(String), role: "owner" }]);
+    expect((await memberships(id))[0]!.workspaceId).not.toBe(workspaceId);
   });
   it("rejects expired links across instances without creating the account", async () => {
     const email = nextEmail();

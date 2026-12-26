@@ -82,6 +82,22 @@ export default async function authRoutes(
   };
   const sessionOf = (cookie: string | undefined) =>
     auth.api.getSession({ headers: new Headers({ cookie: cookie ?? "" }) });
+  fastify.post("/api/auth/refref/personal-workspace", async (request, reply) => {
+    reply.header("cache-control", privateNoStore);
+    if (!consoleOrigins.includes(request.headers.origin ?? ""))
+      return reply.code(403).send({ message: "Origin not allowed." });
+    const session = await sessionOf(request.headers.cookie);
+    if (!session) return reply.code(401).send({ message: "Sign in again." });
+    // Never take a target identity or a role from the request.
+    try {
+      await auth.enablePersonalWorkspace(session.user.id);
+      return reply.code(204).send();
+    } catch (error) {
+      if (error instanceof Error && "statusCode" in error && error.statusCode === 403)
+        return reply.code(403).send({ message: "Verified person required." });
+      throw error;
+    }
+  });
   // BA slices after reading a bounded set. Read only the fields of the
   // management view and check membership again for every page.
   const inventoryQuery = z.strictObject({

@@ -66,6 +66,10 @@ export const purchaseScope = partner.table("purchase_scope", {
     foreignColumns: [native.participant.projectId, native.participant.id] }).onDelete("restrict"),
 ]);
 
+export const consoleAdmission = partner.table("console_admission", {
+  userId: text("user_id").primaryKey().references(() => native.user.id, { onDelete: "cascade" }),
+  enabled: boolean("enabled").notNull(),
+});
 export const accountState = partner.table("account_state", {
   userId: person("user_id").primaryKey(),
   banned: boolean("banned"),

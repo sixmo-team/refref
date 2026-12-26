@@ -60,7 +60,8 @@ export const activeWorkspaceQuery = queryOptions({
  * has the left Workspace, and opens the Workspace that core moved the
  * session to: the user's own one.
  */
-export function openAfterLeave(router: AnyRouter, workspaceId: string) {
+export function openAfterLeave(router: AnyRouter, workspaceId: string | null) {
   queryClient.removeQueries({ queryKey: activeWorkspaceQuery.queryKey });
-  void router.navigate({ to: "/$workspaceId", params: { workspaceId } });
+  if (workspaceId === null) void router.navigate({ href: "/participant-portal", replace: true });
+  else void router.navigate({ to: "/$workspaceId", params: { workspaceId } });
 }

@@ -9,6 +9,8 @@ import {
   APIError,
   createAuthMiddleware,
   getSessionFromCtx,
+  addOAuthServerContext,
+  getOAuthState,
 } from "better-auth/api";
 import { apiKey } from "@better-auth/api-key";
 import { createAccessControl } from "better-auth/plugins/access";
@@ -45,7 +47,8 @@ import {
   renderMagicLinkEmail,
   renderPasswordResetEmail,
 } from "@refref/email-templates";
-import { schema as coredbSchema, verifiedPerson, type DBType } from "@refref/coredb";
+import { partnerInstalled, partnerSchema, schema as coredbSchema, verifiedPerson, type DBType } from "@refref/coredb";
+import { isConsoleSignup } from "./admission.js";
 import { createId, type EntityType } from "@refref/id";
 import {
   defaultWorkspaceName,
@@ -402,6 +405,7 @@ type RefRefAuthOptions = Omit<BetterAuthOptions, "plugins" | "user"> & {
 export type Auth = BetterAuthInstance<RefRefAuthOptions> & {
   /** Finish outstanding account mail before closing the database. */
   drainMail(): Promise<void>;
+  enablePersonalWorkspace(userId: string): Promise<void>;
   /**
    * The member leaves a Workspace, with the cleanup of a removal. See
    * `leaveWorkspace` in `getAuth`.
@@ -414,10 +418,19 @@ export type Auth = BetterAuthInstance<RefRefAuthOptions> & {
  * move to, or why the user did not leave.
  */
 export type LeaveResult =
-  | { status: "left"; workspaceId: string }
+  | { status: "left"; workspaceId: string | null }
   | { status: "last_owner" }
   | { status: "not_member" };
 
+// Only native-only installations predate the admission ledger. In an upgraded
+// database, absent admission MUST NOT recreate an owner after a portal login.
+export async function canProvision(db: Pick<DBType, "select" | "execute">, userId: string): Promise<boolean> {
+  if (!(await partnerInstalled(db))) return true;
+  const { consoleAdmission } = partnerSchema;
+  const [row] = await db.select({ enabled: consoleAdmission.enabled }).from(consoleAdmission)
+    .where(eq(consoleAdmission.userId, userId));
+  return row?.enabled === true;
+}
 /**
  * Creates a Better Auth instance with the provided configuration
  */
@@ -517,7 +530,7 @@ export function getAuth(config: AuthConfig): Auth {
     return queued(() =>
       db.transaction(async (tx) => {
         await lockUser(tx, userId);
-        if (await hasMembership(tx, userId)) return;
+        if (!(await canProvision(tx, userId)) || await hasMembership(tx, userId)) return;
         const user = await userNames(tx, userId);
         const organization = await createOwnedWorkspace(userId, user);
         logger?.info("Created a personal Workspace", {
@@ -528,13 +541,22 @@ export function getAuth(config: AuthConfig): Auth {
     );
   }
 
+  async function enablePersonalWorkspace(userId: string) {
+    if (!(await verifiedPerson(db, userId)))
+      throw new APIError("FORBIDDEN", { message: "Verified person required." });
+    if (await partnerInstalled(db)) {
+      const { consoleAdmission } = partnerSchema;
+      await db.insert(consoleAdmission).values({ userId, enabled: true })
+        .onConflictDoUpdate({ target: consoleAdmission.userId, set: { enabled: true } });
+    }
+    await ensureDefaultOrganization(userId);
+  }
   /**
    * The cleanup after the member `userId` left, or was removed from, the
    * Workspace `workspaceId`: the move of each session of the user with that
    * Workspace active, and of the last-used Workspace, to the user's own
    * Workspace: the oldest one that the user owns, else the oldest
-   * membership. A user left with no membership gets a new personal
-   * Workspace first. Returns that Workspace.
+   * membership. Without personal admission, the last leave clears both IDs.
    */
   async function memberGone(userId: string, workspaceId: string) {
     const { workspaceMember, session, user } = schema;
@@ -556,11 +578,11 @@ export function getAuth(config: AuthConfig): Auth {
       await ensureDefaultOrganization(userId);
       own = await ownWorkspace();
     }
-    if (!own) throw new Error(`No Workspace for user ${userId}`);
+    const destination = own ?? null;
     await Promise.all([
       db
         .update(session)
-        .set({ activeOrganizationId: own })
+        .set({ activeOrganizationId: destination })
         .where(
           and(
             eq(session.userId, userId),
@@ -569,7 +591,7 @@ export function getAuth(config: AuthConfig): Auth {
         ),
       db
         .update(user)
-        .set({ lastActiveOrganizationId: own })
+        .set({ lastActiveOrganizationId: destination })
         .where(
           and(
             eq(user.id, userId),
@@ -577,7 +599,7 @@ export function getAuth(config: AuthConfig): Auth {
           ),
         ),
     ]);
-    return own;
+    return destination;
   }
 
   /**
@@ -776,6 +798,7 @@ export function getAuth(config: AuthConfig): Auth {
         // A Project blocks the deletion of its Workspace, and the Better
         // Auth delete is not atomic. This rejects it before any change.
         disableOrganizationDeletion: true,
+        allowUserToCreateOrganization: (user) => canProvision(db, user.id),
         // Only a verified email accepts, rejects, or reads an invitation.
         // Sign-up verifies the email, so the invited address is proven
         // before it joins.
@@ -894,6 +917,10 @@ export function getAuth(config: AuthConfig): Auth {
           if (!safe) throw new APIError("BAD_REQUEST", { message: "Invalid callback destination." });
           if (safe !== target) (normalized[value === undefined ? "query" : "body"] ??= {})[key] = safe;
         }
+        if (ctx.path === "/sign-in/social") {
+          const target = ctx.body?.newUserCallbackURL ?? ctx.body?.callbackURL;
+          await addOAuthServerContext({ consoleSignup: isConsoleSignup(target, returns, linkBaseURL) });
+        }
         // Each Console page load lists the Workspaces of the session, so the
         // list also repairs a signed-in user without a Workspace, such as
         // after a failed repair at sign-in.
@@ -934,7 +961,20 @@ export function getAuth(config: AuthConfig): Auth {
             if (disableSignUp)
               throw new APIError("FORBIDDEN", { message: "Registration is closed." });
           },
-          after: async (user) => {
+          after: async (user, ctx) => {
+            // Only account creation establishes this preference. An existing
+            // person following a join or Console link keeps the original choice.
+            if (await partnerInstalled(db)) {
+              let enabled = false;
+              if (ctx?.path === "/sign-up/email") {
+                enabled = isConsoleSignup(ctx.body?.callbackURL ?? "/callback", returns, linkBaseURL);
+              } else if (ctx?.path === "/magic-link/verify") {
+                enabled = isConsoleSignup(ctx.query?.newUserCallbackURL ?? ctx.query?.callbackURL, returns, linkBaseURL);
+              } else if (ctx?.path?.startsWith("/callback/")) {
+                enabled = (await getOAuthState())?.serverContext?.consoleSignup === true;
+              }
+              await db.insert(partnerSchema.consoleAdmission).values({ userId: user.id, enabled }).onConflictDoNothing();
+            }
             // Better Auth runs this hook after the user row commits. A failure
             // fails the sign-up; the next session creation repairs the user.
             try {
@@ -977,6 +1017,7 @@ export function getAuth(config: AuthConfig): Auth {
   }) as unknown as BetterAuthInstance<RefRefAuthOptions>;
   const auth: Auth = Object.assign(instance, {
     drainMail,
+    enablePersonalWorkspace,
     leaveWorkspace,
   });
   return auth;

@@ -430,7 +430,7 @@ describe("Console root", () => {
       expect(router.state.location.pathname).toBe("/no-workspace"),
     );
     await waitFor(() =>
-      expect(text()).toContain("Your Workspace is not ready"),
+      expect(text()).toContain("Create personal Workspace"),
     );
     expect(consoleRequests()).toEqual([]);
   });

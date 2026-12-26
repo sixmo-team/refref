@@ -9,11 +9,11 @@ export const lastOwnerLeaveMessage =
  * The signed-in member leaves the Workspace of the path, with the cleanup of
  * a removal. The last owner cannot leave (409 `CONFLICT`). Each session of
  * the user that had the Workspace active moves to `workspaceId`, the user's
- * own Workspace, which the Console opens next.
+ * own Workspace, or null when only the participant portal remains.
  */
 export const workspaceContracts = {
   "workspace.leave": {
     request: noInput,
-    response: z.object({ workspaceId: text }),
+    response: z.object({ workspaceId: text.nullable() }),
   },
 };
