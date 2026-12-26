@@ -54,6 +54,7 @@ export function ReferralsTab({
   programName,
   nameOf,
   purchasesComplete,
+  rewardsComplete,
 }: {
   projectId: string;
   /** With one Program, the Program column repeats one name. */
@@ -69,6 +70,7 @@ export function ReferralsTab({
   programName: (programId: string) => string;
   nameOf: (participantId: string) => string;
   purchasesComplete: boolean;
+  rewardsComplete: boolean;
 }) {
   const workspaceId = useUrlWorkspaceId();
   const columns = useMemo(
@@ -129,7 +131,7 @@ export function ReferralsTab({
       ),
       referralColumn.text(
         "reward",
-        "Their reward",
+        rewardsComplete ? "Their reward" : "Their reward (loaded)",
         (row) => {
           const earned = rewards.filter(
             (reward) =>
@@ -143,7 +145,7 @@ export function ReferralsTab({
             secondary:
               earned.length > 0
                 ? `${formatCount(earned.length)} earned`
-                : "No reward yet",
+                : rewardsComplete ? "No reward yet" : "No reward loaded",
           };
         },
         { align: "end" },
@@ -160,6 +162,7 @@ export function ReferralsTab({
       rewards,
       programName,
       purchasesComplete,
+      rewardsComplete,
     ],
   );
   const columnView = useColumnVisibility("customer.referrals");
@@ -202,11 +205,7 @@ export function ReferralsTab({
       ) : (
         <DataPanel
           title={`Who did ${shortName} refer?`}
-          description={
-            referrals.length >= 100
-              ? "The 100 newest referrals."
-              : "Every referral that names them as the referrer."
-          }
+          description={`${formatCount(referrals.length)} outgoing referrals loaded, newest first.`}
           actions={
             <ColumnPicker
               table={table}

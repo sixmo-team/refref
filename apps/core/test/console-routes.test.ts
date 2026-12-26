@@ -131,7 +131,7 @@ beforeAll(async () => {
         };
       });
       await scope.register(consoleRoutes, {
-        webhookTransport: { allowPrivateTargets: false },
+        webhookTransport: { allowPrivateTargets: false, allowedOrigins: new Set<string>([]) },
         leaveWorkspace: () =>
           Promise.reject(new Error("No route test leaves a Workspace.")),
       });
@@ -224,6 +224,46 @@ describe("Console routes", () => {
         referrals: [],
         events: [],
       },
+    },
+    {
+      operation: "events.diagnosis" as const,
+      service: referral.diagnoseManagedEvent,
+      request: { eventId: "event-a", beforeId: "evaluation-a" },
+      projectId: projectA.id,
+      input: {
+        projectId: projectA.id,
+        eventId: "event-a",
+        beforeId: "evaluation-a",
+      },
+      result: {
+        event: {
+          id: "event-a",
+          type: "signup",
+          occurredAt: at,
+          receivedAt: at,
+          processingState: "complete",
+          processingReason: null,
+          attemptCount: 1,
+          nextAttemptAt: at,
+        },
+        evidence: "stored_event_and_accounting",
+        attribution: [],
+        evaluations: [],
+        evaluationsLimit: 100,
+        limitations: [],
+      },
+    },
+    {
+      operation: "webhooks.attempts" as const,
+      service: referral.listWebhookAttempts,
+      request: { deliveryId: "delivery-a", beforeId: "attempt-a" },
+      projectId: projectA.id,
+      input: {
+        projectId: projectA.id,
+        deliveryId: "delivery-a",
+        beforeId: "attempt-a",
+      },
+      result: [],
     },
     // The enroll form names the participant by the tenant's (kind,
     // externalId); the service resolves it or creates it.
@@ -471,6 +511,22 @@ describe("Console routes", () => {
       error: { code: "VALIDATION_ERROR" },
     });
     expect(referral.enrollParticipant).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["events.diagnosis", { eventId: "event-a" }],
+    ["webhooks.attempts", { deliveryId: "delivery-a" }],
+  ] as const)("rejects an empty cursor for %s", async (operation, subject) => {
+    const response = await send(operation, { ...subject, beforeId: "" });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      error: {
+        code: "VALIDATION_ERROR",
+        details: expect.arrayContaining([
+          expect.objectContaining({ path: "beforeId" }),
+        ]),
+      },
+    });
   });
 
   it("refuse a participant list of a retired kind", async () => {

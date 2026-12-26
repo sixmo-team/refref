@@ -1,5 +1,6 @@
 import {
   queryOptions,
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -89,6 +90,55 @@ export function useConsoleQuery<Operation extends ConsoleOperation>(
   return useQuery({
     ...consoleQuery(workspaceId, operation, input, projectId),
     ...options,
+  });
+}
+
+/**
+ * Cursor reads share the usual invalidation prefix, but not the cache of a
+ * single page. A customer preview already has the first 100 rows: wait for
+ * "Load more" to fetch the first continuation, then refresh it normally.
+ */
+export function useConsoleHistory<
+  Operation extends
+    | "events.diagnosis"
+    | "webhooks.attempts"
+    | "events.getAll"
+    | "referrals.getAll",
+>(
+  operation: Operation,
+  input: ConsoleRequest<Operation>,
+  projectId: string,
+  preview?: readonly { id: string }[],
+) {
+  const workspaceId = useUrlWorkspaceId();
+  const beforeId = preview?.at(-1)?.id;
+  return useInfiniteQuery({
+    queryKey: [
+      "console",
+      workspaceId,
+      operation,
+      { projectId, input },
+      "history",
+      beforeId,
+    ],
+    queryFn: ({ pageParam }) =>
+      consoleClient(
+        workspaceId,
+        operation,
+        { ...input, beforeId: pageParam },
+        projectId,
+      ),
+    initialPageParam: beforeId,
+    getNextPageParam: (page) => {
+      if ("evaluations" in page)
+        return page.evaluations.length === page.evaluationsLimit
+          ? page.evaluations.at(-1)?.id
+          : undefined;
+      const limit = operation === "webhooks.attempts" ? 100 : 50;
+      return page.length === limit ? page.at(-1)?.id : undefined;
+    },
+    enabled: (query) => Boolean(workspaceId && (!preview || query.state.data)),
+    gcTime: 0,
   });
 }
 

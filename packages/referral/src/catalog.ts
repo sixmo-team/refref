@@ -90,6 +90,7 @@ import {
 import { getPublicReward, listPublicRewards } from "./delivery.js";
 import {
   listPublicWebhookEndpoints,
+  listWebhookAttempts,
   listWebhookDeliveries,
   subscribeWebhookEndpoint,
   unsubscribeWebhookEndpoint,
@@ -512,7 +513,8 @@ export const catalogOperations: readonly CatalogOperation[] = [
   // Referrals and Events
   {
     name: "listReferrals",
-    description: "List the referrals of a Project, newest first, 50 per page.",
+    description:
+      "List referrals newest first, 50 per page. Filter by referrerParticipantId to continue the outgoing referrals of a participant. With this filter use the last referral ID as beforeId instead of an offset.",
     access: "read",
     permissions: [["referrals", "read"]],
     api: { method: "GET", path: "/referrals", result: "data" },
@@ -554,7 +556,7 @@ export const catalogOperations: readonly CatalogOperation[] = [
   {
     name: "listEvents",
     description:
-      "List the Events of a Project, newest first, 50 per page, with their processing state. `diagnoseEvent` explains one Event.",
+      "List the Events of a Project, newest first, 50 per page, with their processing state. Filter by participantId to continue a participant's Events. With this filter use the last Event ID as beforeId instead of an offset. `diagnoseEvent` explains one Event.",
     access: "read",
     permissions: [["referrals", "read"]],
     api: { method: "GET", path: "/events", result: "data" },
@@ -571,7 +573,7 @@ export const catalogOperations: readonly CatalogOperation[] = [
   {
     name: "diagnoseEvent",
     description:
-      "Explain an Event: processing, attribution decision, and reward evaluations. A pending Event is not yet decided; an earned Reward is not yet a delivered Reward.",
+      "Explain an Event: processing, attribution decision, and up to 100 reward evaluations, newest first. After a full page, use its last evaluation ID as beforeId for this Event until a page has fewer than 100. A pending Event is not yet decided; an earned Reward is not yet a delivered Reward.",
     access: "read",
     permissions: [["referrals", "read"]],
     api: { method: "GET", path: "/events/:eventId/diagnosis", result: "data" },
@@ -676,10 +678,24 @@ export const catalogOperations: readonly CatalogOperation[] = [
     api: { method: "GET", path: "/webhook-deliveries", result: "data" },
     ...consoleRead("webhooks.deliveries", listWebhookDeliveries),
   },
+  {
+    name: "listWebhookAttempts",
+    description:
+      "List attempts of one delivery including earlier replays, newest first. After a full page, use its last attempt ID as beforeId for this delivery until a page has fewer than 100. Reading attempts sends nothing.",
+    access: "read",
+    permissions: [["webhooks", "read"]],
+    api: {
+      method: "GET",
+      path: "/webhook-deliveries/:deliveryId/attempts",
+      result: "data",
+    },
+    ...consoleRead("webhooks.attempts", listWebhookAttempts),
+  },
 ];
 
 /** For a caller that runs no operation that sends a webhook. */
 export const noWebhookTransport: WebhookTransport = {
+  allowedOrigins: new Set<string>(),
   allowPrivateTargets: false,
 };
 

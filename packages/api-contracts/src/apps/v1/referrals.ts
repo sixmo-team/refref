@@ -10,6 +10,7 @@ import {
   byId,
   type ConsoleContract,
   consoleDateSchema as date,
+  id,
   nullableText,
   page,
   projectRecord,
@@ -50,7 +51,14 @@ export const referral = z.object({
 });
 
 export const referralContracts = {
-  "referrals.getAll": { request: page, response: z.array(referral) },
+  // Continue a referrer's preview with the last outgoing referral ID.
+  "referrals.getAll": {
+    request: page.extend({
+      referrerParticipantId: id.optional(),
+      beforeId: id.optional(),
+    }),
+    response: z.array(referral),
+  },
   "referrals.getById": { request: byId, response: referral },
   // The operation of POST /v1/referrals.
   "referrals.record": {

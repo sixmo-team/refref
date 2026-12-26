@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useMemo,
   useState,
   type ComponentProps,
   type ReactNode,
@@ -56,6 +57,7 @@ import { nonCashLabel } from "../../../../../../lib/reward-rows";
 import { moneyText } from "../../../../../../components/customer-profile-parts";
 import {
   projectHref,
+  useConsoleHistory,
   useConsoleQuery,
   useUrlWorkspaceId,
 } from "../../../../../../lib/console";
@@ -149,6 +151,31 @@ function CustomerPage() {
   const tab = search.tab ?? "overview";
   const isAdmin = useIsWorkspaceAdmin() === true;
   const detail = useConsoleQuery("participants.getById", { id }, projectId);
+  const events = useConsoleHistory(
+    "events.getAll",
+    { participantId: id, offset: 0 },
+    projectId,
+    detail.data?.events ?? [],
+  );
+  const referrals = useConsoleHistory(
+    "referrals.getAll",
+    { referrerParticipantId: id, offset: 0 },
+    projectId,
+    detail.data?.referrals ?? [],
+  );
+  const data = useMemo(() => {
+    const preview = detail.data;
+    if (!preview) return;
+    return {
+      ...preview,
+      events: events.data
+        ? preview.events.concat(...events.data.pages)
+        : preview.events,
+      referrals: referrals.data
+        ? preview.referrals.concat(...referrals.data.pages)
+        : preview.referrals,
+    };
+  }, [detail.data, events.data, referrals.data]);
   useRecordTitle(
     detail.data ? displayNameOf(detail.data.participant) : undefined,
   );
@@ -165,14 +192,34 @@ function CustomerPage() {
   // After the detail, so the first request already names the referees.
   const purchaseTotals = usePurchaseTotals(
     projectId,
-    detail.data
-      ? [id, ...detail.data.referrals.map((r) => r.refereeParticipantId)]
-      : [],
+    data ? [id, ...data.referrals.map((r) => r.refereeParticipantId)] : [],
   );
 
-  if (detail.isPending) return <PageSkeleton />;
   if (detail.error) throw detail.error;
-  const data = detail.data;
+  if (!data) return <PageSkeleton />;
+  const moreEvents = events.data ? events.hasNextPage : data.events.length === 100;
+  const moreReferrals = referrals.data
+    ? referrals.hasNextPage
+    : data.referrals.length === 100;
+  const loadReferrals = (
+    <>
+      {referrals.error && (
+        <p role="alert" className="text-danger text-[12px]">
+          {referrals.error.message}
+        </p>
+      )}
+      {moreReferrals && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={referrals.isFetching}
+          onClick={() => void referrals.fetchNextPage({ cancelRefetch: false })}
+        >
+          Load more referrals
+        </Button>
+      )}
+    </>
+  );
   const customer = data.participant;
   const people = new Map(directory.rows.map((row) => [row.id, row]));
   const programById = new Map((programs.data ?? []).map((p) => [p.id, p]));
@@ -366,7 +413,7 @@ function CustomerPage() {
             label: "Referred",
             icon: <UserPlus />,
             accent: "chart-1",
-            value: formatCount(referralCount),
+            value: `${formatCount(referralCount)}${!own && moreReferrals ? "+" : ""}`,
             detail:
               referralCount === 0
                 ? "No referrals yet"
@@ -415,10 +462,10 @@ function CustomerPage() {
                 "referrals",
                 "Referrals",
                 data.referrals.length,
-                referralCount > data.referrals.length,
+                moreReferrals,
               ],
               ["rewards", "Rewards", rewards.length, !rewardsComplete],
-              ["activity", "Activity", timeline.length, false],
+              ["activity", "Activity", timeline.length, moreEvents || moreReferrals || !rewardsComplete],
             ] as const
           ).map(([value, label, count, more]) => (
             <TabsTrigger key={value} value={value} className="px-2 text-[13px]">
@@ -481,7 +528,9 @@ function CustomerPage() {
             programName={programName}
             nameOf={nameOf}
             purchasesComplete={purchasesComplete}
+            rewardsComplete={rewardsComplete}
           />
+          {loadReferrals}
         </Suspense>
       )}
 
@@ -510,10 +559,30 @@ function CustomerPage() {
             projectId={projectId}
             nameOf={nameOf}
           />
-          <p className="text-muted-foreground border-t px-3 py-2 text-[11px]">
-            Shows the 100 newest events and referrals. Link visits are not in
-            the timeline yet.
-          </p>
+          <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
+            <p role="status" className="text-muted-foreground text-[11px]">
+              Loaded {formatCount(data.events.length)} events and{" "}
+              {formatCount(data.referrals.length)} outgoing referrals.{" "}
+              {!rewardsComplete && "Only the newest loaded rewards are shown. "}
+              Link visits are not in the timeline yet.
+            </p>
+            {events.error && (
+              <p role="alert" className="text-danger text-[12px]">
+                {events.error.message}
+              </p>
+            )}
+            {moreEvents && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={events.isFetching}
+                onClick={() => void events.fetchNextPage({ cancelRefetch: false })}
+              >
+                Load more events
+              </Button>
+            )}
+            {loadReferrals}
+          </div>
         </Card>
       )}
     </div>

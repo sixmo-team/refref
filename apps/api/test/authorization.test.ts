@@ -174,6 +174,11 @@ describe("API tenant authorization", () => {
     ["GET", rulesOf("program-a"), { programs: ["write"] }],
     ["POST", "/v1/track/events", { participants: ["read"] }],
     ["GET", "/v1/participants?projectId=project-a", { programs: ["read"] }],
+    [
+      "GET",
+      "/v1/webhook-deliveries/delivery-a/attempts?projectId=project-a&beforeId=attempt-a",
+      { referrals: ["read"] },
+    ],
     ["POST", "/v1/programs", { programs: ["read"] }],
     // A participant comes with its referrals and Events.
     [

@@ -124,13 +124,14 @@ async function projectFacts(db: DBType, p: TenantProject) {
     kind: "individual" as const,
     externalId: p.refereeExternalId,
   };
+  const allowedOrigins = new Set([`https://${p.key}.example.com`]);
   // An endpoint before the signup, so its earned Reward has a delivery.
   const endpoint = await accepted(
     db,
     createWebhookEndpoint(
       principal,
       { projectId: p.projectId, url: `https://${p.key}.example.com/refref` },
-      { allowPrivateTargets: false },
+      { allowPrivateTargets: false, allowedOrigins },
     ),
   );
   // An automation app's subscription.
@@ -143,7 +144,7 @@ async function projectFacts(db: DBType, p: TenantProject) {
         url: `https://${p.key}.example.com/automation`,
         eventTypes: ["referral.created"],
       },
-      { allowPrivateTargets: false },
+      { allowPrivateTargets: false, allowedOrigins },
     ),
   );
   const unit = await accepted(
@@ -190,6 +191,7 @@ async function projectFacts(db: DBType, p: TenantProject) {
   // and no Reward is fulfilled.
   await processWebhookBatch(db, {
     allowPrivateTargets: false,
+    allowedOrigins,
     resolve: () => Promise.resolve(["93.184.216.34"]),
     send: () => Promise.resolve(500),
   });

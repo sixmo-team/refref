@@ -108,9 +108,9 @@ export const webhookContracts = {
     }),
     response: z.array(delivery),
   },
-  // The attempts of one delivery, newest first.
+  // Up to 100 attempts, newest first. Continue from the last attempt.
   "webhooks.attempts": {
-    request: z.strictObject({ deliveryId: id }),
+    request: z.strictObject({ deliveryId: id, beforeId: id.optional() }),
     response: z.array(attempt),
   },
   // Replays a delivery: it starts again with a new retry window.

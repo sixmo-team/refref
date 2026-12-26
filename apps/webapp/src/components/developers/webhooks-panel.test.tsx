@@ -120,7 +120,7 @@ const delivery = (id: string, state: string) => ({
 
 const projectPath = "/apps/v1/workspaces/ws_a/projects/prj_acme";
 /** Core: a handler for each `METHOD path` of the test; it returns the body. */
-let core: Record<string, (body: unknown) => unknown> = {};
+let core: Record<string, (body: unknown, url: URL) => unknown> = {};
 const urlOf = (input: URL | RequestInfo) =>
   new URL(input instanceof Request ? input.url : input);
 const fetch = vi.fn((input: URL | RequestInfo, init?: RequestInit) => {
@@ -130,7 +130,7 @@ const fetch = vi.fn((input: URL | RequestInfo, init?: RequestInit) => {
     typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
   return Promise.resolve(
     handler
-      ? new Response(JSON.stringify(handler(body)), { status: 200 })
+      ? new Response(JSON.stringify(handler(body, url)), { status: 200 })
       : new Response(
           JSON.stringify({
             error: { code: "NOT_FOUND", message: "Not found." },
@@ -402,6 +402,37 @@ describe("Webhooks", () => {
     await waitFor(() => expect(text()).toContain("812 ms"));
     expect(text()).toContain("The endpoint did not answer in time.");
     expect(text()).toContain("95 ms");
+  });
+
+  it.each([100, 101])("reads all %i attempts without a replay", async (count) => {
+    member.role = "member";
+    const route = `GET ${projectPath}/webhook-deliveries/delivery-ok/attempts`;
+    const rows = Array.from({ length: count }, (_, index) => ({
+      id: `attempt-${200 - index}`,
+      deliveryId: "delivery-ok",
+      attemptedAt: at,
+      durationMs: 2000 + index,
+      statusCode: 204,
+      error: null,
+    }));
+    core[route] = (_, url) =>
+      url.searchParams.get("beforeId") === "attempt-101"
+        ? rows.slice(100)
+        : rows.slice(0, 100);
+    await open("/ws_a/prj_acme/developers?tab=webhooks");
+    await waitFor(() => expect(text()).toContain("event-delivery-ok"));
+    click(find("button[aria-label='Attempts of reward.earned delivery delivery-ok']"));
+    await waitFor(() => expect(text()).toContain("Load more attempts"));
+    expect(requests(route).map((request) => request.query)).toEqual([{}]);
+    click(find("button", "Load more attempts"));
+    await waitFor(() => expect(text()).not.toContain("Load more attempts"));
+    expect(requests(route).at(-1)?.query).toEqual({ beforeId: "attempt-101" });
+    expect(all("[role='dialog'] tbody tr")).toHaveLength(count);
+    expect(text()).toContain("2000 ms");
+    expect(text()).toContain(`${1999 + count} ms`);
+    expect(
+      requests(`POST ${projectPath}/webhook-deliveries/delivery-ok/resend`),
+    ).toEqual([]);
   });
 
   it("send a test event of the chosen type", async () => {

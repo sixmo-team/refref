@@ -32,8 +32,10 @@ import {
 } from "drizzle-orm";
 import { Effect } from "effect";
 import { z } from "zod";
+import { historyScope } from "./console.js";
 import { fulfillOnDelivery } from "./delivery.js";
 import { isPrivateAddress } from "./private-address.js";
+import { webhookOriginAllowed } from "./webhook-origins.js";
 import { eventEnvelope } from "./webhook-events.js";
 import {
   fail,
@@ -77,6 +79,7 @@ type DeliveryResult = {
  * the sender refuses both (SSRF guard).
  */
 export interface WebhookTransport {
+  allowedOrigins: ReadonlySet<string>;
   allowPrivateTargets: boolean;
   timeoutMs?: number;
   /** Resolves a host name; the sender checks every address and connects only to them. */
@@ -126,6 +129,7 @@ function defaultSend({
       url,
       {
         method: "POST",
+        agent: false,
         lookup: pinned,
         headers: { ...headers, "content-length": Buffer.byteLength(body) },
         signal: AbortSignal.timeout(timeoutMs),
@@ -215,10 +219,8 @@ async function post(
   } catch {
     return failed("The URL is not valid.");
   }
-  if (target.protocol !== "https:" && target.protocol !== "http:")
-    return failed("The URL must use HTTPS.");
-  if (!transport.allowPrivateTargets && target.protocol !== "https:")
-    return failed("The URL must use HTTPS.");
+  if (!webhookOriginAllowed(target, transport))
+    return failed("The webhook origin is not allowed.");
   const host = target.hostname.replace(/^\[|\]$/g, "");
   let addresses: string[];
   try {
@@ -330,11 +332,11 @@ export function listWebhookEndpoints(principal: Principal, input: unknown) {
  * addresses again at each delivery.
  */
 function checkEndpointUrl(url: string, transport: WebhookTransport) {
-  if (transport.allowPrivateTargets) return;
   const target = new URL(url);
+  if (!webhookOriginAllowed(target, transport))
+    fail("invalid", "The webhook origin is not allowed.");
+  if (transport.allowPrivateTargets) return;
   const host = target.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (target.protocol !== "https:")
-    fail("invalid", "A webhook URL must use HTTPS.");
   if (
     (isIP(host) !== 0 && isPrivateAddress(host)) ||
     host === "localhost" ||
@@ -628,12 +630,16 @@ export function listWebhookDeliveries(principal: Principal, input: unknown) {
 }
 
 /**
- * `webhooks.attempts`: the last 100 attempts of one delivery of the Project,
+ * `webhooks.attempts`: a page of 100 attempts of one delivery of the Project,
  * newest first; none for a delivery that the Project does not have.
  */
 export function listWebhookAttempts(principal: Principal, input: unknown) {
-  return operation(attemptsSchema, principal, input, (tx, body) => {
+  return operation(attemptsSchema, principal, input, async (tx, body) => {
     const attempt = schema.webhookDeliveryAttempt;
+    const scope = and(
+      eq(attempt.projectId, body.projectId),
+      eq(attempt.deliveryId, body.deliveryId),
+    );
     return tx
       .select({
         id: attempt.id,
@@ -644,12 +650,7 @@ export function listWebhookAttempts(principal: Principal, input: unknown) {
         error: attempt.error,
       })
       .from(attempt)
-      .where(
-        and(
-          eq(attempt.projectId, body.projectId),
-          eq(attempt.deliveryId, body.deliveryId),
-        ),
-      )
+      .where(await historyScope(tx, attempt, scope, body))
       .orderBy(desc(attempt.attemptedAt), desc(attempt.id))
       .limit(100);
   });

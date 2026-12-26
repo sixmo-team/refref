@@ -62,7 +62,12 @@ import {
 } from "@refref/ui/components/ui/select";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { formatTimestamp } from "@refref/ui/lib/format";
-import { useConsoleMutation, useConsoleQuery } from "../../lib/console";
+import {
+  useConsoleHistory,
+  useConsoleMutation,
+  useConsoleQuery,
+} from "../../lib/console";
+import { uniqueById } from "../../lib/customer-rows";
 import { nextAttemptText } from "../../lib/event-status";
 import { SecretDialog } from "../secret-dialog";
 
@@ -318,6 +323,7 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
       <SigningHelp />
 
       <DeliveryLog
+        key={projectId}
         projectId={projectId}
         endpoints={endpoints.data ?? noEndpoints}
         isAdmin={isAdmin}
@@ -785,7 +791,7 @@ function DeliveryLog({
     <div className="space-y-3">
       <DataPanel
         title="Deliveries"
-        description="Newest first, 50 per page. RefRef tries again for 72 hours, then fails the delivery."
+        description="Newest first, 50 per page. RefRef retries for 72 hours. The count resets on replay. Select it to see all attempts."
         toolbar={
           <FilterSelect
             label="State"
@@ -847,14 +853,22 @@ function AttemptsDialog({
   delivery: Delivery;
   onClose: () => void;
 }) {
-  const attempts = useConsoleQuery(
+  const attempts = useConsoleHistory(
     "webhooks.attempts",
     { deliveryId: delivery.id },
     projectId,
   );
+  const rows = useMemo(
+    () => attempts.data ? uniqueById(attempts.data.pages.flat()) : noAttempts,
+    [attempts.data],
+  );
   const columns = useMemo(
     () => [
-      attemptColumn.time("attempted", "Time", (attempt) => attempt.attemptedAt),
+      attemptColumn.text("attempted", "Time", (attempt) => ({
+        primary: formatTimestamp(attempt.attemptedAt),
+        secondary: attempt.id,
+        monoSecondary: true,
+      })),
       attemptColumn.text("status", "Response", (attempt) => ({
         primary: attempt.statusCode ?? "-",
         secondary: attempt.error ?? undefined,
@@ -874,12 +888,13 @@ function AttemptsDialog({
   const table = useTable({
     features: dataGridFeatures,
     columns,
-    data: attempts.data ?? noAttempts,
+    data: rows,
     getRowId: (attempt) => attempt.id,
+    manualPagination: true,
   });
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Delivery attempts</DialogTitle>
           <DialogDescription>
@@ -895,10 +910,10 @@ function AttemptsDialog({
         )}
         <DataGrid
           table={table}
-          recordCount={attempts.data?.length ?? 0}
+          recordCount={rows.length}
           isLoading={attempts.isLoading}
           loadingMessage="Loading attempts…"
-          emptyMessage="No attempt yet."
+          emptyMessage={attempts.error ? "Attempts unavailable." : "No attempt yet."}
           tableLayout={{ width: "auto", headerBorder: true, rowBorder: true }}
           tableClassNames={{ base: "text-[13px]" }}
         >
@@ -907,6 +922,18 @@ function AttemptsDialog({
           </DataGridContainer>
         </DataGrid>
         <DialogFooter>
+          <span role="status" className="text-muted-foreground mr-auto self-center text-[12px]">
+            {rows.length} loaded
+          </span>
+          {attempts.hasNextPage && (
+            <Button
+              variant="ghost"
+              disabled={attempts.isFetching}
+              onClick={() => void attempts.fetchNextPage({ cancelRefetch: false })}
+            >
+              Load more attempts
+            </Button>
+          )}
           <Button onClick={onClose}>Done</Button>
         </DialogFooter>
       </DialogContent>

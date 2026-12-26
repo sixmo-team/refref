@@ -20,6 +20,8 @@ import {
   defaultWidgetConfig,
 } from "@refref/types";
 import { createBenefitRuleSchema } from "@refref/api-contracts/v1";
+import { consoleContracts } from "@refref/api-contracts/apps/v1";
+import { historyScope } from "./console.js";
 import {
   fail,
   fingerprint,
@@ -443,7 +445,8 @@ async function patchProgramInTransaction(
   });
 }
 
-const diagnoseEventSchema = projectScopeSchema.extend({ eventId: id });
+const diagnoseEventSchema = consoleContracts["events.diagnosis"].request
+  .safeExtend({ projectId: id, eventId: id });
 /** The length of a touch ID list in stored decision inputs (an int4), or null. */
 const touchCount = (inputs: SQLWrapper, key: string) =>
   sql<number | null>`jsonb_array_length(${inputs} -> ${key})`;
@@ -530,6 +533,8 @@ export function diagnoseManagedEvent(principal: Principal, input: unknown) {
       }),
     );
     const r = schema.rewardEvaluation;
+    const scope = and(eq(r.projectId, body.projectId), eq(r.eventId, body.eventId));
+    const evaluationsLimit = 100;
     const evaluations = await tx
       .select({
         id: r.id,
@@ -540,14 +545,15 @@ export function diagnoseManagedEvent(principal: Principal, input: unknown) {
         reason: r.reason,
       })
       .from(r)
-      .where(and(eq(r.projectId, body.projectId), eq(r.eventId, body.eventId)))
-      .limit(100);
+      .where(await historyScope(tx, r, scope, body))
+      .orderBy(desc(r.createdAt), desc(r.id))
+      .limit(evaluationsLimit);
     return {
       evidence: "stored_event_and_accounting" as const,
       event,
       attribution,
       evaluations,
-      evaluationsLimit: 100,
+      evaluationsLimit,
       limitations: [
         "A pending Event is not an unattributed outcome.",
         "Accounting does not prove delivery of funds or a discount.",

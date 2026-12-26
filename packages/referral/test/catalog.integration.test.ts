@@ -21,7 +21,7 @@ afterAll(async () => {
   await cluster?.close();
 });
 
-const deps = { webhookTransport: { allowPrivateTargets: false } };
+const deps = { webhookTransport: { allowPrivateTargets: false, allowedOrigins: new Set<string>([]) } };
 function operationNamed(name: string) {
   const found = catalogOperations.find((operation) => operation.name === name);
   if (!found) throw new Error(`No catalog operation ${name}`);

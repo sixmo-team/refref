@@ -136,10 +136,18 @@ const participantIds = z.codec(
 );
 
 export const eventContracts = {
-  "events.getAll": { request: page, response: z.array(event) },
+  // Continue a participant's preview with the last Event ID, not an offset.
+  "events.getAll": {
+    request: page.extend({
+      participantId: id.optional(),
+      beforeId: id.optional(),
+    }),
+    response: z.array(event),
+  },
   "events.getById": { request: byId, response: event },
   "events.diagnosis": {
-    request: z.strictObject({ eventId: id }),
+    // Up to 100 evaluations, newest first. Continue from the last evaluation.
+    request: z.strictObject({ eventId: id, beforeId: id.optional() }),
     response: diagnosis,
   },
   // A page of 100 Purchases, newest first.

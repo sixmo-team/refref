@@ -1021,6 +1021,13 @@ describe("webhook event feed", () => {
 });
 
 describe("webhooks", () => {
+  const allowedOrigins = new Set([
+    "https://grants.example.com",
+    "https://queue.example.com",
+    "https://10.0.0.5",
+    "https://[::1]",
+    "https://grants.localhost",
+  ]);
   /** The reference Standard Webhooks verifier: the payload, or a throw. */
   const verify = (
     body: string,
@@ -1036,6 +1043,7 @@ describe("webhooks", () => {
     }[] = [];
     const transport: WebhookTransport = {
       allowPrivateTargets: false,
+      allowedOrigins,
       resolve: () => Promise.resolve(["93.184.216.34"]),
       send: ({ url, addresses, body, headers }) => {
         // The sender connects only to the addresses it checked.
@@ -1057,7 +1065,7 @@ describe("webhooks", () => {
           url: "https://grants.example.com/refref",
           eventTypes: ["reward.earned", "reward.fulfilled"],
         },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     const explicit = await accepted(
@@ -1069,7 +1077,7 @@ describe("webhooks", () => {
           eventTypes: ["reward.earned"],
           fulfillmentMode: "explicit",
         },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     await storageRule(f);
@@ -1130,7 +1138,7 @@ describe("webhooks", () => {
           url: "https://grants.example.com/refref",
           eventTypes: ["reward.earned"],
         },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     await storageRule(f);
@@ -1156,6 +1164,41 @@ describe("webhooks", () => {
     ).toMatchObject({ fulfillmentStatus: "pending", fulfillment: null });
   });
 
+  it("refuses a revoked origin before resolving any queued delivery or retry", async () => {
+    const f = await fixture();
+    await accepted(createWebhookEndpoint(f.principal, {
+      projectId: f.projectId, url: "https://grants.example.com/refref", eventTypes: ["reward.earned"],
+    }, { allowPrivateTargets: false, allowedOrigins }));
+    await storageRule(f);
+    await upload(f, "ana", "1");
+    const [reward] = await rewardsOf(f);
+    const readReward = () => accepted(getPublicReward(f.principal, {
+      projectId: f.projectId, rewardId: reward!.id,
+    }));
+    const { transport, requests } = recorder();
+    const project = eq(schema.webhookDelivery.projectId, f.projectId);
+    const due = () => db.update(schema.webhookDelivery).set({ nextAttemptAt: new Date(0) }).where(project);
+    let lookups = 0;
+    const disabled = { ...transport, allowedOrigins: new Set<string>(), resolve: async () => {
+      lookups++;
+      return ["93.184.216.34"];
+    } };
+    for (const attemptCount of [1, 2]) {
+      await due();
+      await processWebhookBatch(db, disabled);
+      expect(lookups).toBe(0);
+      expect(requests).toEqual([]);
+      const deliveries = await db.select().from(schema.webhookDelivery).where(project);
+      expect(deliveries).toEqual([expect.objectContaining({
+        attemptCount, state: "pending", lastError: "The webhook origin is not allowed.",
+      })]);
+      expect(await readReward()).toMatchObject({ fulfillmentStatus: "pending" });
+    }
+    await due();
+    await processWebhookBatch(db, transport);
+    expect(requests).toHaveLength(1);
+    expect(await readReward()).toMatchObject({ fulfillmentStatus: "fulfilled", fulfillment: { actor: "webhook" } });
+  });
   it("retries a failed delivery later and refuses private addresses", async () => {
     const f = await fixture();
     await accepted(
@@ -1166,7 +1209,7 @@ describe("webhooks", () => {
           url: "https://grants.example.com/refref",
           eventTypes: ["reward.earned"],
         },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     await storageRule(f);
@@ -1229,13 +1272,14 @@ describe("webhooks", () => {
             url: `http://grants.invalid:${port}/refref`,
             eventTypes: ["reward.earned"],
           },
-          { allowPrivateTargets: true },
+          { allowPrivateTargets: true, allowedOrigins: new Set([`http://grants.invalid:${port}`]) },
         ),
       );
       await storageRule(f);
       await upload(f, "ana", "1");
       const result = await processWebhookBatch(db, {
         allowPrivateTargets: true,
+        allowedOrigins: new Set([`http://grants.invalid:${port}`]),
         resolve: () => Promise.resolve(["::1", "127.0.0.1"]),
       });
       expect(result).toMatchObject({ succeeded: 1, failures: [] });
@@ -1266,13 +1310,14 @@ describe("webhooks", () => {
             url: `http://127.0.0.1:${port}/refref`,
             eventTypes: ["reward.earned"],
           },
-          { allowPrivateTargets: true },
+          { allowPrivateTargets: true, allowedOrigins: new Set([`http://127.0.0.1:${port}`]) },
         ),
       );
       await storageRule(f);
       await upload(f, "ana", "1");
       await processWebhookBatch(db, {
         allowPrivateTargets: true,
+        allowedOrigins: new Set([`http://127.0.0.1:${port}`]),
         timeoutMs: 200,
       });
       const [delivery] = await db
@@ -1291,7 +1336,7 @@ describe("webhooks", () => {
 
   it("refuses http, private, and localhost URLs when an endpoint is created", async () => {
     const f = await fixture();
-    const policy = { allowPrivateTargets: false };
+    const policy = { allowPrivateTargets: false, allowedOrigins };
     for (const url of [
       "http://grants.example.com/refref",
       "https://10.0.0.5/refref",
@@ -1339,7 +1384,7 @@ describe("webhooks", () => {
           url: "https://grants.example.com/refref",
           eventTypes: ["reward.earned"],
         },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     expect(endpoint.secret).toMatch(/^whsec_[A-Za-z0-9+/]{43}=$/);
@@ -1381,7 +1426,7 @@ describe("webhooks", () => {
           eventTypes: ["reward.earned"],
           fulfillmentMode: "explicit",
         },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     await storageRule(f);
@@ -1427,7 +1472,7 @@ describe("webhooks", () => {
       createWebhookEndpoint(
         f.principal,
         { projectId: f.projectId, url: "https://grants.example.com/refref" },
-        { allowPrivateTargets: false },
+        { allowPrivateTargets: false, allowedOrigins },
       ),
     );
     const { requests, transport } = recorder(204);

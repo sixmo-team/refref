@@ -71,8 +71,14 @@ const page = z.strictObject({
   offset: z.int().min(0).default(0),
 });
 const pageSize = 50;
-/** The newest records of a Project without paging. */
+/** The participant preview. The filtered lists continue from its last ID. */
 const newestLimit = 100;
+const eventPage = consoleContracts["events.getAll"].request
+  .omit({ offset: true })
+  .safeExtend(page.shape);
+const referralPage = consoleContracts["referrals.getAll"].request
+  .omit({ offset: true })
+  .safeExtend(page.shape);
 /** A page of Purchases, reward evaluations, or reward adjustments. */
 const factPageSize = 100;
 /** The participants of purchase totals; the Console contract decodes the list. */
@@ -80,6 +86,35 @@ const purchaseTotalsInput = z.strictObject({
   ...projectScope,
   participantIds: z.array(referralIdentifierSchema).min(1).max(100),
 });
+
+/**
+ * The scope of a history page, strictly older than its last (time, ID).
+ * Use the same filter for the boundary and the rows. As in widget activity,
+ * keep PostgreSQL's microseconds: a JavaScript Date would lose them.
+ */
+export async function historyScope(
+  tx: Transaction,
+  table:
+    | typeof schema.event
+    | typeof schema.referral
+    | typeof schema.rewardEvaluation
+    | typeof schema.webhookDeliveryAttempt,
+  scope: SQL | undefined,
+  { beforeId, offset }: { beforeId?: string; offset?: number },
+) {
+  if (!beforeId) return scope;
+  if (offset) fail("invalid", "Use beforeId without an offset.");
+  const time = "attemptedAt" in table ? table.attemptedAt : table.createdAt;
+  const [boundary] = await tx
+    .select({ at: sql<string>`${time}::text` })
+    .from(table)
+    .where(and(scope, eq(table.id, beforeId)));
+  if (!boundary) fail("invalid", "The cursor is not valid.");
+  return and(
+    scope,
+    sql`(${time}, ${table.id}) < (${boundary.at}::timestamptz, ${beforeId})`,
+  );
+}
 
 const sandbox = alias(schema.project, "sandbox");
 
@@ -486,7 +521,7 @@ export function getParticipant(principal: Principal, input: unknown) {
             eq(schema.referral.referrerParticipantId, body.id),
           ),
         )
-        .orderBy(desc(schema.referral.createdAt), schema.referral.id)
+        .orderBy(desc(schema.referral.createdAt), desc(schema.referral.id))
         .limit(newestLimit),
       tx
         .select()
@@ -497,7 +532,7 @@ export function getParticipant(principal: Principal, input: unknown) {
             eq(schema.event.participantId, body.id),
           ),
         )
-        .orderBy(desc(schema.event.createdAt), schema.event.id)
+        .orderBy(desc(schema.event.createdAt), desc(schema.event.id))
         .limit(newestLimit),
     ]);
     if (!participant) fail("not_found", "Participant not found.");
@@ -539,19 +574,24 @@ export function listReferrers(principal: Principal, input: unknown) {
 
 /** `referrals.getAll`: a page of referrals, newest first, then by ID. */
 export function listReferrals(principal: Principal, input: unknown) {
-  return operation(page, principal, input, async (tx, body) =>
-    withReferralVoids(
-      tx,
-      body.projectId,
-      await tx
-        .select()
-        .from(schema.referral)
-        .where(eq(schema.referral.projectId, body.projectId))
-        .orderBy(desc(schema.referral.createdAt), schema.referral.id)
-        .limit(pageSize)
-        .offset(body.offset),
-    ),
-  );
+  return operation(referralPage, principal, input, async (tx, body) => {
+    const r = schema.referral;
+    const referrer = body.referrerParticipantId;
+    if (body.beforeId && !referrer)
+      fail("invalid", "Give referrerParticipantId with beforeId.");
+    const scope = and(
+      eq(r.projectId, body.projectId),
+      referrer ? eq(r.referrerParticipantId, referrer) : undefined,
+    );
+    const rows = await tx
+      .select()
+      .from(r)
+      .where(await historyScope(tx, r, scope, body))
+      .orderBy(desc(r.createdAt), referrer ? desc(r.id) : r.id)
+      .limit(pageSize)
+      .offset(body.offset);
+    return withReferralVoids(tx, body.projectId, rows);
+  });
 }
 
 /** `referrals.getById`. */
@@ -575,15 +615,22 @@ export function getReferral(principal: Principal, input: unknown) {
 
 /** `events.getAll`: a page of Events, newest first, then by ID. */
 export function listEvents(principal: Principal, input: unknown) {
-  return operation(page, principal, input, (tx, body) =>
-    tx
+  return operation(eventPage, principal, input, async (tx, body) => {
+    const e = schema.event;
+    if (body.beforeId && !body.participantId)
+      fail("invalid", "Give participantId with beforeId.");
+    const scope = and(
+      eq(e.projectId, body.projectId),
+      body.participantId ? eq(e.participantId, body.participantId) : undefined,
+    );
+    return tx
       .select()
-      .from(schema.event)
-      .where(eq(schema.event.projectId, body.projectId))
-      .orderBy(desc(schema.event.createdAt), schema.event.id)
+      .from(e)
+      .where(await historyScope(tx, e, scope, body))
+      .orderBy(desc(e.createdAt), body.participantId ? desc(e.id) : e.id)
       .limit(pageSize)
-      .offset(body.offset),
-  );
+      .offset(body.offset);
+  });
 }
 
 /** `events.getById`. */

@@ -1,12 +1,15 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { StatusBadge } from "@refref/ui/components/status-badge";
+import { Button } from "@refref/ui/components/ui/button";
 import { formatAgo, formatCount, formatTimestamp } from "@refref/ui/lib/format";
 import {
   projectHref,
+  useConsoleHistory,
   useConsoleQuery,
   useUrlWorkspaceId,
 } from "../lib/console";
+import { uniqueById } from "../lib/customer-rows";
 import {
   attributionReasonLabels,
   evaluationReasonLabel,
@@ -31,8 +34,9 @@ export function EventDecision({
   nameOf?: (participantId: string) => string;
 }) {
   const workspaceId = useUrlWorkspaceId();
-  const diagnosis = useConsoleQuery("events.diagnosis", { eventId }, projectId);
-  const decision = diagnosis.data?.attribution[0];
+  const diagnosis = useConsoleHistory("events.diagnosis", { eventId }, projectId);
+  const first = diagnosis.data?.pages[0];
+  const decision = first?.attribution[0];
   const referral = useConsoleQuery(
     "referrals.getById",
     { id: decision?.referralId ?? "" },
@@ -40,18 +44,24 @@ export function EventDecision({
     { enabled: Boolean(decision?.referralId) },
   );
   const programs = useConsoleQuery("program.getAll", {}, projectId);
+  const names = useMemo(
+    () => new Map(programs.data?.map((p) => [p.id, p.name] as const)),
+    [programs.data],
+  );
+  const evaluations = useMemo(
+    () => uniqueById(diagnosis.data?.pages.flatMap((page) => page.evaluations) ?? []),
+    [diagnosis.data],
+  );
 
-  if (diagnosis.isPending)
-    return <p className="text-muted-foreground text-[12px]">Loading why…</p>;
-  if (diagnosis.error)
-    return (
+  if (!first)
+    return diagnosis.error ? (
       <p role="alert" className="text-danger text-[12px]">
         {diagnosis.error.message}
       </p>
+    ) : (
+      <p className="text-muted-foreground text-[12px]">Loading why…</p>
     );
-  const { event, evaluations } = diagnosis.data;
-  const programName = (id: string | null) =>
-    programs.data?.find((program) => program.id === id)?.name;
+  const { event } = first;
   const referrerId = referral.data?.referrerParticipantId;
   const earned = evaluations.filter((row) => row.outcome === "earned").length;
   const notEarned = evaluations.filter((row) => row.outcome === "no_reward");
@@ -86,7 +96,7 @@ export function EventDecision({
       ),
     ]);
   if (decision?.programId)
-    rows.push(["Program", programName(decision.programId) ?? "Program"]);
+    rows.push(["Program", names.get(decision.programId) ?? "Program"]);
   if (decision?.touchCounts && decision.outcome === "unattributed")
     rows.push([
       "Touches",
@@ -96,7 +106,7 @@ export function EventDecision({
     rows.push([
       "Rewards",
       <span key="rewards">
-        {formatCount(earned)} earned
+        {formatCount(evaluations.length)} loaded: {formatCount(earned)} earned
         {notEarned.length > 0 && (
           <span className="text-muted-foreground">
             {" "}
@@ -149,6 +159,37 @@ export function EventDecision({
             </div>
           ))}
         </dl>
+      )}
+      {evaluations.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">Rule decisions</summary>
+          <ul className="max-h-64 divide-y overflow-auto">
+            {evaluations.map((row) => (
+              <li key={row.id} className="py-1 break-words">
+                {names.get(row.programId) ?? row.programId}:{" "}
+                {row.outcome === "earned"
+                  ? "Earned"
+                  : `Not earned: ${evaluationReasonLabel(row.reason)}`}
+                <div className="text-muted-foreground font-mono">
+                  {row.id} · Rule {row.ruleId} · Terms {row.termsVersionId}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {diagnosis.error && (
+        <p role="alert" className="text-danger">{diagnosis.error.message}</p>
+      )}
+      {diagnosis.hasNextPage && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={diagnosis.isFetching}
+          onClick={() => void diagnosis.fetchNextPage({ cancelRefetch: false })}
+        >
+          Load more decisions
+        </Button>
       )}
     </div>
   );
