@@ -819,6 +819,26 @@ describe("Workspace and Project isolation of shared services", () => {
         // Scoped in the caller's transaction; exercised against both
         // catalogs and foreign Project/Workspace IDs below.
         referral.requirePartnerScope,
+        // Authorization keys: core/partner-keys and api/partner-access.
+        referral.canIssuePartnerKey,
+        referral.readPartnerProgram,
+        // Transaction-level membership and code ownership: partner-membership,
+        // partner-portal and the Core portal session tests.
+        referral.verifyOwnership,
+        referral.joinProgram,
+        referral.requireOwner,
+        referral.codeStats,
+        referral.portalOperation,
+        referral.partnerLanding,
+        // Every administrative operation has a real owner, member, sibling
+        // and foreign-workspace case in core/test/isolation.db.test.ts.
+        referral.listPartnerPrograms,
+        referral.partnerSettings,
+        referral.publishPartnerTerms,
+        referral.setPartnerSelfService,
+        referral.verifyPartnerOwnership,
+        referral.enrollPartnerReferrer,
+        referral.setPartnerCodeActive,
         // Cross-Project and cross-Workspace checks:
         // recorded-referrals.integration.test.ts.
         referral.recordReferral,

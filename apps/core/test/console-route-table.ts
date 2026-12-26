@@ -31,6 +31,13 @@ export interface ConsoleScope {
 
 /** The operations that only a Workspace owner or admin can use. */
 const adminOnly: Record<ConsoleOperation, boolean> = {
+  "partner.list": true,
+  "partner.settings": true,
+  "partner.publish": true,
+  "partner.selfService": true,
+  "partner.verifyOwnership": true,
+  "partner.enrollReferrer": true,
+  "partner.setCodeActive": true,
   // Every member can leave; the service refuses the last owner.
   "workspace.leave": false,
   "workspace.team": false,
@@ -58,6 +65,7 @@ const adminOnly: Record<ConsoleOperation, boolean> = {
   "program.updateConfig": true,
   "program.duplicate": true,
   "analytics.summary": false,
+  "analytics.period": false,
   "participants.getAll": false,
   "participants.getById": false,
   "referrers.getAll": false,

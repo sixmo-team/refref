@@ -36,6 +36,7 @@ declare module "fastify" {
   interface FastifyContextConfig {
     /** The route requires a Workspace owner or admin. */
     consoleAdmin?: boolean;
+    consolePartner?: boolean;
   }
 }
 
@@ -98,6 +99,10 @@ export default async function consoleScope(
     const session = await auth.api.getSession({ headers });
     if (!session)
       return sendAppsV1Error(reply, "AUTH_REQUIRED", "Sign in to continue.");
+    const expected = request.headers["x-refref-user"];
+    const partnerWrite = request.routeOptions.config.consolePartner && request.method !== "GET" && request.method !== "HEAD";
+    if ((partnerWrite || expected !== undefined) && expected !== session.user.id)
+      return sendAppsV1Error(reply, "FORBIDDEN", "Session has changed.");
     if (!(await verifiedPerson(fastify.db, session.user.id)))
       return sendAppsV1Error(reply, "FORBIDDEN", "Verified person required.");
 

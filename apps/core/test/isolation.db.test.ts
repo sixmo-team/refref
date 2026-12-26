@@ -4,11 +4,13 @@ import { z } from "zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   appsV1Prefix,
+  portalRoutes,
   consoleContracts,
   type ConsoleOperation,
   type ConsoleResponse,
 } from "@refref/api-contracts/apps/v1";
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema as partner, schema, type DBType } from "@refref/coredb";
+import { publishFixture } from "../../../packages/referral/test/partner-portal-fixture.js";
 import { defaultProject } from "@refref/referral";
 import { defaultWidgetConfig } from "@refref/types";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
@@ -42,7 +44,18 @@ type Ids = TenantProjectFacts & {
    * checks publish, pause, resume, and end.
    */
   draftProgramId: string;
+  partnerCodeId: string;
+  partnerParticipantId: string;
+  partnerTermsId: string;
+  partnerFingerprint: string;
 };
+
+// Native purchase history and partner-only ingress must not share a Project.
+// The paired empty Sandbox is a real sibling, not a bypass of the policy guard.
+function targetProject(operation: ConsoleOperation, own: Ids) {
+  return operation.startsWith("partner.") ? own.sandboxProjectId : own.projectId;
+}
+let memberForRole: string;
 
 /**
  * A Console session: its user, its core session cookie, and the Workspace
@@ -137,11 +150,11 @@ beforeAll(async () => {
     db,
   });
   const facts = await seedTenantFacts(db, world);
-  ids = {
-    p1: { ...facts.p1, draftProgramId: "" },
-    p2: { ...facts.p2, draftProgramId: "" },
-    p3: { ...facts.p3, draftProgramId: "" },
-  };
+  const initial = (own: TenantProjectFacts) => ({
+    ...own, draftProgramId: "", partnerCodeId: `${own.key}-partner-code`,
+    partnerParticipantId: `${own.key}-partner`, partnerTermsId: "", partnerFingerprint: "",
+  });
+  ids = { p1: initial(facts.p1), p2: initial(facts.p2), p3: initial(facts.p3) };
   for (const own of Object.values(ids)) {
     own.draftProgramId = `${own.programId}-draft`;
     const draftRuleId = `${own.programId}-draft-rule`;
@@ -169,6 +182,20 @@ beforeAll(async () => {
     role: "admin",
   });
   await setActive(users.adminAB, world.workspaceB);
+  const target = await consoleSession("role-target", world.workspaceA, "member");
+  const [member] = await sql`SELECT id FROM workspace_member WHERE workspace_id=${world.workspaceA} AND user_id=${target.userId}`;
+  memberForRole = member!.id as string;
+  for (const own of Object.values(ids)) {
+    const { sandboxProjectId: projectId, programId, partnerParticipantId: participantId } = own;
+    const publisher = own === ids.p3 ? users.ownerB : users.adminA;
+    const { termsId } = await publishFixture(db, projectId, programId, publisher.userId);
+    own.partnerTermsId = termsId;
+    const [review] = await sql`SELECT fingerprint FROM partner.terms WHERE id=${termsId}`;
+    own.partnerFingerprint = review!.fingerprint as string;
+    await db.insert(schema.participant).values({ id: participantId, projectId, kind: "individual",
+      externalId: "same-verified-person", provenance: { principal: "system:seed", operation: "historical" } });
+    await db.insert(partner.code).values({ id: own.partnerCodeId, projectId, programId, participantId, code: `peer${own.key}` });
+  }
 }, 60_000);
 afterAll(async () => {
   await app.close();
@@ -188,7 +215,7 @@ const call = (
       { workspaceId: user.workspaceId, projectId },
       request,
     ),
-    headers: { cookie: user.cookie, origin: appOrigin },
+    headers: { cookie: user.cookie, origin: appOrigin, "x-refref-user": user.userId },
   });
 /** `user` with requests that name `workspaceId` in the path. */
 const inWorkspace = (user: Session, workspaceId: string): Session => ({
@@ -224,17 +251,21 @@ const notFound = { status: 404, code: "NOT_FOUND" };
  */
 async function checksumsOutside(projectId: string) {
   const tables = await sql<{ name: string; scoped: boolean }[]>`
-    SELECT t.tablename AS name, c.column_name IS NOT NULL AS scoped
+    SELECT format('%I.%I', t.schemaname, t.tablename) AS name, c.column_name IS NOT NULL AS scoped
     FROM pg_tables t LEFT JOIN information_schema.columns c
       ON c.table_schema = t.schemaname AND c.table_name = t.tablename
       AND c.column_name = 'project_id'
-    WHERE t.schemaname = 'public'
+    WHERE t.schemaname IN ('public', 'partner')
       -- Each request counts against its request limit.
       AND t.tablename NOT IN ('request_limit', 'rate_limit')
     ORDER BY t.tablename`;
   const outside = (name: string, scoped: boolean) =>
-    name === "project"
-      ? "WHERE t.id <> $1"
+    name === "partner.code_key"
+      ? `WHERE NOT EXISTS (SELECT FROM public.referral_code c WHERE t.engine='native' AND c.project_id=$1
+            AND lower(c.code COLLATE "C")=t.normalized)
+          AND NOT EXISTS (SELECT FROM partner.code c WHERE t.engine='partner' AND c.project_id=$1
+            AND lower(c.code COLLATE "C")=t.normalized)`
+      : name === "public.project" ? "WHERE t.id <> $1"
       : scoped
         ? "WHERE t.project_id IS DISTINCT FROM $1"
         : "";
@@ -242,7 +273,7 @@ async function checksumsOutside(projectId: string) {
     tables
       .map(
         ({ name, scoped }) =>
-          `SELECT '${name}' AS name, count(*) || ':' || md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS digest FROM "${name}" t ${outside(name, scoped)}`,
+          `SELECT '${name}' AS name, count(*) || ':' || md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS digest FROM ${name} t ${outside(name, scoped)}`,
       )
       .join(" UNION ALL "),
     [projectId],
@@ -279,8 +310,15 @@ const entry = (
   name: string = operation,
 ): Entry => ({ name, operation, request });
 
+const period = {
+  start: "2024-01-01T00:00:00Z", end: "2024-01-08T00:00:00Z",
+  previousStart: "2023-12-25T00:00:00Z", previousEnd: "2024-01-01T00:00:00Z",
+  grain: "day", timeZone: "UTC",
+};
+
 // Routes that answer NOT_FOUND when the ID belongs to another Project.
 const reads: Entry[] = [
+  entry("partner.settings", (o) => ({ programId: o.programId })),
   entry("program.getById", (o) => ({ id: o.programId })),
   entry("program.readiness", (o) => ({ id: o.programId })),
   entry("participants.getById", (o) => ({ id: o.referrerParticipantId })),
@@ -289,9 +327,19 @@ const reads: Entry[] = [
   entry("events.diagnosis", (o) => ({ eventId: o.signupEventId })),
   entry("rewards.getById", (o) => ({ id: o.earnedRewardId })),
   entry("analytics.summary", (o) => ({ programId: o.programId })),
+  entry("analytics.period", (o) => ({ ...period, programId: o.programId })),
   entry("deliverySettings.get", (o) => ({ programId: o.programId })),
 ];
+const proof = () => ({ ownerUserId: users.memberA.userId, externalOwnershipVerified: true, evidence: "Scoped evidence" });
+const review = (own: Ids) => ({ programId: own.programId, termsFingerprint: own.partnerFingerprint,
+  expectedTermsId: own.partnerTermsId, confirmReviewedRules: true, body: "Reviewed publication. ".repeat(12) });
 const writes: Entry[] = [
+  entry("partner.publish", (o, own) => ({ ...review(own), programId: o.programId })),
+  entry("partner.publish", (o, own) => ({ ...review(own), expectedTermsId: o.partnerTermsId }), "partner.publish previous edition"),
+  entry("partner.selfService", (o) => ({ programId: o.programId, enabled: false })),
+  entry("partner.verifyOwnership", (o) => ({ ...proof(), participantId: o.partnerParticipantId })),
+  entry("partner.enrollReferrer", (o) => ({ ...proof(), programId: o.programId })),
+  entry("partner.setCodeActive", (o) => ({ codeId: o.partnerCodeId, isActive: false })),
   entry("program.updateName", (o) => ({ id: o.programId, name: "Taken" })),
   ...(
     [
@@ -513,7 +561,8 @@ describe("Console route table", () => {
       Object.keys(consoleContracts).sort(),
     );
     expect(registeredRoutes(`${appsV1Prefix}/`)).toEqual(
-      Object.values(consoleRouteTable)
+      [...Object.values(consoleRouteTable), ...Object.values(portalRoutes).map(({ method, path }) =>
+        ({ method, url: `${appsV1Prefix}${path}` }))]
         .map(({ method, url }) => `${method} ${url.replace(/:[^/]+/g, ":")}`)
         .sort(),
     );
@@ -532,12 +581,34 @@ describe("Console route table", () => {
           .map((key) => `${operation} ${key}`);
       },
     );
-    const covered = [...reads, ...writes, ...lists].flatMap(otherIdFields);
+    const covered = [
+      ...[...reads, ...writes, ...lists].flatMap(otherIdFields),
+      // These identify global accounts or workspace membership, not a
+      // project record. Each has a separate cross-scope case below.
+      "workspace.team userId", "workspace.updateRole memberId", "workspace.removeMember memberId",
+      "partner.verifyOwnership ownerUserId", "partner.enrollReferrer ownerUserId",
+    ];
     expect([...new Set(covered)].sort()).toEqual(fields.sort());
   });
 });
 
 describe("Console isolation on PostgreSQL", () => {
+  it("keeps workspace member IDs and independent ownership proofs scoped", async () => {
+    const [foreign] = await sql`SELECT id FROM workspace_member WHERE workspace_id=${world.workspaceB}`;
+    const before = await tableChecksums(sql);
+    const memberId = foreign!.id as string;
+    expect(refusal(await call(users.adminA, "workspace.removeMember", undefined, { memberId }))).toEqual(notFound);
+    expect(refusal(await call(users.adminA, "workspace.updateRole", undefined, { memberId, role: "member" }))).toEqual(notFound);
+    const project = ids.p2.sandboxProjectId;
+    const self = { ...proof(), ownerUserId: users.adminA.userId };
+    expect((await call(users.adminA, "partner.verifyOwnership", project, {
+      ...self, participantId: ids.p2.partnerParticipantId,
+    })).statusCode).toBe(403);
+    expect((await call(users.adminA, "partner.enrollReferrer", project, {
+      ...self, programId: ids.p2.programId,
+    })).statusCode).toBe(403);
+    expect(await tableChecksums(sql)).toEqual(before);
+  });
   it.each(cases([...reads, ...writes]))(
     "answers NOT_FOUND for $label and writes nothing",
     async ({ entry, user, own, other }) => {
@@ -545,7 +616,7 @@ describe("Console isolation on PostgreSQL", () => {
       const response = await call(
         users[user],
         entry.operation,
-        ids[own].projectId,
+        targetProject(entry.operation, ids[own]),
         entry.request(ids[other], ids[own]),
       );
       expect(refusal(response)).toEqual(notFound);
@@ -571,7 +642,7 @@ describe("Console isolation on PostgreSQL", () => {
       const value = await ok(
         users[user],
         entry.operation,
-        ids[own].projectId,
+        targetProject(entry.operation, ids[own]),
         entry.request(ids[other], ids[own]),
       );
       expect(records(value)).toEqual([]);
@@ -584,7 +655,7 @@ describe("Console isolation on PostgreSQL", () => {
       await ok(
         users.adminA,
         entry.operation,
-        ids[key].projectId,
+        targetProject(entry.operation, ids[key]),
         entry.request(ids[key], ids[key]),
       );
     },
@@ -596,7 +667,7 @@ describe("Console isolation on PostgreSQL", () => {
       const value = await ok(
         users.adminA,
         entry.operation,
-        ids[key].projectId,
+        targetProject(entry.operation, ids[key]),
         entry.request(ids[key], ids[key]),
       );
       expect(records(value)).not.toHaveLength(0);
@@ -694,10 +765,21 @@ describe("Console isolation on PostgreSQL", () => {
 
 // Every Project route, with valid IDs of the Project that the route names. A
 // guard test keeps this table complete.
+const partnerRequests = {
+  "partner.list": () => ({}),
+  "partner.settings": (own: Ids) => ({ programId: own.programId }),
+  "partner.publish": review,
+  "partner.selfService": (own: Ids) => ({ programId: own.programId, enabled: false }),
+  "partner.verifyOwnership": (own: Ids) => ({ ...proof(), participantId: own.partnerParticipantId }),
+  "partner.enrollReferrer": (own: Ids) => ({ ...proof(), programId: own.programId }),
+  "partner.setCodeActive": (own: Ids) => ({ codeId: own.partnerCodeId, isActive: false }),
+};
 const projectRequests: Partial<
   Record<ConsoleOperation, (own: Ids) => Request>
 > = {
+  ...partnerRequests,
   "analytics.summary": (own) => ({ programId: own.programId }),
+  "analytics.period": (own) => ({ ...period, programId: own.programId }),
   "benefitRules.create": (own) => ({
     programId: own.programId,
     eventType: "signup",
@@ -906,9 +988,10 @@ describe("Console Project routes on PostgreSQL", () => {
   it.each(projectRoutes)(
     "reaches Project P2 through %s and changes only P2",
     async (operation, request) => {
-      const before = await checksumsOutside(ids.p2.projectId);
-      await ok(users.adminA, operation, ids.p2.projectId, request(ids.p2));
-      expect(await checksumsOutside(ids.p2.projectId)).toEqual(before);
+      const projectId = targetProject(operation, ids.p2);
+      const before = await checksumsOutside(projectId);
+      await ok(users.adminA, operation, projectId, request(ids.p2));
+      expect(await checksumsOutside(projectId)).toEqual(before);
     },
   );
 });
@@ -1277,7 +1360,7 @@ describe("Console GET routes on PostgreSQL", () => {
     await ok(
       users.adminA,
       operation,
-      request ? ids.p2.projectId : undefined,
+      request ? targetProject(operation, ids.p2) : undefined,
       request?.(ids.p2),
     );
     expect(await tableChecksums(sql)).toEqual(before);
@@ -1319,6 +1402,9 @@ describe("Console role checks on PostgreSQL", () => {
     operation: ConsoleOperation;
     request: (own: Ids) => Request;
   }[] = [
+    ...Object.entries(partnerRequests).map(([key, request]) => ({ operation: key as ConsoleOperation, request })),
+    { operation: "workspace.updateRole", request: () => ({ memberId: memberForRole, role: "admin" }) },
+    { operation: "workspace.removeMember", request: () => ({ memberId: memberForRole }) },
     {
       operation: "referrers.enroll",
       request: (own) => ({
@@ -1507,7 +1593,7 @@ describe("Console role checks on PostgreSQL", () => {
   ];
   /** The Project slug of the route: none for a Workspace route. */
   const slugOf = (operation: ConsoleOperation) =>
-    consoleRouteTable[operation].project ? ids.p1.projectId : undefined;
+    consoleRouteTable[operation].project ? targetProject(operation, ids.p1) : undefined;
 
   it("lists every owner or admin route in the role table", () => {
     expect(adminRoutes.map(({ operation }) => operation).sort()).toEqual(

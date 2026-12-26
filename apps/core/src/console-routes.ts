@@ -30,6 +30,14 @@ import {
   getParticipant,
   getProgram,
   getProgramReadiness,
+  getAnalyticsPeriod,
+  listPartnerPrograms,
+  partnerSettings,
+  publishPartnerTerms,
+  setPartnerSelfService,
+  verifyPartnerOwnership,
+  enrollPartnerReferrer,
+  setPartnerCodeActive,
   getProgramSummary,
   getProject,
   getProjectSecrets,
@@ -131,6 +139,13 @@ export const consoleServiceRoutes = (
   leaveWorkspace: Auth["leaveWorkspace"],
   editWorkspaceMember: Auth["editWorkspaceMember"],
 ): ConsoleRoutes => ({
+  "partner.list": { admin: true, service: listPartnerPrograms },
+  "partner.settings": { admin: true, service: partnerSettings },
+  "partner.publish": { admin: true, service: publishPartnerTerms },
+  "partner.selfService": { admin: true, service: setPartnerSelfService },
+  "partner.verifyOwnership": { admin: true, service: verifyPartnerOwnership },
+  "partner.enrollReferrer": { admin: true, service: enrollPartnerReferrer },
+  "partner.setCodeActive": { admin: true, service: setPartnerCodeActive },
   "workspace.updateRole": { admin: true, service: memberCommand(editWorkspaceMember, "workspace.updateRole") },
   "workspace.removeMember": { admin: true, service: memberCommand(editWorkspaceMember, "workspace.removeMember") },
   // Every member can leave, except the last owner.
@@ -213,6 +228,7 @@ export const consoleServiceRoutes = (
     input: programInput,
   },
   "analytics.summary": { service: getProgramSummary },
+  "analytics.period": { service: getAnalyticsPeriod },
 
   "participants.getAll": { service: listParticipants },
   "participants.getById": { service: getParticipant },
@@ -321,7 +337,7 @@ function addConsoleRoute<Operation extends ConsoleOperation>(
   fastify.route<AppsV1RouteTypes>({
     method,
     url: path,
-    config: { consoleAdmin: route.admin },
+    config: { consoleAdmin: route.admin, consolePartner: operation.startsWith("partner.") },
     schema: appsV1RouteSchema(
       method,
       path,

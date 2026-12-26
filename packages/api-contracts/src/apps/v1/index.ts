@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { partnerAdminContracts } from "../../partner/admission";
 import { analyticsContracts } from "./analytics";
 import { benefitRuleContracts } from "./benefit-rules";
 import type { ConsoleContract } from "./common";
@@ -29,6 +30,8 @@ import { workspaceContracts } from "./workspace";
  */
 
 export * from "./error";
+export * from "../../partner/portal";
+export { partnerAdminContracts };
 export { type AppsV1Contract, type ProjectBrand } from "./common";
 export { renameBenefitRuleSchema } from "./benefit-rules";
 export { voidRewardSchema } from "./rewards";
@@ -45,6 +48,7 @@ export { templateTermsInput } from "./program-templates";
  */
 export const consoleContracts = {
   ...projectContracts,
+  ...partnerAdminContracts,
   ...programContracts,
   ...programTemplateContracts,
   ...analyticsContracts,
@@ -93,6 +97,13 @@ const projectPath = `${workspacePath}/projects/:projectId`;
  * and the webapp calls it there.
  */
 export const consoleRoutes = {
+  "partner.list": { method: "GET", path: `${projectPath}/partner/programs` },
+  "partner.settings": { method: "GET", path: `${projectPath}/partner/programs/:programId/settings` },
+  "partner.publish": { method: "POST", path: `${projectPath}/partner/programs/:programId/terms` },
+  "partner.selfService": { method: "POST", path: `${projectPath}/partner/programs/:programId/self-service` },
+  "partner.verifyOwnership": { method: "POST", path: `${projectPath}/partner/ownership` },
+  "partner.enrollReferrer": { method: "POST", path: `${projectPath}/partner/programs/:programId/enroll` },
+  "partner.setCodeActive": { method: "PATCH", path: `${projectPath}/partner/codes/:codeId` },
   "project.getAll": { method: "GET", path: `${workspacePath}/projects` },
   "project.create": { method: "POST", path: `${workspacePath}/projects` },
   "programTemplates.getAll": {
@@ -150,6 +161,7 @@ export const consoleRoutes = {
     method: "POST",
     path: `${projectPath}/programs/:id/duplicate`,
   },
+  "analytics.period": { method: "GET", path: `${projectPath}/analytics/period` },
   "analytics.summary": {
     method: "GET",
     path: `${projectPath}/programs/:programId/summary`,

@@ -75,6 +75,7 @@ describe("Console contracts", () => {
   it("name each Console operation once", () => {
     expect(Object.keys(consoleContracts).sort()).toEqual(
       [
+        "analytics.period",
         "analytics.summary",
         "benefitRules.create",
         "benefitRules.getByProgram",
@@ -96,6 +97,13 @@ describe("Console contracts", () => {
         "links.update",
         "participants.getAll",
         "participants.getById",
+        "partner.list",
+        "partner.settings",
+        "partner.publish",
+        "partner.selfService",
+        "partner.verifyOwnership",
+        "partner.enrollReferrer",
+        "partner.setCodeActive",
         "project.create",
         "project.get",
         "project.getAll",
@@ -149,6 +157,43 @@ describe("Console contracts", () => {
         "workspace.removeMember",
       ].sort(),
     );
+  });
+
+  it("rejects overlapping, unbounded and invalid native calendar windows", () => {
+    const { request } = consoleContracts["analytics.period"];
+    const window = {
+      start: "2026-03-08T05:00:00Z", end: "2026-03-09T04:00:00Z",
+      previousStart: "2026-03-07T05:00:00Z", previousEnd: "2026-03-08T05:00:00Z",
+      grain: "day", timeZone: "America/New_York",
+    };
+    expect(request.parse(window)).toEqual(window);
+    for (const change of [
+      { end: window.start }, { previousEnd: window.end }, { grain: "hour" },
+      { timeZone: "Not/A_Zone" }, { end: "2028-03-09T04:00:00Z" },
+      { programId: "" }, { start: "all" }, { projectId: "foreign" },
+    ]) expect(request.safeParse({ ...window, ...change }).success).toBe(false);
+  });
+
+  it("keeps aggregated revenue and negative adjustments outside the payment's int64 range", () => {
+    const empty = {
+      signups: 0, known: 0, paid: 0, repeatBuyers: 0, rewarded: 0, purchases: 0, rewardCount: 0,
+      revenue: [], rewards: [], referralRewards: [], adjustments: [], custom: [],
+      series: [], byProgram: [], byReferrer: [],
+    };
+    const report = {
+      current: {
+        ...empty, purchases: 2,
+        revenue: [{ currency: "USD", exponent: 2, amount: max + 1n }],
+        adjustments: [{ currency: "JPY", exponent: 0, amount: min - 1n }],
+      },
+      previous: empty, hasReferrals: true, hasRewards: true, activity: [],
+    };
+    const { wire, decoded } = roundTrip("analytics.period", report);
+    expect(wire).toMatchObject({ current: {
+      revenue: [{ amount: "9223372036854775808" }],
+      adjustments: [{ amount: "-9223372036854775809" }],
+    } });
+    expect(decoded).toEqual(report);
   });
 
   it("give each Console operation one route", () => {

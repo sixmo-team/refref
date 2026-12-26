@@ -1,5 +1,6 @@
 export * from "./intake.js";
 export { requirePartnerScope } from "./partner/scope.js";
+export { canIssuePartnerKey, readPartnerProgram } from "./partner/access.js";
 export {
   enrollParticipant,
   enrollParticipantById,
@@ -123,9 +124,21 @@ export {
   listBenefitRules,
   listRewardTerms,
   searchProject,
+  getAnalyticsPeriod,
   getProgramSummary,
 } from "./console.js";
 
 export { projectBrandColumns } from "./project-brand.js";
 export { partnerLanding } from "./partner/links.js";
+export { portalOperation } from "./partner/portal.js";
+export { codeStats } from "./partner/code-stats.js";
+export {
+  listPartnerPrograms,
+  partnerSettings,
+  publishPartnerTerms,
+  setPartnerSelfService,
+  verifyPartnerOwnership,
+  enrollPartnerReferrer,
+  setPartnerCodeActive,
+} from "./partner/admission.js";
 export { duplicateProgram } from "./program-duplicate.js";

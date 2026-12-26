@@ -348,20 +348,20 @@ export async function createWorkspaceProject(
 }
 
 /**
- * Row count and content digest per public table; any write changes a digest.
+ * Row count and content digest per product table; any write changes a digest.
  * The request limit counts are not data: each request writes them.
  */
 export async function tableChecksums(client: postgres.Sql) {
   const tables = await client<{ name: string }[]>`
-    SELECT tablename AS name FROM pg_tables
-    WHERE schemaname = 'public'
+    SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
+    WHERE schemaname IN ('public', 'partner')
       AND tablename NOT IN ('request_limit', 'rate_limit')
-    ORDER BY tablename`;
+    ORDER BY schemaname, tablename`;
   const rows = await client.unsafe<{ name: string; digest: string }[]>(
     tables
       .map(
         ({ name }) =>
-          `SELECT '${name}' AS name, count(*) || ':' || md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS digest FROM "${name}" t`,
+          `SELECT '${name}' AS name, count(*) || ':' || md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) AS digest FROM ${name} t`,
       )
       .join(" UNION ALL "),
   );
