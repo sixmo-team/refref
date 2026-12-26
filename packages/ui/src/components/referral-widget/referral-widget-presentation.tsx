@@ -236,14 +236,12 @@ export function ReferralWidgetPresentation({
         <Popover.Root
           open={isOpen}
           onOpenChange={(open, details) => {
-            // A press on the launcher or trigger toggles it with its own
-            // click; the outside press must not close it first.
-            if (
-              !open &&
-              details.reason === "outside-press" &&
-              details.event.composedPath().includes(target)
-            )
-              return;
+            // The trigger owns the toggle. Both pointerdown and the focus
+            // transfer precede its click, including inside the shadow root.
+            if (!open && (
+              (details.reason === "outside-press" && details.event.composedPath().includes(target)) ||
+              (details.reason === "focus-out" && "relatedTarget" in details.event && details.event.relatedTarget === target)
+            )) return;
             if (!open && details.reason === "escape-key") close();
             else onOpenChange(open);
           }}

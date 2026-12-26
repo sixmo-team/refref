@@ -16,7 +16,7 @@ before(async () => {
     ["/native.js", "../../dist/widget.umd.js"],
     ["/attribution.js", "../../../attribution-script/dist/classic/attribution-script.umd.js"],
   ]) scripts.set(url, await readFile(new URL(file, import.meta.url)));
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
 });
 after(() => browser?.close());
 
@@ -218,12 +218,20 @@ test("classic preload and repeated open preserve the dialog; clipboard distingui
 
 test("native preload survives an invalid launcher and the same launcher still toggles", async (t) => {
   const { page, shop } = await install(t, `<script>window.RefRef = [["setConfig", {launcher:{position:"top-left"}}],
-    ["init", {token:"demo",demo:true}], ["open"]]</script><script src="/native.js"></script>`);
+    ["init", {token:"demo",demo:true}], ["open"]]</script><script src="/native.js"></script>
+    <button id="outside">Shop</button>`);
   const launcher = page.getByTestId("refref-widget-trigger");
   await page.getByRole("dialog").waitFor();
   await launcher.click();
   assert.equal(await page.evaluate(() => window.RefRef.isOpen), false);
   await launcher.click();
   assert.equal(await page.evaluate(() => window.RefRef.isOpen), true);
+  await page.locator("#outside").click();
+  assert.equal(await page.evaluate(() => window.RefRef.isOpen), false);
+  await launcher.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => window.RefRef.isOpen), false);
+  assert.equal(await launcher.evaluate(button => button.matches(":focus")), true);
   assert.deepEqual(shop.posts, []);
 });
