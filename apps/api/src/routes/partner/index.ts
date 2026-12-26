@@ -3,10 +3,7 @@ import { readPartnerProgram, resolveReferralCode } from "@refref/referral";
 import { Effect } from "effect";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ApiEnv } from "../../env.js";
-
-function refused(reply: FastifyReply, statusCode: number, code: string, message: string) {
-  return reply.code(statusCode).send({ success: false, code, statusCode, message });
-}
+import { refused, track } from "./track.js";
 
 export default async function partnerRoutes(app: FastifyInstance, { env }: { env: ApiEnv }) {
   if (!env.PARTNER_ORIGIN) return;
@@ -23,24 +20,34 @@ export default async function partnerRoutes(app: FastifyInstance, { env }: { env
     }
   };
 
-  app.post("/referrals/resolve", {
+  const json = (action: "classic" | "resolve") => ({
     bodyLimit: 256 * 1024,
     onRequest: [
-      origin(false),
-      app.authenticatePartnerKey("resolve"),
-      async (request, reply) => {
+      origin(action === "classic"),
+      app.authenticatePartnerKey(action),
+      async (request: FastifyRequest, reply: FastifyReply) => {
         if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
-          return refused(reply, 415, "UNSUPPORTED_MEDIA_TYPE", "JSON content type required");
+          return refused(reply, 415, "UNSUPPORTED_MEDIA_TYPE", "JSON content type required", request.headers.host === direct);
       },
     ],
-    errorHandler(error, request, reply) {
+    errorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply) {
       // Parser failures must not expose Fastify's message, input or native details.
+      const legacy = request.headers.host === direct;
       if (error instanceof Error && "statusCode" in error && (error.statusCode === 400 || error.statusCode === 413))
-        return refused(reply, error.statusCode, "INVALID_REQUEST", "Invalid request body");
-      request.log.error("Referral resolution failed");
-      return refused(reply, 503, "REFERRAL_UNAVAILABLE", "Referral service unavailable");
+        return refused(reply, error.statusCode, "INVALID_REQUEST", "Invalid request body", legacy);
+      request.log.error("Partner referral request failed");
+      const status = request.partnerKey?.grant.actions.includes("classic") ? 500 : 503;
+      return refused(reply, status, "REFERRAL_UNAVAILABLE", legacy ? "Internal Server Error" : "Referral service unavailable", legacy);
     },
-  }, async (request, reply) => Effect.runPromise(resolveReferralCode(request.partnerKey!, request.body).pipe(
+  });
+
+  app.post("/track/signup", json("classic"), track("signup", partner));
+  app.post("/track/purchase", {
+    ...json("classic"),
+    config: { frozenPurchaseHost: partner },
+  }, track("purchase", partner));
+
+  app.post("/referrals/resolve", json("resolve"), async (request, reply) => Effect.runPromise(resolveReferralCode(request.partnerKey!, request.body).pipe(
     Effect.provideService(Database, request.db),
     Effect.match({
       onSuccess: resolution => resolution,
