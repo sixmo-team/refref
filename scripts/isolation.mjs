@@ -24,7 +24,7 @@ function requireEvidence(ok) {
 function bound(reply, target) {
   requireEvidence(reply?.protocol === binding.protocol && reply.policySha256 === binding.policySha256 &&
     uuid.test(target.lease) && Number.isSafeInteger(reply.at) && reply.at >= 0);
-  for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook"])
+  for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook", "diagnostics", "autonomy", "consoleInvite", "journey"])
     requireEvidence(reply[key] === target[key]);
 }
 
@@ -112,6 +112,11 @@ export function validateTrace(trace, target, filter) {
       requireEvidence((channel === "http" && localPorts.includes(port)) ||
         (channel === "ws" && source === "browser" && (port === local.http.app || port === local.http.auth)) ||
         (channel === "postgres" && port === local.postgres && source !== "browser"));
+    } else if (target.profile === "demo") {
+      requireEvidence(destinationClass === "local" && (
+        (channel === "http" && (localPorts.includes(port) || port === policy.profiles.demo.httpWebhook.port)) ||
+        (channel === "postgres" && source !== "browser" && port === 5432) ||
+        ((channel === "dns-udp" || channel === "dns-tcp") && port === 53)));
     } else if (destinationClass === "local") {
       requireEvidence(["https", "http", "wss", "dns-udp", "dns-tcp", "postgres"].includes(channel));
       if (channel === "dns-udp" || channel === "dns-tcp") requireEvidence(port === 53);
@@ -183,10 +188,10 @@ async function localWorker(started, lease) {
 export async function superviseIsolation(target, { exchange, now }, run) {
   const scope = { ...target, ...binding };
   let lastAt = -1;
-  async function ask(authority, action) {
+  async function ask(authority, action, input) {
     const nonce = randomUUID();
     const before = now();
-    const reply = await exchange(authority, action, scope, { nonce });
+    const reply = await exchange(authority, action, scope, { nonce, input });
     bound(reply, scope);
     requireEvidence(reply.nonce === nonce && reply.at > lastAt && reply.at >= before && reply.at <= now());
     lastAt = reply.at;
@@ -250,10 +255,18 @@ export async function superviseIsolation(target, { exchange, now }, run) {
     let pending = Promise.resolve();
     let closed = false;
     try {
-      return await run(() => {
+      const queue = operation => {
         requireEvidence(!closed);
-        pending = pending.then(snapshot);
+        pending = pending.then(operation);
         return pending.then(value => structuredClone(value));
+      };
+      return await run(() => queue(snapshot), (action, input) => {
+        if (scope.journey) {
+          requireEvidence(["inspect", "fault", "release", "restart", "worker"].includes(action));
+          return queue(() => ask("stand", `journey/${action}`, input));
+        }
+        requireEvidence(scope.autonomy && ["inspect", "restart", "advance", "smtp"].includes(action));
+        return queue(() => ask("stand", `autonomy/${action}`, input));
       });
     } finally {
       closed = true;
@@ -311,23 +324,41 @@ export async function withIsolation(options, run) {
   const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
   if (!/^[a-z][a-z0-9-]{1,23}-[0-9a-f-]{36}$/.test(project) || !uuid.test(project.slice(-36)) ||
       !["off", "smtp"].includes(mail) || typeof enabled !== "boolean" || typeof classic !== "boolean" ||
-      !["private", "signup", "local-source"].includes(profile) || (profile !== "private" && mail !== "smtp") ||
+      !["private", "signup", "local-source", "demo"].includes(profile) ||
+      (profile === "demo" ? mail !== "off" || !options.journey : profile !== "private" && mail !== "smtp") ||
+      (options.journey !== undefined && (enabled || options.diagnostics !== undefined || options.autonomy !== undefined ||
+        options.consoleInvite !== undefined || !["signup", "demo"].includes(profile) ||
+        !["core", "classic", "native", "storage"].includes(options.journey) ||
+        classic !== (options.journey === "classic") || (classic && profile === "demo"))) ||
+      (options.diagnostics !== undefined && (profile !== "signup" || !["on", "off", "unavailable"].includes(options.diagnostics))) ||
+      (options.consoleInvite !== undefined && (options.consoleInvite !== true || profile !== "signup" || enabled ||
+        options.autonomy !== undefined || options.diagnostics !== undefined)) ||
+      (options.autonomy !== undefined && (profile === "local-source" || mail !== "smtp" || options.diagnostics !== undefined ||
+        !["fresh", "from-B", "from-F"].includes(options.autonomy))) ||
       (profile === "local-source" && (classic || enabled || options.smtpPort !== local.smtp)) ||
       (options.smtpPort !== undefined && (mail === "off" || !smtp.ports.includes(options.smtpPort))))
     throw new Error("Invalid isolation request");
   verifySockets(["filter", "sensor", "stand"]);
   const scope = { ...binding, project, lease: randomUUID(), mail, webhook: enabled, profile, classic,
+    ...(options.diagnostics === undefined ? {} : { diagnostics: options.diagnostics }),
+    ...(options.autonomy === undefined ? {} : { autonomy: options.autonomy }),
+    ...(options.journey === undefined ? {} : { journey: options.journey }),
+    ...(options.consoleInvite === true && { consoleInvite: true }),
     smtpPort: mail === "smtp" ? options.smtpPort ?? 465 : null };
   const now = () => Number(process.hrtime.bigint() / 1000n);
-  return superviseIsolation(scope, { exchange, now }, async trace => {
+  return superviseIsolation(scope, { exchange, now }, async (trace, autonomy) => {
     const services = classic ? [...localServices, "classic-api", "classic-refer", "classic-assets"] : localServices;
-    const origins = profile === "local-source"
+    const origins = profile === "local-source" || profile === "demo"
       ? Object.fromEntries(Object.entries(local.http).map(([name, port]) => [name, `http://localhost:${port}`]))
       : Object.fromEntries(services.map(name => [name, `https://${name}.refref.test:4310`]));
+    if (profile === "demo") origins.store = `http://localhost:${policy.profiles.demo.httpWebhook.port}`;
+    if (scope.autonomy) origins.site = "https://site.refref.test:4310";
     const caFile = `${guardRoot}/${scope.lease}/ca.pem`;
     requireEvidence(new X509Certificate(readFileSync(caFile)).ca);
     return run({ origins, caFile, smtpHost: mail === "smtp" ? smtp.host : null,
       smtpPort: scope.smtpPort, webhookOrigin: enabled ? webhook.origin : null, trace,
+      ...(scope.autonomy && { autonomy }),
+      ...(scope.journey && { journey: autonomy, lease: scope.lease, project }),
       async readMail(to) {
         requireEvidence(mail === "smtp" && typeof to === "string" && /^[^\s@]+@[^\s@]+\.test$/.test(to));
         const result = await exchange("stand", "mail", scope, { to });

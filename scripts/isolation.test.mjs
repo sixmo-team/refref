@@ -100,7 +100,7 @@ test("local source cannot reuse the Compose relay, ingress, alternate ports or u
 
 // Scripted Unix authority responses, not VM or release evidence. Each timestamp
 // uses the same synthetic monotonic clock, including the independent stop fence.
-function session(change = () => {}) {
+function session(change = () => {}, requested = target) {
   let clock = 0;
   let stopped = false;
   let snapshot = 0;
@@ -110,7 +110,7 @@ function session(change = () => {}) {
   const exchange = async (authority, action, scope, { nonce }) => {
     const key = `${authority}/${action}`;
     calls.push(key);
-    assert.deepEqual(scope, { ...target, ...binding });
+    assert.deepEqual(scope, { ...requested, ...binding });
     assert.equal(typeof nonce, "string");
     let reply;
     switch (key) {
@@ -122,6 +122,8 @@ function session(change = () => {}) {
         reply = { admitted: true, fresh: true, durable: true, DISABLE_SIGN_UP: "true",
           VITE_DISABLE_SIGN_UP: "true", at: 191 };
         break;
+      case "stand/journey/inspect":
+      case "stand/autonomy/inspect": reply = { at: clock + 1, image: "test-image" }; break;
       case "sensor/trace": {
         const at = stopped ? 240 : 210 + 10 * snapshot++;
         reply = { ...watch, build, product: { ...product, end: at }, attempts, at };
@@ -133,11 +135,11 @@ function session(change = () => {}) {
       default: assert.fail(key);
     }
     clock = reply.at;
-    const evidence = structuredClone({ ...scope, nonce, ...reply });
+    const evidence = structuredClone({ ...reply, ...scope, nonce });
     change(key, evidence, stopped);
     return evidence;
   };
-  return { calls, run: fn => superviseIsolation(target, { exchange, now: () => clock }, fn) };
+  return { calls, run: fn => superviseIsolation(requested, { exchange, now: () => clock }, fn) };
 }
 
 test("missing admission, deny coverage or independent controls never send stand/start", async () => {
@@ -179,6 +181,61 @@ test("stale, untimed, misrouted and wrong-port controls block launch", async () 
     await assert.rejects(trial.run(() => assert.fail("ran product")), /unverifiable/i);
     assert.ok(!trial.calls.includes("stand/start"));
   }
+});
+
+test("diagnostics trial: observer and stand must agree on the selected sink before launch", async () => {
+  const requested = { ...target, profile: "signup", diagnostics: "unavailable" };
+  const trial = session((key, reply) => {
+    if (key === "stand/start") {
+      reply.DISABLE_SIGN_UP = reply.VITE_DISABLE_SIGN_UP = "false";
+      reply.diagnostics = "on";
+    }
+  }, requested);
+  await assert.rejects(trial.run(() => assert.fail("ran wrong profile")), /unverifiable/i);
+  assert.ok(trial.calls.includes("stand/start"));
+  assert.ok(trial.calls.includes("stand/stop"));
+});
+
+test("rehearsal controls are scoped to one admitted snapshot and cannot start another service", async () => {
+  const scope = { ...target, autonomy: "from-F" };
+  const trial = session(undefined, scope);
+  await trial.run(async (_trace, control) => {
+    assert.equal((await control("inspect", { phase: "loaded" })).image, "test-image");
+    assert.throws(() => control("../start", {}), /unverifiable/i);
+  });
+  for (const change of [{ nonce: randomUUID() }, { autonomy: "fresh" }, { lease: randomUUID() }, { at: 1 }]) {
+    const altered = session((key, reply) => {
+      if (key === "stand/autonomy/inspect") Object.assign(reply, change);
+    }, scope);
+    await assert.rejects(altered.run(async (_trace, control) => {
+      await assert.rejects(control("inspect", {}));
+    }), /unverifiable/i);
+    assert.ok(altered.calls.includes("stand/stop"));
+  }
+});
+
+test("journey lease: pin the integration flavor and reject non-journey controls and changed receipts", async () => {
+  const scope = { ...target, profile: "demo", journey: "native", webhook: false, mail: "off", smtpPort: null };
+  const run = (change = {}) => session((key, reply) => {
+    if (key === "stand/start") reply.DISABLE_SIGN_UP = reply.VITE_DISABLE_SIGN_UP = "false";
+    if (key === "sensor/trace") reply.attempts = [{ ...reply.attempts[0], channel: "http", port: 3003 }];
+    if (key === "stand/journey/inspect") Object.assign(reply, change);
+  }, scope);
+  const trial = run();
+  await trial.run(async (_trace, control) => {
+    assert.equal((await control("inspect", {})).journey, "native");
+    for (const action of ["smtp", "../release", "start", "sql"]) assert.throws(() => control(action, {}));
+  });
+  assert.ok(trial.calls.includes("stand/journey/inspect"));
+  for (const change of [{ journey: "storage" }, { lease: randomUUID() }, { profile: "signup" }, { nonce: randomUUID() }]) {
+    const altered = run(change);
+    await assert.rejects(altered.run((_trace, control) => control("inspect", {})), /unverifiable/i);
+    assert.ok(altered.calls.includes("stand/stop"));
+  }
+  const trace = { ...record(), ...scope };
+  const filter = { ...enforcement(), ...scope };
+  for (const attempt of [...trace.attempts, { ...trace.attempts[0], port: 5432, channel: "postgres" }])
+    assert.throws(() => validateTrace({ ...trace, attempts: [attempt] }, scope, filter), /unverifiable/i);
 });
 
 test("only fresh cumulative snapshots through shutdown pass, even if the product is quiet", async () => {
@@ -232,6 +289,16 @@ test("no application code runs with an invalid isolation request", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
   for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" },
+    { profile: "signup", diagnostics: "always" }, { diagnostics: "on" },
+    { profile: "demo", webhook: false, mail: "off" }, { profile: "demo", journey: "core", webhook: false },
+    { journey: "classic" }, { profile: "signup", journey: "unknown", webhook: false },
+    { profile: "signup", journey: "core", webhook: false, autonomy: "fresh" },
+    { profile: "signup", journey: "classic", webhook: false, classic: false },
+    { profile: "demo", journey: "classic", webhook: false, classic: true, mail: "off" },
+    { consoleInvite: true }, { profile: "signup", consoleInvite: "true", webhook: false },
+    { profile: "signup", consoleInvite: true, webhook: false, autonomy: "fresh" },
+    { autonomy: "production" }, { autonomy: "fresh", mail: "off" },
+    { autonomy: "from-F", profile: "signup", diagnostics: "off" },
     { profile: "local-source", smtpPort: 465 }, { profile: "local-source", webhook: false, smtpPort: 465, classic: true },
     { profile: "local-source", webhook: false, mail: "off" }, { profile: "local-source", webhook: false, smtpPort: 587 }]) {
     await assert.rejects(withIsolation({ ...options, ...change }, () => { started = true; }), /invalid isolation request/i);

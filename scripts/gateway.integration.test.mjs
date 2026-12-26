@@ -14,6 +14,7 @@ test("offline: classic hosts require opt-in and only Console trusts asset images
   const html = { auth: "<script>auth()</script>", app: "<script>app()</script>" };
   for (const enabled of [false, true]) {
     const config = gatewayHosts({ origins, classic: enabled ? classic : null }, html);
+    assert.match(config, /map \$host \$refref_partner_authority \{ default partner\.fixture\.test:4310; \}/);
     for (const origin of Object.values(classic))
       assert.equal(config.includes(`server_name ${new URL(origin).hostname};`), enabled);
     for (const name of ["app", "auth"]) {
@@ -153,6 +154,14 @@ test("originsAndPrefixes: cold gateway and private services over real TLS", { ti
     }
     assert.equal((await get("app", "/", { Host: new URL(stand.origins.auth).host })).status, 421);
     assert.equal((await get("api", "/openapi")).status, 200);
+    const prefixed = await get("partner", "/tracking/openapi");
+    const direct = await get("classic-api", "/openapi");
+    assert.equal(prefixed.status, 200);
+    assert.equal(direct.status, 200);
+    assert.match(prefixed.body, /\/landing-context/);
+    assert.match(prefixed.body, /\/offer\/reserve/);
+    assert.match(direct.body, /\/track\/purchase/);
+    assert.doesNotMatch(direct.body, /\/offer\/|\/landing-context|\/referrals\/resolve/);
     assert.equal((await get("api", "/tracking/v1/track/purchase")).status, 404);
     const redirect = await get("partner", "/participant-portal/test?step=2");
     assert.equal(redirect.status, 308);
