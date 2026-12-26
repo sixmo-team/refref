@@ -60,16 +60,17 @@ The API writes JSON log lines to stdout with the Fastify (pino) logger. A reques
 
 ## Run and test
 
-Migrate the database first: `DATABASE_URL=... pnpm -F @refref/coredb db:migrate`.
+Use the [admitted source workspace](../../README.md#local-development-with-pnpm). Migrate the disposable database once, then set the DML `DATABASE_URL`, `HOST=127.0.0.1` and the same auth settings as Core in `apps/api/.env` (0600). Do not pass Core's mail file. With the watcher running, check `http://localhost:3001/openapi` against `openapi.yaml`; edits to imported TypeScript restart the server on this same port.
 
 ```sh
-cp .env.example .env
+node scripts/dev.mjs check-ports     # before starting the local services
 pnpm -F @refref/api dev          # http://localhost:3001
 pnpm -F @refref/api build && pnpm -F @refref/api start
 
 pnpm -F @refref/api type:check
 pnpm -F @refref/api lint
 pnpm -F @refref/api test:run
+pnpm -F @refref/api test:watch
 # In the disposable test runner only (packages/coredb/README.md):
 pnpm -F @refref/api test:db
 ```

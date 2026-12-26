@@ -37,8 +37,10 @@ The service writes JSON log lines to stdout with the Fastify (pino) logger. A re
 
 ## Run and test
 
+Follow the [admitted source setup](../../README.md#local-development-with-pnpm). Set only `HOST=127.0.0.1` and the migrated disposable database's DML `DATABASE_URL` in `apps/refer/.env` (0600). Check `http://localhost:3002/health`. Neither mail nor auth secrets belong here.
+
 ```sh
-cp .env.example .env
+node scripts/dev.mjs check-ports     # before starting the local services
 pnpm -F @refref/refer dev        # http://localhost:3002
 pnpm -F @refref/refer build && pnpm -F @refref/refer start
 

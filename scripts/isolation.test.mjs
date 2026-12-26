@@ -84,6 +84,20 @@ test("a blocked vendor attempt, unapproved port or profile crossing is still a f
   }
 });
 
+test("local source cannot reuse the Compose relay, ingress, alternate ports or unobserved listeners", () => {
+  const local = { ...target, profile: "local-source", webhook: false };
+  const filter = { ...enforcement(), ...local, loopbackOnly: true };
+  const trace = { ...record(), ...local, unexpectedListeners: 0, unapprovedLookups: 0, acmeStarts: 0 };
+  const [http, smtp] = trace.attempts;
+  trace.attempts = [{ ...http, channel: "ws", port: 3000 }, { ...smtp, address: "127.0.0.1" }];
+  assert.equal(validateTrace(trace, local, filter).attempts[0].channel, "ws");
+  for (const change of [{ unexpectedListeners: 1 }, { unapprovedLookups: 1 }, { acmeStarts: undefined },
+    { attempts: [http] }, { attempts: [smtp] }, { attempts: [{ ...http, channel: "http", port: 3003 }] },
+    { attempts: [{ ...http, channel: "ws", port: 3001 }] }, { attempts: [{ ...http, channel: "postgres", port: 5432 }] }])
+    assert.throws(() => validateTrace({ ...trace, ...change }, local, filter));
+  assert.throws(() => validateTrace(trace, local, { ...filter, loopbackOnly: false }));
+});
+
 // Scripted Unix authority responses, not VM or release evidence. Each timestamp
 // uses the same synthetic monotonic clock, including the independent stop fence.
 function session(change = () => {}) {
@@ -217,7 +231,9 @@ test("cleanup stops a failed launch but never disarms a live lease", async () =>
 test("no application code runs with an invalid isolation request", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
-  for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" }]) {
+  for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" },
+    { profile: "local-source", smtpPort: 465 }, { profile: "local-source", webhook: false, smtpPort: 465, classic: true },
+    { profile: "local-source", webhook: false, mail: "off" }, { profile: "local-source", webhook: false, smtpPort: 587 }]) {
     await assert.rejects(withIsolation({ ...options, ...change }, () => { started = true; }), /invalid isolation request/i);
   }
   assert.equal(started, false);

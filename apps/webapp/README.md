@@ -4,12 +4,15 @@
 
 ## Run and verify
 
+Follow the [admitted source setup](../../README.md#local-development-with-pnpm). Use the same public origins and password/signup flags in dev and build. Never set secrets in `VITE_*`. Stop dev before preview; keep Core, API, Refer and Assets running, and preview Auth separately on `http://localhost:3006`.
+
 ```sh
 pnpm -F @refref/webapp dev         # http://localhost:3000
 pnpm -F @refref/webapp type:check
 pnpm -F @refref/webapp lint
 pnpm -F @refref/webapp test:run
 pnpm -F @refref/webapp build       # static files in dist/, src/routeTree.gen.ts, and the bundle size budget
+pnpm -F @refref/webapp preview     # http://localhost:3000, fails if occupied
 ```
 
 The pages need a running core and auth app. `build` writes static files to `dist/`. Serve them from any static host that answers each path without a file with `index.html`, so that each route of the router loads.

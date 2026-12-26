@@ -4,12 +4,15 @@
 
 ## Run and verify
 
+Use the [admitted source setup](../../README.md#local-development-with-pnpm). For local password signup use `VITE_ENABLE_PASSWORD_AUTH=true`, `VITE_DISABLE_SIGN_UP=false` and matching Core settings. Keep the two SPAs on their original ports; stop both dev watchers before preview, leaving Core and the other services running. Never give either SPA mail or database credentials.
+
 ```sh
 pnpm -F @refref/auth-app dev         # http://localhost:3006
 pnpm -F @refref/auth-app type:check
 pnpm -F @refref/auth-app lint
 pnpm -F @refref/auth-app test:run
 pnpm -F @refref/auth-app build       # static files in dist/, and src/routeTree.gen.ts
+pnpm -F @refref/auth-app preview     # http://localhost:3006, fails if occupied
 ```
 
 The pages need a running core. `build` writes static files to `dist/`. Serve them from any static host that answers each path without a file with `index.html`, so that each route of the router loads.

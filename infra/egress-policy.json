@@ -33,6 +33,12 @@
     "private": {
       "outbound": []
     },
+    "local-source": {
+      "address": "127.0.0.1",
+      "http": { "app": 3000, "api": 3001, "refer": 3002, "core": 3004, "assets": 3005, "auth": 3006 },
+      "postgres": 55432,
+      "smtp": 465
+    },
     "isolation": {
       "smtp": {
         "source": "backend",

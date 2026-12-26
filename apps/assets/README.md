@@ -4,10 +4,11 @@
 
 ## Build
 
-The bundles use `VITE_REFREF_API_ENDPOINT` when a page does not give the API URL (`data-api-url` on the landing script, `apiUrl` in Widget `init`). Set it before the build:
+Use the [admitted source workspace](../../README.md#local-development-with-pnpm). On a clean export build the Widget's workspace dependencies first. The bundles use `VITE_REFREF_API_ENDPOINT` when a page does not give the API URL (`data-api-url` on the landing script, `apiUrl` in Widget `init`). Set it before the build:
 
 ```bash
 export VITE_REFREF_API_ENDPOINT="http://localhost:3001"
+pnpm exec turbo run build --filter='@refref/widget^...' --force
 pnpm -F @refref/assets build           # development bundles
 pnpm -F @refref/assets build:release   # production (minified) bundles
 ```
@@ -26,7 +27,8 @@ The build runs the builds of `@refref/widget` and `@refref/attribution-script` a
 ## Serve
 
 ```bash
-pnpm -F @refref/assets start   # PORT (default 3005) and HOST (default 0.0.0.0)
+export HOST=127.0.0.1
+pnpm -F @refref/assets start   # http://localhost:3005
 pnpm -F @refref/assets dev     # copies new package builds and serves them
 ```
 
@@ -38,7 +40,7 @@ pnpm -F @refref/assets dev     # copies new package builds and serves them
 | `/widget.js`, `/widget.latest.js`, `/scripts/widget.js`                | `widget.v1.js`      |
 | `/app/widget`                                                          | `app/widget.html`   |
 
-Watch mode (`dev`) does not build the packages: it copies a bundle when its package build writes it, for example after `pnpm -F @refref/widget build`.
+Choose `start` or `dev`, not both. Watch mode copies **built files**, not source edits. In another terminal with the same public endpoint, run `pnpm -F @refref/widget -F @refref/attribution-script build`. Compare `/widget.js` and `/attribution.js` on port 3005 to the new `dist/*.umd.js` files. Assets needs no database, mail or auth credentials.
 
 ## Checks
 

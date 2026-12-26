@@ -95,12 +95,14 @@ Core writes JSON log lines to stdout with the Fastify (pino) logger. A request l
 
 ## Run and test
 
-Migrate the database first: `DATABASE_URL=... pnpm -F @refref/coredb db:migrate`.
+Follow the [admitted source setup](../../README.md#local-development-with-pnpm). After migration set the disposable DML `DATABASE_URL`, `HOST=127.0.0.1`, a fresh stable `BETTER_AUTH_SECRET`, `ENABLE_PASSWORD_AUTH=true`, `DISABLE_SIGN_UP=false` and `REFREF_MAIL_FILE` in `apps/core/.env` (0600). Give the same auth settings to API only. For the isolated loopback receiver, use the SMTP example above with address `127.0.0.1`, port `465` and TLS `implicit` in both settings and destination. Pass `NODE_EXTRA_CA_CERTS` pointing to the worker-issued CA **when launching dev**, not in `.env`: Node loads trust at startup. Never disable certificate checks.
+
+The independent offline job runs `env -i /opt/refref/bin/node --test scripts/local-source.integration.test.mjs` on the clean admitted export, **before** installing dependencies there. Its `local-source` lease requires loopback only, no Docker, verified PG16 and sandboxed Chromium, local SMTP/TLS and active network observation. It prepares its own temporary copy and database, not yours. Missing admission or any missing worker service is a failure.
 
 `pnpm -F @refref/core demo:setup` prepares an isolated demo user (`REFREF_DEMO_EMAIL`, default `demo@example.com`) and demo Workspace data. Supply `REFREF_DEMO_PASSWORD`, `REFREF_SEED_API_KEY` and `REFREF_SEED_CLIENT_SECRET` explicitly. Setup consumes the new user's verification link in memory. Running Core still requires its own mail route.
 
 ```sh
-cp .env.example .env
+node scripts/dev.mjs check-ports     # before starting the local services
 pnpm -F @refref/core dev         # http://localhost:3004
 pnpm -F @refref/core build && pnpm -F @refref/core start
 

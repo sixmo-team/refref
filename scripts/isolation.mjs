@@ -1,4 +1,4 @@
-import { readFileSync, lstatSync } from "node:fs";
+import { createReadStream, readFileSync, lstatSync, realpathSync } from "node:fs";
 import { X509Certificate, createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { isDeepStrictEqual } from "node:util";
@@ -7,6 +7,8 @@ const policyBytes = readFileSync(new URL("../infra/egress-policy.json", import.m
 const policy = JSON.parse(policyBytes);
 const binding = { protocol: 2, policySha256: createHash("sha256").update(policyBytes).digest("hex") };
 const { smtp, webhook } = policy.profiles.isolation;
+const local = policy.profiles["local-source"];
+const localPorts = Object.values(local.http);
 const webhookHost = new URL(webhook.origin).hostname;
 const guardRoot = "/run/refref-isolation";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -35,6 +37,7 @@ function coverage(reply, target) {
 
 function denyFilter(filter, target) {
   coverage(filter, target);
+  if (target.profile === "local-source") requireEvidence(filter.loopbackOnly === true);
   requireEvidence(filter.filter === "on" && filter.default === "deny" &&
     filter.forwarded === 0 && filter.externalRoutes === 0);
 }
@@ -82,6 +85,10 @@ function checkObservation(trace, target, filter) {
   // supplied to the filter for it to acknowledge.
   checkControls(trace.controls, trace.control);
   checkControls(filter.controls, trace.control);
+  if (target.profile === "local-source") {
+    // Includes transient binds and processes, even if nobody connected.
+    requireEvidence(trace.unexpectedListeners === 0 && trace.unapprovedLookups === 0 && trace.acmeStarts === 0);
+  }
 }
 
 /** A blocked product attempt is a failure, even if all functional assertions passed. */
@@ -101,11 +108,16 @@ export function validateTrace(trace, target, filter) {
       Number.isInteger(port) && port > 0 && port <= 65535 &&
       Number.isSafeInteger(at) && at >= time && at <= product.end);
     time = at;
-    if (destinationClass === "local") {
+    if (target.profile === "local-source" && destinationClass === "local") {
+      requireEvidence((channel === "http" && localPorts.includes(port)) ||
+        (channel === "ws" && source === "browser" && (port === local.http.app || port === local.http.auth)) ||
+        (channel === "postgres" && port === local.postgres && source !== "browser"));
+    } else if (destinationClass === "local") {
       requireEvidence(["https", "http", "wss", "dns-udp", "dns-tcp", "postgres"].includes(channel));
       if (channel === "dns-udp" || channel === "dns-tcp") requireEvidence(port === 53);
     } else if (destinationClass === "smtp") {
-      requireEvidence(event.address === smtp.address && event.host === smtp.host &&
+      const address = target.profile === "local-source" ? local.address : smtp.address;
+      requireEvidence(event.address === address && event.host === smtp.host &&
         target.mail === "smtp" && source === smtp.source && channel === "smtp" &&
         port === target.smtpPort && smtp.ports.includes(port));
     } else {
@@ -144,6 +156,27 @@ async function exchange(authority, action, scope, extra) {
   return result;
 }
 
+// In this profile the VM starts only the non-forwarding TLS relay. Its
+// independent verifier pins the immutable worker image (including the PG
+// libraries and Chromium resources) and the executables we actually launch.
+async function localWorker(started, lease) {
+  requireEvidence(started.receiverOnly === true && started.docker === false &&
+    started.loopbackOnly === true && started.workerVerified === true);
+  for (const name of ["node", "postgres", "initdb", "pg_ctl", "psql", "chromium"]) {
+    const path = `/opt/refref/bin/${name}`;
+    const stat = lstatSync(path);
+    requireEvidence(realpathSync(path) === path && stat.isFile() && stat.uid === 0 &&
+      !(stat.mode & 0o022) && (stat.mode & 0o111) && /^[a-f0-9]{64}$/.test(started.toolSha256?.[name]));
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    requireEvidence(hash.digest("hex") === started.toolSha256[name]);
+  }
+  const ca = `${guardRoot}/${lease}/ca.pem`;
+  const stat = lstatSync(ca);
+  requireEvidence(realpathSync(ca) === ca && stat.isFile() && stat.uid === 0 && !(stat.mode & 0o022) &&
+    createHash("sha256").update(readFileSync(ca)).digest("hex") === started.caSha256);
+}
+
 // Each request is a fresh fence. In particular a sensor snapshot must be
 // sealed AFTER stand/stop, not merely received after it. No build or product
 // is permitted by stand/admit; only stand/start may launch either.
@@ -164,11 +197,12 @@ export async function superviseIsolation(target, { exchange, now }, run) {
   requireEvidence(admission.admitted === true);
   let watching = false;
   let launching = false;
-  let watch, preflight, launchTime, previous;
+  let watch, preflight, launchTime, localStart, previous;
   async function snapshot() {
     const observation = await ask("sensor", "trace");
     const filter = await ask("filter", "status");
     const current = validateTrace(observation, scope, filter);
+    if (localStart !== undefined) requireEvidence(current.build.start <= localStart);
     requireEvidence(observation.since === watch.since && filter.since === preflight.since &&
       isDeepStrictEqual(observation.control, watch.control) && isDeepStrictEqual(observation.controls, watch.controls) &&
       isDeepStrictEqual(filter.controls, preflight.controls) && current.build.start >= launchTime);
@@ -201,8 +235,15 @@ export async function superviseIsolation(target, { exchange, now }, run) {
     requireEvidence(started.admitted === true && started.fresh === true && started.durable === true &&
       started.DISABLE_SIGN_UP === String(scope.profile === "private") &&
       started.VITE_DISABLE_SIGN_UP === started.DISABLE_SIGN_UP);
-    const first = await snapshot();
-    requireEvidence(first.product.start <= started.at);
+    if (scope.profile === "local-source") {
+      // There is no app traffic yet. The first nonempty trace is required
+      // after the callback launches PG and the dev tools, and again on stop.
+      localStart = started.at;
+      await localWorker(started, scope.lease);
+    } else {
+      const first = await snapshot();
+      requireEvidence(first.product.start <= started.at);
+    }
 
     // Keep the cumulative prefix private and serialize concurrent trace reads.
     // A caller catching a rejected trace cannot turn that lease into a pass.
@@ -239,7 +280,8 @@ export async function withIsolation(options, run) {
   const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
   if (!/^[a-z][a-z0-9-]{1,23}-[0-9a-f-]{36}$/.test(project) || !uuid.test(project.slice(-36)) ||
       !["off", "smtp"].includes(mail) || typeof enabled !== "boolean" || typeof classic !== "boolean" ||
-      !["private", "signup"].includes(profile) || (profile === "signup" && mail !== "smtp") ||
+      !["private", "signup", "local-source"].includes(profile) || (profile !== "private" && mail !== "smtp") ||
+      (profile === "local-source" && (classic || enabled || options.smtpPort !== local.smtp)) ||
       (options.smtpPort !== undefined && (mail === "off" || !smtp.ports.includes(options.smtpPort))))
     throw new Error("Invalid isolation request");
   const root = lstatSync(guardRoot);
@@ -256,7 +298,9 @@ export async function withIsolation(options, run) {
   const now = () => Number(process.hrtime.bigint() / 1000n);
   return superviseIsolation(scope, { exchange, now }, async trace => {
     const services = classic ? [...localServices, "classic-api", "classic-refer", "classic-assets"] : localServices;
-    const origins = Object.fromEntries(services.map(name => [name, `https://${name}.refref.test:4310`]));
+    const origins = profile === "local-source"
+      ? Object.fromEntries(Object.entries(local.http).map(([name, port]) => [name, `http://localhost:${port}`]))
+      : Object.fromEntries(services.map(name => [name, `https://${name}.refref.test:4310`]));
     const caFile = `${guardRoot}/${scope.lease}/ca.pem`;
     requireEvidence(new X509Certificate(readFileSync(caFile)).ca);
     return run({ origins, caFile, smtpHost: mail === "smtp" ? smtp.host : null,

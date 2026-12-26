@@ -33,7 +33,7 @@ jobs:
           [[ "$APP_ID" =~ ^[1-9][0-9]*$ ]]
           # filter=latest, one run per required name, all bound to the same
           # signed report digest and UTC expiry. Never accept skipped jobs.
-          required='["refref/admission","refref/format-build-types-lint-unit","refref/database","refref/platform","refref/demo"]'
+          required='["refref/admission","refref/format-build-types-lint-unit","refref/database","refref/platform","refref/local-source","refref/demo"]'
           for attempt in {1..120}; do
             result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?app_id=$APP_ID&filter=latest&per_page=100" |
               jq -er --arg app "$APP_ID" --arg sha "$GITHUB_SHA" --argjson required "$required" '
