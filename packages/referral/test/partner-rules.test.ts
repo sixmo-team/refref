@@ -142,12 +142,28 @@ it("refuses incomplete or inconsistent saved decisions instead of silently issui
   const snapshot = snapshotClassicRules({ ...purchase, rules: [cash, discount] });
   for (const change of [{ revision: null }, { orderAmount: undefined }, { referrerId: "other" },
     { rules: [{ ...snapshot.rules[0], skipReason: undefined }] },
+    { rules: [{ ...snapshot.rules[0], config: undefined }] },
+    { rules: [{ ...snapshot.rules[0], metadata: undefined }] },
     { rules: [snapshot.rules[0], snapshot.rules[0]] }]) {
     const stored = JSON.parse(JSON.stringify({ ...snapshot, ...change }));
     assert.throws(() => evaluateClassicRules(stored));
   }
 });
 
+it("rechecks API monetary facts on replay before issuing a mixed fixed and percent batch", () => {
+  const rate = { ...cash, id: "rate", config: { ...cash.config, reward: { ...cash.config.reward, unit: "percent" } } };
+  const saved = snapshotClassicRules({ ...purchase, rules: [cash, rate] });
+  for (const orderAmount of [null, 0, -0.01]) {
+    const stored = JSON.parse(JSON.stringify({ ...saved, orderAmount }));
+    assert.throws(() => evaluateClassicRules(stored), /Unproven classic snapshot/);
+  }
+  for (const patch of [{ unit: "percentage" }, { type: "credit" }, { amount: "10" }, { validityDays: 0 }]) {
+    const stored = JSON.parse(JSON.stringify(saved));
+    Object.assign(stored.rules[1].config.reward, patch);
+    assert.throws(() => evaluateClassicRules(stored), /Invalid classic reward/);
+  }
+  assert.deepEqual(evaluateClassicRules(JSON.parse(JSON.stringify(saved))).map(row => row.amountMinor), [1000n, 2000n]);
+});
 it("rounds only once on signed major inputs, retaining zero; overflow rejects the entire accepted set", () => {
   const reward = (amount: number, unit?: string) => ({ ...cash, id: "second", config: { ...cash.config,
     reward: { type: "cash", amount, unit } } });

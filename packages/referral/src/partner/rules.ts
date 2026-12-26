@@ -129,7 +129,8 @@ function admitProgram({ program, projectId, programId, receivedAt, rules }: Clas
 
 // Only the documented V1 fields affect a reward. In particular, P09 must
 // reconcile an old B `percentage` into `fixed`; it is not a new `percent`.
-function snapshotConfig(config: Record<string, unknown>, event: string): EffectiveRule["config"] {
+function validateConfig(config: Record<string, unknown>): asserts config is RuleConfig {
+  if (!object(config.trigger) || typeof config.trigger.event !== "string") throw new Error("Invalid classic trigger");
   const { reward, conditions, participantType } = config;
   if (config.schemaVersion !== 1 || (participantType !== "referrer" && participantType !== "referee") ||
     (conditions !== undefined && (!object(conditions) || typeof conditions.firstPaidOnly !== "boolean" ||
@@ -142,6 +143,12 @@ function snapshotConfig(config: Record<string, unknown>, event: string): Effecti
     (minPurchaseAmount !== undefined && !finite(minPurchaseAmount)) ||
     (validityDays !== undefined && (!finite(validityDays) || !Number.isSafeInteger(validityDays) || validityDays <= 0)))
     throw new Error("Invalid classic reward");
+}
+
+function snapshotConfig(config: Record<string, unknown>, event: string): EffectiveRule["config"] {
+  validateConfig(config);
+  const { participantType, conditions, reward } = config;
+  const { type, amount, unit, currency, minPurchaseAmount, validityDays } = reward;
   const terms: RuleConfig["reward"] = { type, amount };
   if (unit !== undefined) terms.unit = unit;
   if (currency !== undefined) terms.currency = currency;
@@ -212,6 +219,8 @@ export function evaluateClassicRules(snapshot: ClassicRuleSnapshot) {
   const { schemaVersion, revision, programId, orderAmount, transport, rules } = snapshot;
   if (schemaVersion !== 1 || (transport !== "api" && transport !== "web") ||
     (orderAmount !== null && !finite(orderAmount)) || !Array.isArray(rules) ||
+    (transport === "api" && snapshot.eventType === "purchase" && (orderAmount === null || orderAmount <= 0)) ||
+    (snapshot.participantId !== null && snapshot.participantId === snapshot.referrerId) ||
     (programId === null ? revision !== null || rules.length !== 0 :
       !programId || revision === null || !Number.isInteger(revision) || revision < 1))
     throw new Error("Unproven classic snapshot");
@@ -221,11 +230,15 @@ export function evaluateClassicRules(snapshot: ClassicRuleSnapshot) {
     if (!rule.ruleId || seen.has(rule.ruleId)) throw new Error("Invalid saved rule identity");
     seen.add(rule.ruleId);
     if (rule.skipReason === "inactive" || rule.skipReason === "event_mismatch") continue;
+    if (!("config" in rule) || !object(rule.config)) throw new Error("Missing classic rule terms");
+    validateConfig(rule.config);
     const recipient = rule.config.participantType === "referrer" ? snapshot.referrerId : snapshot.participantId;
     if (rule.config.trigger.event !== snapshot.eventType || recipient !== rule.participantId ||
       rule.skipReason !== skipReason(rule.config, recipient))
       throw new Error("Inconsistent classic reward decision");
     if (rule.skipReason !== null) continue;
+    if (!("metadata" in rule) || !object(rule.metadata) || rule.metadata.schemaVersion !== 1 ||
+      typeof rule.metadata.notes !== "string") throw new Error("Missing classic reward metadata");
     const { type, amount, unit, currency } = rule.config.reward;
     const base = unit === "percent" ? orderAmount || (transport === "api" ? 0 : undefined) : undefined;
     rows.push({
