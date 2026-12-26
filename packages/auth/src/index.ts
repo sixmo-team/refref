@@ -33,6 +33,15 @@ import {
 /** How many random slugs a personal Workspace tries before sign-up fails. */
 const slugAttempts = 5;
 
+// Session-mutating and identity-bearing BA actions. Sign-out, verification,
+// recovery and the initial creation by BA have their own authentication rules.
+const personalActions = new Set([
+  "/update-user", "/change-password", "/set-password", "/verify-password", "/change-email",
+  "/delete-user", "/delete-user/callback", "/list-accounts", "/link-social", "/unlink-account",
+  "/get-access-token", "/refresh-token", "/account-info", "/list-sessions", "/revoke-session",
+  "/revoke-sessions", "/revoke-other-sessions",
+]);
+
 /**
  * Whether creating a Workspace failed because its slug is taken: Better
  * Auth's own check, or the unique index under a race.
@@ -921,14 +930,6 @@ export function getAuth(config: AuthConfig): Auth {
           const target = ctx.body?.newUserCallbackURL ?? ctx.body?.callbackURL;
           await addOAuthServerContext({ consoleSignup: isConsoleSignup(target, returns, linkBaseURL) });
         }
-        // Each Console page load lists the Workspaces of the session, so the
-        // list also repairs a signed-in user without a Workspace, such as
-        // after a failed repair at sign-in.
-        if (ctx.path === "/organization/list") {
-          const session = await getSessionFromCtx(ctx);
-          if (session)
-            await repairDefaultOrganization(session.user.id, "Workspace list");
-        }
         // The hook runs before Better Auth validates the body, which can be absent.
         const body: unknown = ctx.body;
         const configId =
@@ -941,10 +942,13 @@ export function getAuth(config: AuthConfig): Auth {
           throw new APIError("BAD_REQUEST", {
             message: "Create API keys in the RefRef Console.",
           });
-        if (ctx.request && ctx.path.startsWith("/api-key/")) {
+        if (ctx.path.startsWith("/organization/") || ctx.path.startsWith("/api-key/") || personalActions.has(ctx.path)) {
           const session = await getSessionFromCtx(ctx);
-          if (session && !(await verifiedPerson(db, session.user.id)))
-            throw new APIError("FORBIDDEN", { message: "Verified person required." });
+          if (session) {
+            if (!(await verifiedPerson(db, session.user.id)))
+              throw new APIError("FORBIDDEN", { message: "Verified person required." });
+            if (ctx.path === "/organization/list") await repairDefaultOrganization(session.user.id, "Workspace list");
+          }
         }
         if (ctx.path === "/api-key/create" && !apiKeyEnvironment(configId))
           throw new APIError("BAD_REQUEST", {
@@ -991,6 +995,10 @@ export function getAuth(config: AuthConfig): Auth {
       },
       session: {
         create: {
+          before: async (session) => {
+            if (!(await verifiedPerson(db, session.userId)))
+              throw new APIError("FORBIDDEN", { message: "Verified person required." });
+          },
           // The repair for a failed sign-up, or for a user who left the last
           // Workspace. It never blocks sign-in.
           after: (session) =>

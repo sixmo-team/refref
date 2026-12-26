@@ -8,7 +8,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appsV1Prefix } from "@refref/api-contracts/apps/v1";
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema, schema, type DBType } from "@refref/coredb";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
 import {
   createTenantWorld,
@@ -327,6 +327,30 @@ describe("Better Auth through core", () => {
 });
 
 describe("/apps/v1 guard", () => {
+  it.each(["service", "banned", "expired-ban", "unverified"])("live person: %s cannot use a previously issued session", async state => {
+    const { userId, email, cookie } = await signUp();
+    const workspaceId = await personalWorkspace(userId);
+    expect((await get(probe(workspaceId), { cookie })).statusCode).toBe(200);
+    if (state === "unverified") {
+      await db.update(schema.user).set({ emailVerified: false }).where(eq(schema.user.id, userId));
+    } else {
+      await db.insert(partnerSchema.accountState).values({ userId, service: state === "service",
+        banned: state !== "service", banExpires: state === "expired-ban" ? new Date(0) : null });
+    }
+    const prior = await db.$count(schema.session, eq(schema.session.userId, userId));
+    for (const response of [
+      await get(probe(workspaceId), { cookie }),
+      await get("/api/auth/organization/list", { cookie }),
+      await postJson("/api/auth/update-user", { name: "Blocked update" }, { cookie }),
+      await postJson("/api/auth/refref/personal-workspace", {}, { cookie }),
+    ]) expect(response.statusCode).toBe(403);
+    const login = await postJson("/api/auth/sign-in/email", { email, password });
+    expect(login.statusCode).toBe(403);
+    expect(await db.$count(schema.session, eq(schema.session.userId, userId))).toBe(prior);
+    const [saved] = await db.select({ name: schema.user.name }).from(schema.user).where(eq(schema.user.id, userId));
+    expect(saved?.name).not.toBe("Blocked update");
+    expect((await postJson("/api/auth/sign-out", {}, { cookie })).statusCode).toBe(200);
+  });
   it("accepts a member of the path Workspace, with no-store", async () => {
     const { cookie, userId } = await signUp();
     const personal = await personalWorkspace(userId);

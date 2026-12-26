@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Auth } from "@refref/auth";
-import { schema } from "@refref/coredb";
+import { schema, verifiedPerson } from "@refref/coredb";
 import { workspaceProject } from "@refref/referral";
 import {
   registerRequestLimits,
@@ -98,6 +98,8 @@ export default async function consoleScope(
     const session = await auth.api.getSession({ headers });
     if (!session)
       return sendAppsV1Error(reply, "AUTH_REQUIRED", "Sign in to continue.");
+    if (!(await verifiedPerson(fastify.db, session.user.id)))
+      return sendAppsV1Error(reply, "FORBIDDEN", "Verified person required.");
 
     const { workspaceId, projectId } = scopeParams.parse(request.params);
     if (!workspaceId)

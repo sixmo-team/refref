@@ -1,6 +1,6 @@
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema, schema, type DBType } from "@refref/coredb";
 import * as templates from "@refref/email-templates";
 import { and, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -882,6 +882,17 @@ describe("methodMatrix: native magic links", () => {
     await Promise.all([other.enablePersonalWorkspace(id), server.enablePersonalWorkspace(id)]);
     expect(await memberships(id)).toEqual([{ workspaceId: expect.any(String), role: "owner" }]);
     expect((await memberships(id))[0]!.workspaceId).not.toBe(workspaceId);
+  });
+  it.each(["banned", "service"])("does not establish a magic session for a %s account", async state => {
+    const known = await signUp();
+    const server = instance();
+    const url = await send(server, known.email);
+    const before = await db.$count(schema.session, eq(schema.session.userId, known.userId));
+    await db.insert(partnerSchema.accountState).values({ userId: known.userId,
+      banned: state === "banned", service: state === "service", banExpires: new Date(0) });
+    const result = await verify(server, url);
+    expect(session(result)).toBe(false);
+    expect(await db.$count(schema.session, eq(schema.session.userId, known.userId))).toBe(before);
   });
   it("rejects expired links across instances without creating the account", async () => {
     const email = nextEmail();
