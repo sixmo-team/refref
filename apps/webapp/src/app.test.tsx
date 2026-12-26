@@ -124,13 +124,14 @@ const project = (slug: string, name: string) => ({
   appStoreId: null,
   androidRedirect: false,
   iosInterstitial: false,
-  metadata: null,
+  metadata: null as string | null,
   qualifyingEventTypes: ["signup", "purchase"],
   createdAt: at,
   updatedAt: at,
 });
 /** The Projects of each Workspace, as core lists them. */
 const projects: Record<string, ReturnType<typeof project>[]> = {};
+const blockedSites = new Set<string>();
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status });
@@ -153,8 +154,13 @@ const fetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit): Promis
     });
   const inWorkspace = projects[workspaceId ?? ""] ?? [];
   if (init?.method === "POST" && url.pathname === projectsPath.replace(":workspaceId", workspaceId ?? "")) {
-    // Keep the dialog open; the PostgreSQL scenario exercises the success path.
-    return json(409, { error: { code: "CONFLICT", message: "Choose another name." } });
+    const live = project("plus", "Acme Plus");
+    inWorkspace.push(live);
+    return json(200, {
+      ...live, clientId: "client-live", clientSecret: "synthetic-live",
+      sandbox: { ...live, environment: "sandbox", id: `${live.id}_sandbox`, liveProjectId: live.id,
+        slug: "plus-sandbox", clientId: "client-test", clientSecret: "synthetic-test" },
+    });
   }
   if (url.pathname === projectsPath.replace(":workspaceId", workspaceId ?? ""))
     return json(
@@ -170,10 +176,13 @@ const fetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit): Promis
     return json(404, {
       error: { code: "NOT_FOUND", message: "Project not found." },
     });
+  if (url.pathname.endsWith("/programs")) return json(200, []);
   if (url.pathname.endsWith("/referral-links")) return json(200, []);
   if (init?.method === "PATCH" && url.pathname.endsWith(`/projects/${found.id}`)) {
-    if (fetch.mock.calls.filter(([, options]) => options?.method === "PATCH").length === 1)
-      return json(409, { error: { code: "CONFLICT", message: "Fix the link destination first." } });
+    if (blockedSites.delete(found.id))
+      return json(409, { error: { code: "CONFLICT", message: "Fix the link destination first.",
+        details: [{ path: "url", message: "Program summer: Set a landing page for referral codes." }],
+      } });
     found.url = null;
     return json(200, found);
   }
@@ -252,6 +261,7 @@ beforeEach(() => {
     role: "owner",
   });
   auth.notify();
+  blockedSites.clear();
   projects["ws_a"] = [project("acme", "Acme"), project("zeta", "Zeta")];
   projects["ws_b"] = [project("beta", "Beta project")];
 
@@ -483,11 +493,12 @@ describe("Projects page", () => {
       ? [{ path: urlOf(input).pathname, body: JSON.parse(String(init.body)) as unknown }] : []);
   }
   async function beginProject() {
-    await open("/ws_a/projects");
+    const router = await open("/ws_a/projects");
     await waitFor(() => expect(text()).toContain("Zeta"));
     await press("Create Project");
     await waitFor(() => expect(document.getElementById("project-name")).not.toBeNull());
     enter("project-name", "Acme Plus");
+    return router;
   }
 
   it("Анкета: back keeps answers, invalid custom provider cannot submit, hostname becomes HTTPS", async () => {
@@ -517,15 +528,45 @@ describe("Projects page", () => {
     }]));
   });
 
-  it("Проект без сайта: quick creation sends neither details nor URL", async () => {
+  it("keeps the submitted dialog mounted on Escape until creation completes", async () => {
     await beginProject();
+    let release!: (response: Response) => void;
+    const request = new Promise<Response>(resolve => { release = resolve; });
+    fetch.mockImplementationOnce(() => request);
     await press("Create Project");
+    await waitFor(() => expect(writes("POST")).toHaveLength(1));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    act(() => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(button("Create Project", dialog).disabled).toBe(true);
+    expect(document.getElementById("project-name")).not.toBeNull();
+    await act(async () => release(json(409, { error: { code: "CONFLICT", message: "Choose another name." } })));
+    await waitFor(() => expect(button("Create Project", dialog).disabled).toBe(false));
+  });
+  it("Проект без сайта: quick creation sends neither details nor URL", async () => {
+    const router = await beginProject();
+    await press("Create Project");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_plus/programs"));
     await waitFor(() => expect(writes("POST")).toEqual([{
       path: "/apps/v1/workspaces/ws_a/projects", body: { name: "Acme Plus" },
     }]));
   });
 
+  it("shows only the imported setup answers and hides them after access is revoked", async () => {
+    const first = projects["ws_a"]![0]!;
+    first.metadata = JSON.stringify({
+      refref: { appType: "mobile_app", useCase: "affiliates", paymentProvider: "Local" },
+      internal: "not-for-the-page",
+    });
+    await open("/ws_a/prj_acme/settings/general");
+    await waitFor(() => expect(text()).toContain("Mobile app"));
+    expect(text()).toContain("Affiliate referrals");
+    expect(text()).not.toContain("not-for-the-page");
+    projects["ws_a"] = [];
+    await act(() => queryClient.invalidateQueries({ queryKey: ["console", "ws_a", "project.get"] }));
+    await waitFor(() => expect(text()).not.toContain("Affiliate referrals"));
+  });
   it("Снять URL: require confirmation, show an unresolved dependency, retry only on request", async () => {
+    blockedSites.add("prj_acme");
     await open("/ws_a/prj_acme/settings/general");
     await waitFor(() => expect(text()).toContain("Remove website"));
     await press("Remove website");
@@ -534,6 +575,7 @@ describe("Projects page", () => {
     await press("Remove website");
     await press("Confirm removal");
     await waitFor(() => expect(text()).toContain("Review link destinations"));
+    expect(text()).toContain("Program summer: Set a landing page for referral codes.");
     expect(inputs()).toContain("https://acme.example.test");
     expect(writes("PATCH")).toEqual([{
       path: "/apps/v1/workspaces/ws_a/projects/prj_acme", body: { url: null },

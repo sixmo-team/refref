@@ -2864,6 +2864,24 @@ describe("Workspace in the URL", () => {
     });
   });
 
+  it("keeps Sandbox when switching to another Project pair", async () => {
+    core["GET /apps/v1/workspaces/ws_a/projects"] = () => [
+      { ...project, sandbox: { id: "prj_acme_sandbox", slug: "acme-sandbox" } },
+      { ...project, id: "prj_other", name: "Other shop", slug: "other",
+        sandbox: { id: "prj_other_sandbox", slug: "other-sandbox" } },
+    ];
+    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme_sandbox"] = () => ({
+      ...project, id: "prj_acme_sandbox", slug: "acme-sandbox", environment: "sandbox",
+      liveProjectId: project.id, counterpartId: project.id,
+    });
+    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme_sandbox/participants"] = () => [];
+    await open("/ws_a/prj_acme_sandbox/participants");
+    const toggle = '[aria-label="Project: Acme. Switch Project"]';
+    await waitFor(() => expect(find(toggle)).toBeDefined());
+    click(find(toggle));
+    await waitFor(() => expect(find("a", "Other shop").getAttribute("href"))
+      .toBe("/ws_a/prj_other_sandbox/participants"));
+  });
   it("keeps the Workspace in the Live and Sandbox links, on the same section", async () => {
     await open("/ws_a/prj_acme/referrals");
     await waitFor(() =>

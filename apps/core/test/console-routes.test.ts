@@ -195,6 +195,14 @@ describe("Console routes", () => {
       },
     },
     {
+      operation: "project.update" as const,
+      service: referral.updateProject,
+      request: { url: null },
+      projectId: projectA.id,
+      input: { projectId: projectA.id, url: null },
+      result: { ...projectA, url: null },
+    },
+    {
       operation: "referrers.getAll" as const,
       service: referral.listReferrers,
       request: { offset: "50" },
@@ -649,9 +657,8 @@ describe("Console routes", () => {
     expect(referral.updateProjectMobileApp).not.toHaveBeenCalled();
   });
 
-  it("refuse a null Project URL, a non-HTTPS logo, and a bad brand color", async () => {
+  it("refuse a non-HTTPS logo and a bad brand color", async () => {
     for (const request of [
-      { url: null },
       { logo: "http://acme.example/logo.svg" },
       { brandColor: "teal" },
     ]) {

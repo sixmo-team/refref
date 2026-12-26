@@ -12,7 +12,8 @@ export const Route = createFileRoute(
 )({
   component: function ProjectGeneralSettings() {
     const { projectId } = Route.useParams();
-    const { data } = useConsoleQuery("project.get", {}, projectId);
+    const { data, isError } = useConsoleQuery("project.get", {}, projectId);
+    if (isError && !data) return <p role="alert">Project details are no longer available.</p>;
     const answers = projectAnswers(data?.metadata ?? null);
     return (
       <div className="flex flex-col gap-4">

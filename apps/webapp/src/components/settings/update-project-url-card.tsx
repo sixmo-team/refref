@@ -99,6 +99,7 @@ export function UpdateProjectUrlCard({ projectId }: { projectId: string }) {
               name="url"
               validators={{
                 onChange: ({ value }) => {
+                  if (!value.trim() && !project.url) return undefined;
                   return projectWebsite(value) ? undefined : "Enter a valid website or choose Remove website.";
                 },
               }}
@@ -146,7 +147,9 @@ export function UpdateProjectUrlCard({ projectId }: { projectId: string }) {
           </CardFooter>
         </Card>
       </form>
-      {updateProjectMutation.error?.status === 409 && <ProjectLinkDestinations projectId={projectId} />}
+      {updateProjectMutation.error?.status === 409 && (
+        <ProjectLinkDestinations projectId={projectId} issues={updateProjectMutation.error.details} />
+      )}
     </>
   );
 }

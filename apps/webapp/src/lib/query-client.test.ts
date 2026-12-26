@@ -43,6 +43,19 @@ describe("global error handling", () => {
     expect(assign.mock.calls).toEqual([[signIn], [signIn]]);
   });
 
+  it.each([401, 403, 404])("forgets a denied project's previous answers after HTTP %i", async status => {
+    const key = ["console", "ws", "project.get", { projectId: "one", input: {} }];
+    const other = ["console", "ws", "project.get", { projectId: "two", input: {} }];
+    queryClient.setQueryData(key, { metadata: "old answers" });
+    queryClient.setQueryData(other, { metadata: "accessible" });
+    const denied = new ConsoleError(status, status === 401 ? "AUTH_REQUIRED" : status === 403 ? "FORBIDDEN" : "NOT_FOUND", "Denied");
+    await expect(queryClient.fetchQuery({
+      queryKey: key, staleTime: 0, retry: false, queryFn: () => Promise.reject(denied),
+    })).rejects.toBe(denied);
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+    expect(queryClient.getQueryState(key)?.error).toBe(denied);
+    expect(queryClient.getQueryData(other)).toEqual({ metadata: "accessible" });
+  });
   it("shows the message of a role error", async () => {
     await failQuery(
       new ConsoleError(403, "FORBIDDEN", "Workspace owner or admin required."),

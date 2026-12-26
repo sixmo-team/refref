@@ -36,13 +36,7 @@ export function CreateProjectDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        {open && <ProjectForm close={() => onOpenChange(false)} />}
-      </DialogContent>
-    </Dialog>
-  );
+  return open ? <ProjectForm close={() => onOpenChange(false)} /> : null;
 }
 
 function ProjectForm({ close }: { close: () => void }) {
@@ -91,6 +85,8 @@ function ProjectForm({ close }: { close: () => void }) {
   }
 
   return (
+    <Dialog open onOpenChange={next => { if (!next && !create.isPending) close(); }}>
+      <DialogContent className="sm:max-w-md">
     <form className="grid gap-4" onSubmit={submit}>
       <DialogHeader>
         <DialogTitle>{step ? `About ${name.trim()}` : "Create a Project"}</DialogTitle>
@@ -157,5 +153,7 @@ function ProjectForm({ close }: { close: () => void }) {
         </Button>}
       </DialogFooter>
     </form>
+      </DialogContent>
+    </Dialog>
   );
 }

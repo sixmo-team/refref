@@ -25,7 +25,16 @@ function handleError(error: Error, showRoleError: boolean) {
 }
 
 export const queryClient = new QueryClient({
-  queryCache: new QueryCache({ onError: (error) => handleError(error, true) }),
+  queryCache: new QueryCache({
+    onError: (error, query) => {
+      // A refetch failure normally retains the old value. An explicit
+      // refusal revokes access to it; keep the error and the other scopes.
+      if (query.queryKey[0] === "console" && query.state.data !== undefined &&
+          error instanceof ConsoleError && [401, 403, 404].includes(error.status))
+        query.setState({ data: undefined, dataUpdatedAt: 0 });
+      handleError(error, true);
+    },
+  }),
   mutationCache: new MutationCache({
     onError: (error, _variables, _context, mutation) =>
       handleError(error, mutation.options.onError === undefined),

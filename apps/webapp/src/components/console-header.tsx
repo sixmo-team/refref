@@ -78,7 +78,7 @@ export function ConsoleHeader() {
                           pathname,
                           workspaceId,
                           projectId,
-                          item.id,
+                          projectId === pair?.sandbox.id ? item.sandbox.id : item.id,
                         )}
                       />
                     }
