@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { initEnvironment } from "./dev.mjs";
-import { buildOptions, verifiedSet, composeOptions, safeLog, statusRows, stageSecrets } from "./private-stack.mjs";
+import { buildOptions, verifiedSet, composeOptions, safeLog, statusRows, stageMail, stageSecrets } from "./private-stack.mjs";
 
 const digest = () => randomBytes(32).toString("hex");
 const installation = randomUUID();
@@ -14,6 +14,9 @@ const images = { backend: digest(), migrate: digest(), assets: digest(), gateway
 const permit = { installation, report: createHash("sha256").update(report).digest("hex"), images,
   provenance: true, sbom: true, reviewed: true };
 const approved = () => verifiedSet(report, installation, permit);
+const mailDestination = { transport: "smtp", host: "relay.example.test", address: "10.0.0.8", port: 2525, tls: "starttls" };
+const mailSettings = { REFREF_MAIL_TRANSPORT: "smtp", REFREF_SMTP_HOST: "relay.example.test", REFREF_SMTP_PORT: "2525",
+  REFREF_SMTP_TLS: "starttls", REFREF_SMTP_FROM: "sender@example.test", REFREF_SMTP_USER: "sender", REFREF_SMTP_PASSWORD: "test-only" };
 
 function temporary(t) {
   const dir = mkdtempSync("/tmp/refref-operator-");
@@ -33,7 +36,7 @@ test("operatorCli: do not activate a stale, incomplete or overridden private ima
 test("sourceOffer: no unreviewed archive, mixed commit or shared origin in the gateway", t => {
   const dir = temporary(t), commit = "a".repeat(40);
   const offer = { path: `/source/refref-${commit}.tar`, sha256: digest(), rightsReviewed: true, commit };
-  const options = (source, site) => composeOptions(dir, installation, approved(), { site }, { source, commit });
+  const options = (source, site) => composeOptions(dir, installation, approved(), { site }, { source, commit, mailDestination });
   for (const change of [{ rightsReviewed: false }, { path: "/source/latest.tar" }, { sha256: "" }, { commit: "b".repeat(40) }])
     assert.throws(() => options({ ...offer, ...change }));
   assert.throws(() => options(offer, "https://app.refref.test:4310"));
@@ -44,12 +47,21 @@ test("operatorCli: only the reviewed project and immutable targets reach actual 
   const pins = approved();
   const commit = "b".repeat(40);
   const source = { commit, path: `/source/refref-${commit}.tar`, sha256: digest(), rightsReviewed: true };
-  const { env, prefix } = composeOptions(dir, installation, pins, { site: "https://help.internal.test:4310" }, { commit, source });
+  const { env, prefix } = composeOptions(dir, installation, pins, { site: "https://help.internal.test:4310" },
+    { commit, source, mailDestination, workerEnabled: false, cookieSameSite: "none" });
   assert.ok(env.DOCKER_HOST.endsWith(`/${installation}/engine.sock`));
   env.DOCKER_HOST = "unix://nonexistent";
   const services = JSON.parse(execFileSync("/usr/bin/docker", [...prefix, "config", "--format", "json"], {env}));
   assert.equal(services.name, `private-${installation}`);
   assert.equal(services.services.backend.environment.DOCS_ORIGIN, "https://help.internal.test:4310");
+  assert.equal(services.services.backend.environment.REFERRAL_WORKER_ENABLED, "false");
+  assert.equal(services.services.backend.environment.AUTH_COOKIE_SAME_SITE, "none");
+  assert.equal(services.services.backend.environment.REFREF_SOURCE_OFFER, "true");
+  assert.equal(services.secrets.refref_mail.file, join(dir, "mounts/runtime/refref-mail.json"));
+  for (const [service, config] of Object.entries(services.services)) {
+    assert.equal(config.environment?.REFREF_MAIL_FILE, service === "backend" ? "/run/secrets/refref-mail.json" : undefined);
+    assert.equal(!!config.secrets?.some(secret => secret.source === "refref_mail"), service === "backend");
+  }
   const offers = services.services.gateway.volumes;
   assert.deepEqual(offers.map(v => v.target).sort(), ["/srv/source/index.html", `/srv/source/refref-${commit}.tar`]);
   assert.ok(offers.every(v => v.type === "bind" && v.read_only === true && !v.bind?.create_host_path));
@@ -61,21 +73,64 @@ test("operatorCli: only the reviewed project and immutable targets reach actual 
   assert.deepEqual(services.services.gateway.ports.map(({host_ip, target}) => [host_ip, target]), [["127.0.0.1", 4310]]);
   assert.equal(services.services.bootstrap.volumes[0].source, join(dir, "owner"));
   assert.equal(services.secrets.refref_owner.file, join(dir, "mounts/runtime/refref_owner"));
-  assert.throws(() => composeOptions(dir, "shared-prod", pins));
+  assert.throws(() => composeOptions(dir, "shared-prod", pins, undefined, { mailDestination }));
 });
 
 test("operatorCli: operator-only secrets stay out of public build arguments and disabled sinks receive no mount", t => {
   const dir = temporary(t);
   const { env, prefix } = composeOptions(dir, installation, approved(), undefined, {
-    diagnostics: true, consoleInvite: { projectId: "operator", programId: "operator-program" }, payoutNamespace: "merchant-1",
+    mailDestination, diagnostics: true, consoleInvite: { projectId: "operator", programId: "operator-program" }, payoutNamespace: "merchant-1",
   });
   assert.ok(prefix.includes("compose.diagnostics.yml"));
   assert.equal(env.REFREF_DIAGNOSTICS_DIR, join(dir, "diagnostics"));
   assert.equal(env.CONSOLE_INVITE_PROGRAM_ID, "operator-program");
   assert.equal(env.PAYOUT_MANUAL_EXECUTION_NAMESPACE, "merchant-1");
-  assert.ok(!composeOptions(dir, installation, approved()).prefix.includes("compose.diagnostics.yml"));
-  for (const change of [{ diagnostics: "true" }, { consoleInvite: { projectId: "only" } }, { payoutNamespace: "a\nb" }])
-    assert.throws(() => composeOptions(dir, installation, approved(), undefined, change));
+  assert.ok(!composeOptions(dir, installation, approved(), undefined, { mailDestination }).prefix.includes("compose.diagnostics.yml"));
+  for (const change of [{ diagnostics: "true" }, { consoleInvite: { projectId: "only" } }, { payoutNamespace: "a\nb" },
+    { cookieSameSite: "bad" }, { profile: "signup" }])
+    assert.throws(() => composeOptions(dir, installation, approved(), undefined, { mailDestination, ...change }));
+});
+
+test("operatorCli: maintenance pause reaches Compose and mail needs one approved nonsecret route", t => {
+  const dir = temporary(t);
+  const options = release => composeOptions(dir, installation, approved(), undefined, release);
+  assert.equal(options({ mailDestination, workerEnabled: false }).env.REFERRAL_WORKER_ENABLED, "false");
+  assert.equal(options({ mailDestination }).env.REFERRAL_WORKER_ENABLED, "true");
+  for (const workerEnabled of ["false", 0, null]) assert.throws(() => options({ mailDestination, workerEnabled }));
+  for (const route of [undefined, null, "off", { transport: "capture" }, { ...mailDestination, tls: "plain" },
+    { ...mailDestination, settings: mailSettings }, { ...mailDestination, address: "169.254.169.254" }])
+    assert.throws(() => options({ mailDestination: route }));
+});
+
+test("operatorCli: only the installation's matching private descriptor reaches the Core mount", t => {
+  const dir = temporary(t);
+  const file = join(dir, `refref-mail-${installation}.json`);
+  const options = composeOptions(dir, installation, approved(), undefined, { mailDestination });
+  assert.ok(options.prefix.includes("docker-compose.mail.yml"));
+  assert.equal(options.env.REFREF_MAIL_FILE, join(dir, "mounts/runtime/refref-mail.json"));
+  assert.doesNotMatch(JSON.stringify(options), /test-only|sender@example|REFREF_SMTP/);
+  const profile = JSON.stringify({ destination: mailDestination, settings: mailSettings });
+  writeFileSync(file, profile, { mode: 0o600 });
+  const stage = (route = mailDestination, active = false) => stageMail(dir, installation, route, active);
+  assert.throws(() => stageMail(dir, randomUUID(), mailDestination, false));
+  for (const change of [{ host: "other.example.test" }, { address: "10.0.0.9" }, { port: 465 }, { tls: "implicit" }])
+    assert.throws(() => stage({ ...mailDestination, ...change }));
+  chmodSync(file, 0o644);
+  assert.throws(() => stage());
+  chmodSync(file, 0o400);
+  const identity = stage();
+  assert.equal(readFileSync(options.env.REFREF_MAIL_FILE, "utf8"), profile);
+  assert.equal(statSync(options.env.REFREF_MAIL_FILE).mode & 0o777, 0o400);
+  assert.equal(stage(mailDestination, true), identity);
+  assert.throws(() => stage());
+  rmSync(file);
+  writeFileSync(file, profile.replace("test-only", "rotated"), { mode: 0o600 });
+  assert.throws(() => stage(mailDestination, true));
+  writeFileSync(file, JSON.stringify({ destination: mailDestination, settings: { ...mailSettings, REFREF_RESEND_API_KEY: "test-only" } }));
+  assert.throws(() => stage(), /unauthorized mail/i);
+  rmSync(file);
+  symlinkSync(options.env.REFREF_MAIL_FILE, file);
+  assert.throws(() => stage(mailDestination, true));
 });
 
 test("operatorCli: no raw request, env, host or secret ever reaches status or logs", () => {
@@ -122,6 +177,13 @@ test("operatorCli: only an isolated bounded builder may write a candidate, never
     logFiles: 3, privileged: false, exclusive: true, freeBytes: 8 * 1024 ** 3 };
   const args = buildOptions(builder, installation, report, "gateway", "/tmp/operator");
   assert.ok(args.includes("force-network-mode=none"));
+  assert.ok(args.includes("build-arg:VITE_DISABLE_SIGN_UP=true"));
+  assert.ok(args.includes("build-arg:VITE_REFREF_SOURCE_OFFER=false"));
+  const signup = { ...builder, profile: "signup", sourceOffer: true };
+  assert.throws(() => buildOptions(signup, installation, report, "gateway", "/tmp/operator"));
+  const isolated = buildOptions({ ...signup, disposable: true }, installation, report, "gateway", "/tmp/operator");
+  for (const arg of ["VITE_DISABLE_SIGN_UP=false", "VITE_REFREF_SIGNUP_FIXTURE=true", "VITE_REFREF_SOURCE_OFFER=true"])
+    assert.ok(isolated.includes(`build-arg:${arg}`));
   const featureBuild = buildOptions({ ...builder, diagnostics: true, consoleInvite: true, payoutNamespace: "server-only" },
     installation, report, "gateway", "/tmp/operator");
   assert.ok(featureBuild.includes("build-arg:VITE_REFREF_LOCAL_DIAGNOSTICS=true"));

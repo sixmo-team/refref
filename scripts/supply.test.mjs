@@ -338,6 +338,26 @@ test('a signed check must expire no later than its oldest source and every excep
   report.expiresAt = new Date(Date.parse(expiresAt) - 1).toISOString();
   assert.deepEqual(check(), []);
 });
+test('siteAdmission: only reviewed public files enter a separate optional static export', t => {
+  const { artifact, check, signed, directory } = fixture(t);
+  const origin = 'https://site.test';
+  const profile = sourceAppOrigin => artifact('site/profile.json', JSON.stringify({ origin, sourceAppOrigin }));
+  profile(null);
+  assert.deepEqual(check(), ['incomplete site export']);
+  for (const path of ['index.html', 'docs/platform/index.html', 'api/search', 'site.css', 'LICENSE'])
+    artifact(`site/out/${path}`, 'public');
+  assert.deepEqual(check(), []);
+  profile(origin);
+  assert.deepEqual(check(), ['site collision']);
+  profile('https://app.test');
+  const reviewed = signed();
+  assert.deepEqual(check(reviewed), []);
+  writeFileSync(join(directory, 'site/out/index.html'), 'changed');
+  assert.deepEqual(check(reviewed), ['site/out/index.html']);
+  artifact('site/out/index.html', 'public');
+  artifact('site/out/src/app.ts', 'not public');
+  assert.deepEqual(check(), ['unexpected site file']);
+});
 test('a site export must not enter the product even with a digest in the inventory', t => {
   const { input, check } = fixture(t);
   input('apps/www/content/page.mdx', 'site only');

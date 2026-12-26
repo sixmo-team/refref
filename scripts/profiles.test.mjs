@@ -43,6 +43,7 @@ function scope(t) {
 
 test("demo is separate, never builds or pulls, exposes loopback only and keeps all credentials explicit", t => {
   const { config, env } = scope(t);
+  env.REFREF_SOURCE_APP_ORIGIN = "https://app.refref.test";
   const { services, networks } = config("docker-compose.yml");
   assert.equal(networks.default.internal, true);
   for (const service of Object.values(services)) {
@@ -57,6 +58,8 @@ test("demo is separate, never builds or pulls, exposes loopback only and keeps a
   assert.equal(services.core.environment.WEBHOOK_ALLOWED_ORIGINS, "http://acme:3003");
   assert.equal(services.api.environment.DISABLE_SIGN_UP, "false");
   assert.equal(services.acme.environment.REFREF_API_KEY, env.REFREF_DEMO_API_KEY);
+  assert.equal(services.acme.environment.REFREF_SOURCE_APP_ORIGIN, env.REFREF_SOURCE_APP_ORIGIN);
+  assert.ok(Object.entries(services).every(([name, value]) => name === "acme" || value.environment?.REFREF_SOURCE_APP_ORIGIN === undefined));
   assert.equal(services.core.environment.REFREF_MAIL_FILE, "/run/secrets/refref-mail.json");
   for (const name of ["api", "refer", "acme", "assets"]) assert.equal(services[name].environment.REFREF_MAIL_FILE, undefined);
   delete env.REFREF_DEMO_PASSWORD;
@@ -84,6 +87,17 @@ test("only the gateway joins the optional billing network; default deployment ha
     assert.deepEqual(gateway.ports.map(port => [port.host_ip, port.target]), [["127.0.0.1", 4310]]);
     assert.equal(gateway.configs[0].target, "/etc/nginx/refref-billing/routes.conf");
   }
+});
+test("authBuildParity: only a disposable Compose overlay can select the signup image profile", t => {
+  const { config, env } = scope(t);
+  env.DISABLE_SIGN_UP = "false";
+  env.REFREF_SIGNUP_FIXTURE = "true";
+  const runtime = (...extra) => config("compose.private.yml", ...extra).services.backend.environment;
+  assert.equal(runtime().DISABLE_SIGN_UP, "true");
+  assert.equal(runtime().REFREF_SIGNUP_FIXTURE, undefined);
+  const signup = runtime("compose.signup.yml");
+  assert.equal(signup.DISABLE_SIGN_UP, "false");
+  assert.equal(signup.REFREF_SIGNUP_FIXTURE, "true");
 });
 test("private profile grants mail to the backend alone, bootstrap sees no mail or migrator secret", t => {
   const { config } = scope(t);

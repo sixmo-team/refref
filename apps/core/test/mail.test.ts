@@ -2,7 +2,8 @@ import { createRequire } from "node:module";
 import type * as SES from "@aws-sdk/client-sesv2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseEnv } from "../src/env.js";
-import { mailSender, parseMail } from "../src/mail.js";
+import { parseMail } from "../src/mail.js";
+import { mailSender } from "../src/mail-sender.js";
 import { htmlPart, withRelay } from "./mail-relay.js";
 
 const env = parseEnv({

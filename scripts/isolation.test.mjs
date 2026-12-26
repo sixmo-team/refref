@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { superviseIsolation, validateTrace, withIsolation } from "./isolation.mjs";
+import { privateScope, superviseIsolation, validateTrace, withIsolation } from "./isolation.mjs";
 
 const bytes = readFileSync(new URL("../infra/egress-policy.json", import.meta.url));
 const policy = JSON.parse(bytes);
@@ -81,6 +81,43 @@ test("a blocked vendor attempt, unapproved port or profile crossing is still a f
   }
   for (const changed of [{ webhook: false }, { mail: "off", smtpPort: null }]) {
     assert.throws(() => validateTrace({ ...record(), ...changed }, { ...target, ...changed }, { ...enforcement(), ...changed }));
+  }
+});
+
+test("private mail: both authorities and every delivery must match the one pinned TLS route", () => {
+  const installation = randomUUID();
+  const scopeFor = route => privateScope(installation, target.lease, false, route);
+  assert.equal(scopeFor(null).mail, "off");
+  assert.throws(() => scopeFor(undefined));
+  for (const route of [
+    { transport: "smtp", host: "relay.example.test", address: "10.0.0.8", port: 2525, tls: "starttls" },
+    { transport: "smtp", host: "relay.example.test", address: "10.0.0.8", port: 465, tls: "implicit" },
+    { transport: "resend", host: "api.resend.com", address: "192.0.2.7", port: 443, tls: "https" },
+    { transport: "postbox", host: "postbox.cloud.yandex.net", address: "192.0.2.8", port: 443, tls: "https" },
+  ]) {
+    const scope = scopeFor(route);
+    assert.deepEqual(scope, { ...binding, ...target, project: `private-${installation}`, webhook: false, mail: route.transport,
+      smtpPort: route.transport === "smtp" ? route.port : null, mailDestination: route });
+    assert.throws(() => scopeFor({ ...route, apiKey: "test-only" }));
+    const attempt = { ...record().attempts[1], channel: route.transport === "smtp" ? "smtp" : "https",
+      destinationClass: route.transport, host: route.host, address: route.address, port: route.port };
+    const trace = { ...record(), ...scope, attempts: [attempt] };
+    const filter = { ...enforcement(), ...scope };
+    assert.deepEqual(validateTrace(trace, scope, filter).attempts, [attempt]);
+    for (const change of [{ mailDestination: undefined }, { mailDestination: { ...route, tls: "plain" } },
+      { mailDestination: { ...route, host: "proxy.example.test" } }, { mailDestination: { ...route, address: "10.0.0.9" } }]) {
+      assert.throws(() => validateTrace({ ...trace, ...change }, scope, filter));
+      assert.throws(() => validateTrace(trace, scope, { ...filter, ...change }));
+    }
+    for (const change of [{ project: target.project }, { webhook: true }, { profile: "signup" },
+      { autonomy: "fresh" }, { journey: "core" }, { diagnostics: "on" }, { consoleInvite: true },
+      { mail: "off" }, { mailDestination: { ...route, tls: "plain" } }])
+      assert.throws(() => validateTrace({ ...trace, ...change }, { ...scope, ...change }, { ...filter, ...change }));
+    for (const change of [{ source: "api" }, { address: "10.0.0.9" }, { host: "other.example.test" },
+      { port: 25 }, { channel: "http" }, { destinationClass: "webhook" }, { verdict: "blocked" }])
+      assert.throws(() => validateTrace({ ...trace, attempts: [{ ...attempt, ...change }] }, scope, filter));
+    assert.throws(() => validateTrace({ ...trace, attempts: [record().attempts[1]] }, scope, filter));
+    assert.throws(() => validateTrace(trace, scope, { ...filter, externalRoutes: 1 }));
   }
 });
 
@@ -289,6 +326,7 @@ test("no application code runs with an invalid isolation request", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
   for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" },
+    { mailDestination: { transport: "smtp", host: "relay.example.test" } }, { mail: "resend" },
     { profile: "signup", diagnostics: "always" }, { diagnostics: "on" },
     { profile: "demo", webhook: false, mail: "off" }, { profile: "demo", journey: "core", webhook: false },
     { journey: "classic" }, { profile: "signup", journey: "unknown", webhook: false },

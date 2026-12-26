@@ -2,6 +2,7 @@ import { createReadStream, readFileSync, lstatSync, realpathSync } from "node:fs
 import { X509Certificate, createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { isDeepStrictEqual } from "node:util";
+import { parseMailDestination } from "../apps/core/src/mail.ts";
 
 const policyBytes = readFileSync(new URL("../infra/egress-policy.json", import.meta.url));
 const policy = JSON.parse(policyBytes);
@@ -26,6 +27,7 @@ function bound(reply, target) {
     uuid.test(target.lease) && Number.isSafeInteger(reply.at) && reply.at >= 0);
   for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook", "diagnostics", "autonomy", "consoleInvite", "journey"])
     requireEvidence(reply[key] === target[key]);
+  requireEvidence(isDeepStrictEqual(reply.mailDestination, target.mailDestination));
 }
 
 function coverage(reply, target) {
@@ -75,7 +77,29 @@ function windowAfter(window, earliest) {
     window.start >= earliest && window.end > window.start);
 }
 
+// Unlike a disposable test relay, a persistent route is admitted for a
+// specific installation and lease. It grants no DNS or general HTTPS access.
+function privateMailRoute(destination) {
+  const route = parseMailDestination(destination);
+  if (route.transport === "smtp") {
+    requireEvidence(smtp.tls.includes(route.tls));
+  } else {
+    const provider = policy.profiles[route.transport];
+    requireEvidence(provider.pinAddress === true && provider.source === smtp.source &&
+      provider.origin === `https://${route.host}` && provider.port === route.port);
+  }
+  return route;
+}
+
 function checkObservation(trace, target, filter) {
+  if (target.mailDestination !== undefined) {
+    const route = privateMailRoute(target.mailDestination);
+    requireEvidence(target.profile === "private" && target.project.startsWith("private-") &&
+      uuid.test(target.project.slice("private-".length)) && target.webhook === false &&
+      target.journey === undefined && target.autonomy === undefined &&
+      target.diagnostics === undefined && target.consoleInvite === undefined &&
+      target.mail === route.transport && target.smtpPort === (route.transport === "smtp" ? route.port : null));
+  }
   coverage(trace, target);
   denyFilter(filter, target);
   windowAfter(trace.control, trace.since);
@@ -101,7 +125,8 @@ export function validateTrace(trace, target, filter) {
   let time = product.start;
   for (const event of trace.attempts) {
     const { source, channel, destinationClass, port, verdict, at } = event;
-    const endpoint = destinationClass === "smtp" || destinationClass === "webhook";
+    const endpoint = destinationClass === "smtp" || destinationClass === "webhook" ||
+      destinationClass === "postbox" || destinationClass === "resend";
     // BuildKit has no network; only the control process should generate a build probe.
     requireEvidence(Object.keys(event).length === (endpoint ? 8 : 6) &&
       policy.workloads.includes(source) && source !== "build" && verdict === "allowed" &&
@@ -120,6 +145,11 @@ export function validateTrace(trace, target, filter) {
     } else if (destinationClass === "local") {
       requireEvidence(["https", "http", "wss", "dns-udp", "dns-tcp", "postgres"].includes(channel));
       if (channel === "dns-udp" || channel === "dns-tcp") requireEvidence(port === 53);
+    } else if (target.mailDestination) {
+      const route = target.mailDestination;
+      requireEvidence(destinationClass === route.transport && source === smtp.source &&
+        channel === (route.transport === "smtp" ? "smtp" : "https") &&
+        event.address === route.address && event.host === route.host && port === route.port);
     } else if (destinationClass === "smtp") {
       const address = target.profile === "local-source" ? local.address : smtp.address;
       requireEvidence(event.address === address && event.host === smtp.host &&
@@ -300,13 +330,21 @@ function verifySockets(authorities) {
   requireEvidence(sockets.size === authorities.length);
 }
 
+// Only BuildKit uses a no-mail lease. Never forward the descriptor/settings.
+export function privateScope(installation, lease, classic, destination) {
+  requireEvidence(typeof installation === "string" && uuid.test(installation) &&
+    typeof lease === "string" && uuid.test(lease) && typeof classic === "boolean");
+  const route = destination === null ? null : privateMailRoute(destination);
+  return { ...binding, project: `private-${installation}`, lease, profile: "private", webhook: false, classic,
+    mail: route?.transport ?? "off", smtpPort: route?.transport === "smtp" ? route.port : null,
+    ...(route && { mailDestination: route }) };
+}
+
 // A persistent private project has a VM-owned, already armed lease. Do not
 // start, reset or release it through the disposable stand protocol.
-export async function privateFence(installation, lease, classic) {
-  requireEvidence(uuid.test(installation) && uuid.test(lease));
+export async function privateFence(installation, lease, classic, destination) {
+  const scope = privateScope(installation, lease, classic, destination);
   verifySockets(["filter", "sensor"]);
-  const scope = { ...binding, project: `private-${installation}`, lease,
-    profile: "private", mail: "off", webhook: false, smtpPort: null, classic };
   async function current(authority, action) {
     const nonce = randomUUID();
     const before = Number(process.hrtime.bigint() / 1000n);
@@ -316,14 +354,15 @@ export async function privateFence(installation, lease, classic) {
   }
   const trace = await current("sensor", "trace");
   const filter = await current("filter", "status");
-  checkObservation(trace, scope, filter);
-  if (trace.attempts.length) validateTrace(trace, scope, filter);
+  if (trace.attempts?.length) validateTrace(trace, scope, filter);
+  else checkObservation(trace, scope, filter);
 }
 /** The provisioner owns cleanup on disconnect/TTL as well as explicit release. */
 export async function withIsolation(options, run) {
   const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
   if (!/^[a-z][a-z0-9-]{1,23}-[0-9a-f-]{36}$/.test(project) || !uuid.test(project.slice(-36)) ||
-      !["off", "smtp"].includes(mail) || typeof enabled !== "boolean" || typeof classic !== "boolean" ||
+      options.mailDestination !== undefined || !["off", "smtp"].includes(mail) ||
+      typeof enabled !== "boolean" || typeof classic !== "boolean" ||
       !["private", "signup", "local-source", "demo"].includes(profile) ||
       (profile === "demo" ? mail !== "off" || !options.journey : profile !== "private" && mail !== "smtp") ||
       (options.journey !== undefined && (enabled || options.diagnostics !== undefined || options.autonomy !== undefined ||

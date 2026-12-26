@@ -33,7 +33,7 @@ import consoleRoutes from "./console-routes.js";
 import consoleScope from "./console.js";
 import type { CoreEnv } from "./env.js";
 import healthRoutes from "./health.js";
-import { mailSender } from "./mail.js";
+import { mailSender } from "./mail-sender.js";
 import partnerScope from "./partner.js";
 import { startReferralWorker } from "./referral-worker.js";
 

@@ -34,7 +34,11 @@ export function privateProfile(source) {
     validateHosts([...Object.values(origins), ...Object.values(classic ?? {}), source.DOCS_ORIGIN]);
     origins.site = source.DOCS_ORIGIN;
   }
-  if (source.DISABLE_SIGN_UP !== "true" || source.ENABLE_PASSWORD_AUTH !== "true" ||
+  // Only an explicitly built disposable TLS fixture may accept registrations.
+  const signup = source.REFREF_SIGNUP_FIXTURE === "true";
+  if ((source.REFREF_SIGNUP_FIXTURE !== undefined && !["true", "false"].includes(source.REFREF_SIGNUP_FIXTURE)) ||
+      (signup && [...Object.values(origins), ...Object.values(classic ?? {})].some(url => !new URL(url).hostname.endsWith(".test"))) ||
+      source.DISABLE_SIGN_UP !== String(!signup) || source.ENABLE_PASSWORD_AUTH !== "true" ||
       source.ENABLED_SOCIAL_AUTH !== "" || source.ENABLE_MAGIC_LINK_AUTH !== "false" ||
       source.TRUSTED_ORIGINS !== `${origins.app},${origins.auth}`)
     throw new Error("Unsupported private authentication profile");
@@ -43,7 +47,8 @@ export function privateProfile(source) {
     if (!["true", "false"].includes(value)) throw new Error("Invalid private feature option");
     return value === "true";
   };
-  return { origins, classic: classic ?? null, methods: { password: true, signUp: false, magic: false, google: false },
+  return { origins, classic: classic ?? null, methods: { password: true, signUp: signup, magic: false, google: false },
+    sourceOffer: flag("REFREF_SOURCE_OFFER"),
     diagnostics: flag("REFREF_LOCAL_DIAGNOSTICS"), consoleInvite: flag("CONSOLE_INVITE_ENABLED") };
 }
 

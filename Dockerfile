@@ -22,6 +22,9 @@ ARG VITE_DOCS_ORIGIN=${REFREF_SITE_ORIGIN}
 ARG VITE_COMMUNITY_URL
 ARG VITE_REFREF_LOCAL_DIAGNOSTICS=false
 ARG VITE_CONSOLE_INVITE_ENABLED=false
+ARG VITE_REFREF_SOURCE_OFFER=false
+ARG VITE_REFREF_SIGNUP_FIXTURE=false
+ARG VITE_DISABLE_SIGN_UP=true
 ARG CLASSIC_API_ORIGIN
 ARG CLASSIC_REFER_ORIGIN
 ARG CLASSIC_ASSETS_ORIGIN
@@ -36,12 +39,11 @@ ENV VITE_APP_URL=$REFREF_APP_ORIGIN VITE_CORE_URL=$REFREF_CORE_ORIGIN VITE_AUTH_
     VITE_API_URL=$REFREF_API_ORIGIN VITE_REFREF_API_ENDPOINT=$REFREF_API_ORIGIN VITE_ASSETS_URL=$REFREF_ASSETS_ORIGIN \
     VITE_REFER_URL=$REFREF_REFER_ORIGIN VITE_PARTNER_ORIGIN=$REFREF_PARTNER_ORIGIN \
     VITE_TRUSTED_ORIGINS=$REFREF_APP_ORIGIN,$REFREF_AUTH_ORIGIN VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" \
-    VITE_DISABLE_SIGN_UP=true VITE_ENABLE_MAGIC_LINK_AUTH=false
+    VITE_DISABLE_SIGN_UP=$VITE_DISABLE_SIGN_UP VITE_ENABLE_MAGIC_LINK_AUTH=false
 RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer... \
       --filter=@refref/auth-app... --filter=@refref/webapp... && \
     pnpm -F @refref/assets build:release && \
-    (cd apps/www && node scripts/build.mjs && cp -RL out /tmp/site) && \
     node scripts/gateway-config.mjs && \
     find apps/assets/public apps/auth/dist apps/webapp/dist -name '*.map' -delete && \
     for service in core api refer coredb; do \

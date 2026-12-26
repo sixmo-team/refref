@@ -264,7 +264,7 @@ function compareTree(root, expected, bundle = false) {
       requireThat(!/[\x00-\x1f\\\ufffd]/.test(name), 'invalid path');
       if (bundle) {
         if (path === 'report.json' || path === 'report.sig') continue;
-        requireThat(/^(archives|images|sources|store|tools|consumers|transfer)(\/|$)/.test(path), 'unknown artifact');
+        requireThat(/^(archives|images|sources|store|tools|consumers|transfer|site)(\/|$)/.test(path), 'unknown artifact');
       } else {
         requireThat(!/^(?:\.git|\.superpowers|node_modules|\.npmrc|\.pnpmfile.*|pnpmfile.*|\.pnpm-store|\.gitmodules|patches|.*\.patch|.*\.diff|\.yarnrc.*|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/i.test(name), 'unsupported checkout input');
         requireThat(!name.startsWith('.env') || name === '.env.example', 'environment file');
@@ -597,6 +597,29 @@ function checkSources(report, versions, issued, expires) {
   }
 }
 
+// The site source and its build graph are never part of the application
+// checkout. Only a separate, signed static export may reach the gateway.
+function siteInputs(report, paths) {
+  const site = paths.filter(path => path.startsWith('site/'));
+  if (!site.length) return new Set();
+  const manifest = 'site/profile.json';
+  requireThat([manifest, 'site/out/index.html', 'site/out/docs/platform/index.html', 'site/out/api/search',
+    'site/out/LICENSE'].every(path => site.includes(path)), 'incomplete site export');
+  const profile = document(readFileSync(join(report.directory, manifest)));
+  fields(profile, ['origin', 'sourceAppOrigin'], 'site profile');
+  for (const raw of [profile.origin, ...(profile.sourceAppOrigin === null ? [] : [profile.sourceAppOrigin])]) {
+    const url = URL.parse(raw);
+    requireThat(url && url.protocol === 'https:' && url.origin === raw, 'site origin');
+  }
+  requireThat(profile.origin !== profile.sourceAppOrigin, 'site collision');
+  for (const path of site) {
+    if (path === manifest) continue;
+    requireThat(/^site\/out\/(?:[A-Za-z0-9_-]+\/)*(?:index\.html|[A-Za-z0-9_-]+\.(?:png|jpe?g|gif|webp|avif|ico))$/.test(path) ||
+      /^site\/out\/(?:LICENSE|api\/search|(?:site|search|forms)\.mjs|site\.css|sitemap\.xml|robots\.txt)$/.test(path), 'unexpected site file');
+  }
+  return new Set(site);
+}
+
 // Evidence and consumer source are never dependency archives or runtime
 // credentials. Standalone RefRef needs neither optional rehearsal group.
 function rehearsalInputs(report) {
@@ -670,9 +693,10 @@ export function checkAdmission(root, envelope, now, host, audit) {
     const required = ['tools/node', 'tools/pnpm', ...images.map(name => `images/${name}.oci.tar`), ...policy.sources.map(name => `sources/${name}.json`)];
     const paths = Object.keys(report.artifacts);
     const rehearsal = rehearsalInputs(report);
+    const site = siteInputs(report, paths);
     requireThat(required.every(path => paths.includes(path)) && paths.some(path => path.startsWith('store/')) &&
       paths.every(path => path.startsWith('store/') || path.startsWith('archives/') || required.includes(path) ||
-        rehearsal.has(path)), 'artifact inventory');
+        rehearsal.has(path) || site.has(path)), 'artifact inventory');
     requireThat(digest(host.nodePath) === report.artifacts['tools/node'], 'Node executable');
     const checks = new Map();
     const { lock, versions } = checkGraph(root, report, checks);

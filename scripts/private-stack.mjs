@@ -6,6 +6,8 @@ import {
   renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { parseMailDestination, readMailDescriptor } from "../apps/core/src/mail.ts";
 import { privateProfile } from "../apps/core/scripts/public-profile.mjs";
 import { privateFence } from "./isolation.mjs";
 
@@ -48,6 +50,24 @@ export function stageSecrets(dir) {
     if (role !== "refref_admin" && role !== "refref_migrator") stage(join(runtime, role), bytes, 0o400);
   }
   return { database, runtime };
+}
+
+const mailMount = dir => join(dir, "mounts/runtime/refref-mail.json");
+
+export function stageMail(dir, installation, approvedDestination, active) {
+  requirePrivate(id.test(installation));
+  const file = join(dir, `refref-mail-${installation}.json`);
+  const { bytes, destination } = readMailDescriptor(file, true);
+  requirePrivate(isDeepStrictEqual(destination, approvedDestination));
+  const mount = mailMount(dir);
+  if (active) {
+    requirePrivate(readMailDescriptor(mount).bytes.equals(bytes));
+  } else {
+    privateDirectory(join(dir, "mounts"));
+    privateDirectory(join(dir, "mounts/runtime"));
+    writeFileSync(mount, bytes, { flag: "wx", mode: 0o400 });
+  }
+  return hash(bytes);
 }
 
 function stageTLS(dir, hosts) {
@@ -101,8 +121,12 @@ export function buildOptions(worker, installation, report, target, out) {
     worker.parallelism === 1 && worker.privileged === false && worker.exclusive === true &&
     worker.logBytes === (10 << 20) && worker.logFiles === 3 && Number.isSafeInteger(worker.freeBytes) &&
     worker.freeBytes >= 8 * 1024 ** 3);
-  requirePrivate([worker.diagnostics, worker.consoleInvite].every(v => v === undefined || typeof v === "boolean"));
+  requirePrivate([worker.diagnostics, worker.consoleInvite, worker.sourceOffer].every(v => v === undefined || typeof v === "boolean"));
+  const signup = worker.profile === "signup";
+  requirePrivate(signup ? worker.disposable === true : worker.profile === undefined || worker.profile === "private");
   const params = { NODE_SHA256: node, NGINX_SHA256: nginx, VERIFIER_SHA256: worker.verifier, ...profile(worker.origins),
+    VITE_REFREF_SIGNUP_FIXTURE: String(signup), VITE_DISABLE_SIGN_UP: String(!signup),
+    VITE_REFREF_SOURCE_OFFER: String(worker.sourceOffer === true),
     VITE_REFREF_LOCAL_DIAGNOSTICS: String(worker.diagnostics === true), VITE_CONSOLE_INVITE_ENABLED: String(worker.consoleInvite === true) };
   return ["--addr", `unix://${base}/${installation}/buildkit.sock`, "build", "--frontend", "dockerfile.v0",
     "--local", `context=${source}`, "--local", `dockerfile=${source}`, "--local", "admission=/admission",
@@ -113,6 +137,9 @@ export function buildOptions(worker, installation, report, target, out) {
 }
 
 export function composeOptions(dir, installation, pins, origins, release = {}) {
+  const { workerEnabled = true } = release;
+  requirePrivate(typeof workerEnabled === "boolean");
+  const mailDestination = parseMailDestination(release.mailDestination);
   const { diagnostics = false, consoleInvite, payoutNamespace, source: offer } = release;
   if (offer !== undefined) requirePrivate(offer && offer.rightsReviewed === true && digest(offer.sha256) &&
     typeof offer.commit === "string" && /^[a-f0-9]{40}$/.test(offer.commit) && offer.commit === release.commit &&
@@ -121,14 +148,20 @@ export function composeOptions(dir, installation, pins, origins, release = {}) {
   if (consoleInvite !== undefined) requirePrivate(consoleInvite && Object.keys(consoleInvite).length === 2 &&
     [consoleInvite.projectId, consoleInvite.programId].every(value => typeof value === "string" && /^[a-zA-Z0-9._-]{1,200}$/.test(value)));
   if (payoutNamespace !== undefined) requirePrivate(typeof payoutNamespace === "string" && /^[a-zA-Z0-9._-]{1,100}$/.test(payoutNamespace));
+  const { cookieSameSite = "lax" } = release;
+  requirePrivate((cookieSameSite === "lax" || cookieSameSite === "none") &&
+    (release.profile === undefined || release.profile === "private") && !release.disposable);
   const project = `private-${installation}`;
-  return { project, prefix: ["compose", "--env-file", "/dev/null", "-p", project, "-f", "compose.private.yml",
+  return { project, mailDestination, prefix: ["compose", "--env-file", "/dev/null", "-p", project,
+    "-f", "compose.private.yml", "-f", "docker-compose.mail.yml",
     ...(diagnostics ? ["-f", "compose.diagnostics.yml"] : []),
     ...(offer ? ["-f", "compose.source.yml"] : []),
     "--profile", "private", "--profile", "tools"], env: {
     PATH: "/usr/bin:/bin", HOME: "/nonexistent", DOCKER_CONFIG: "/nonexistent",
     DOCKER_HOST: `unix://${base}/${installation}/engine.sock`, REFREF_INSTALLATION_ID: installation,
+    REFREF_MAIL_FILE: mailMount(dir), REFERRAL_WORKER_ENABLED: String(workerEnabled),
     REFREF_SECRET_DIR: join(dir, "mounts"), REFREF_OWNER_DIR: join(dir, "owner"), ...profile(origins),
+    AUTH_COOKIE_SAME_SITE: cookieSameSite,
     ...(diagnostics ? { REFREF_LOCAL_DIAGNOSTICS: "true", REFREF_DIAGNOSTICS_DIR: join(dir, "diagnostics") } : {}),
     ...(consoleInvite ? { CONSOLE_INVITE_PROJECT_ID: consoleInvite.projectId, CONSOLE_INVITE_PROGRAM_ID: consoleInvite.programId } : {}),
     ...(payoutNamespace ? { PAYOUT_MANUAL_EXECUTION_NAMESPACE: payoutNamespace } : {}),
@@ -208,20 +241,23 @@ export async function privateCommand(command, dir, invoke) {
   mkdirSync(lock, { mode: 0o700 });
   try {
     const report = readFileSync("/admission/report.json");
-    const fence = permit => privateFence(installation, permit.lease, Boolean(permit.origins?.classic));
+    const fence = permit => privateFence(installation, permit.lease, Boolean(permit.origins?.classic),
+      command === "build" ? null : permit.mailDestination);
     if (command === "build") return await build(dir, worker, report, installation, invoke, fence);
     const active = join(dir, "active.json");
     const release = approved(join(worker, "images.json"));
     const images = verifiedSet(report, installation, release);
     trusted(join(worker, "engine.sock"), "isSocket");
-    const { env, prefix, project } = composeOptions(dir, installation, images, release.origins, release);
+    const { env, prefix, project, mailDestination } = composeOptions(dir, installation, images, release.origins, release);
     const read = (...args) => execFileSync(docker, [...prefix, ...args], { cwd: source, env,
       stdio: ["ignore", "pipe", "ignore"], timeout: 15_000, encoding: "utf8", maxBuffer: 8 << 20 });
     const ps = () => statusRows(read("ps", "--all", "--format", "json"), project);
     const compose = (...args) => invoke(docker, [...prefix, ...args], env);
     const mounts = join(dir, "mounts");
-    const version = JSON.stringify({ installation, report: release.report, images, origins: profile(release.origins),
+    const activeVersion = mailHash => JSON.stringify({ installation, report: release.report, images, origins: profile(release.origins),
+      lease: release.lease, mailDestination, mailHash, workerEnabled: env.REFERRAL_WORKER_ENABLED === "true",
       diagnostics: release.diagnostics, consoleInvite: release.consoleInvite, payoutNamespace: release.payoutNamespace,
+      cookieSameSite: env.AUTH_COOKIE_SAME_SITE,
       source: release.source });
     let previous;
     try { previous = original(active, 8192); }
@@ -240,6 +276,9 @@ export async function privateCommand(command, dir, invoke) {
       return { project, stopped: true };
     }
     await fence(release);
+    // Never stage over an interrupted first start. Take that project down explicitly.
+    if (!previous) requirePrivate(command === "up" && ps().length === 0);
+    const version = activeVersion(stageMail(dir, installation, mailDestination, Boolean(previous)));
     const healthy = rows => ["database", "backend", "assets", "gateway"].every(service =>
       rows.some(row => row.service === service && row.state === "running" && row.health === "healthy"));
     if (command === "bootstrap") {
@@ -256,9 +295,6 @@ export async function privateCommand(command, dir, invoke) {
       requirePrivate(previous === version && healthy(current.services));
       return current;
     }
-    // Never substitute a partial stack. A failed/interrupted first start
-    // must be taken down explicitly with its original project identity.
-    requirePrivate(ps().length === 0);
     const required = new Set([`postgres:16-alpine@sha256:${images.postgres}`,
       ...targets.map(key => `local/refref-${key}@sha256:${images[key]}`)]);
     for (const ref of required) {

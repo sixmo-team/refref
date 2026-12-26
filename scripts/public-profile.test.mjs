@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classicOrigins, privateProfile, requireBuildProfile } from "../apps/core/scripts/public-profile.mjs";
-import { gatewayHosts } from "./gateway-config.mjs";
+import { gatewayHosts, stageSite } from "./gateway-config.mjs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const env = {
   CORE_URL: "https://core.refref.test:4310", API_URL: "https://api.refref.test:4310",
@@ -26,6 +29,40 @@ test("offlineWalk: separate local help origin, no catch-all SPA for source archi
     assert.throws(() => privateProfile({ ...runtime, DOCS_ORIGIN: origin }));
   assert.throws(() => requireBuildProfile(env, privateProfile(runtime)));
 });
+test("siteAdmission: no package graph or files needed without the optional site; bind site and discovery to the build", t => {
+  const dir = mkdtempSync(join(tmpdir(), "refref-site-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  stageSite(privateProfile(env), dir, join(dir, "disabled"));
+  assert.deepEqual(readdirSync(join(dir, "disabled")), []);
+  const settings = { ...env, DOCS_ORIGIN: "https://site.test", REFREF_SOURCE_OFFER: "true" };
+  const built = privateProfile(settings);
+  const stage = () => stageSite(built, dir, join(dir, "export"));
+  assert.throws(stage, /ENOENT/);
+  mkdirSync(join(dir, "site/out"), { recursive: true });
+  writeFileSync(join(dir, "site/out/index.html"), "public page");
+  const permit = (origin, sourceAppOrigin) => writeFileSync(join(dir, "site/profile.json"), JSON.stringify({ origin, sourceAppOrigin }));
+  permit("https://other.test", settings.APP_URL);
+  assert.throws(stage, /differs/);
+  permit(settings.DOCS_ORIGIN, null);
+  assert.throws(stage, /differs/);
+  permit(settings.DOCS_ORIGIN, settings.APP_URL);
+  stage();
+  assert.deepEqual(readdirSync(join(dir, "export")), ["index.html"]);
+  assert.equal(readFileSync(join(dir, "export/index.html"), "utf8"), "public page");
+  assert.throws(() => requireBuildProfile({ ...settings, REFREF_SOURCE_OFFER: "false" }, built));
+});
+
+test("authBuildParity: signup requires a distinct TLS test image and its matching runtime", () => {
+  const settings = { ...env, REFREF_SIGNUP_FIXTURE: "true", DISABLE_SIGN_UP: "false" };
+  const built = privateProfile(settings);
+  assert.equal(requireBuildProfile(settings, built).methods.signUp, true);
+  assert.throws(() => requireBuildProfile(settings, privateProfile(env)));
+  assert.throws(() => requireBuildProfile(env, built));
+  for (const change of [{ REFREF_SIGNUP_FIXTURE: undefined }, { DISABLE_SIGN_UP: "true" },
+    { CORE_URL: "https://core.merchant.example" }, { REFREF_SIGNUP_FIXTURE: "1" }])
+    assert.throws(() => privateProfile({ ...settings, ...change }));
+});
+
 test("private feature switches are build-bound; operator IDs never appear in the browser profile", () => {
   const ids = { CONSOLE_INVITE_PROJECT_ID: "only-core", CONSOLE_INVITE_PROGRAM_ID: "private-program" };
   const enabled = { ...env, REFREF_LOCAL_DIAGNOSTICS: "true", CONSOLE_INVITE_ENABLED: "true" };

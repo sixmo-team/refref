@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { privateProfile } from "../apps/core/scripts/public-profile.mjs";
 
@@ -135,6 +135,16 @@ export function gatewayHosts(profile, html) {
   return blocks.join("\n");
 }
 
+// Both paths are internal to the networkless builder. Admission has already
+// rejected unlisted inputs, symlinks, source files and unexpected extensions.
+export function stageSite(profile, admission, output) {
+  if (!profile.origins.site) return mkdirSync(output);
+  const site = JSON.parse(readFileSync(`${admission}/site/profile.json`, "utf8"));
+  if (site.origin !== profile.origins.site || site.sourceAppOrigin !== (profile.sourceOffer ? profile.origins.app : null))
+    throw new Error("Site export differs from the public build");
+  cpSync(`${admission}/site/out`, output, { recursive: true, force: false, errorOnExist: true });
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const source = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("VITE_"))
     .map(([key, value]) => [key.slice(5), value]));
@@ -142,6 +152,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     CLASSIC_API_ORIGIN: process.env.CLASSIC_API_ORIGIN, CLASSIC_REFER_ORIGIN: process.env.CLASSIC_REFER_ORIGIN,
     CLASSIC_ASSETS_ORIGIN: process.env.CLASSIC_ASSETS_ORIGIN });
   if (source.REFREF_API_ENDPOINT !== profile.origins.api) throw new Error("Asset endpoint drift");
+  stageSite(profile, "/admission", "/tmp/site");
   const html = { app: readFileSync("apps/webapp/dist/index.html", "utf8"), auth: readFileSync("apps/auth/dist/index.html", "utf8") };
   writeFileSync("/tmp/private-hosts.conf", gatewayHosts(profile, html), { flag: "wx" });
   writeFileSync("/tmp/public-profile.json", JSON.stringify(profile), { flag: "wx" });

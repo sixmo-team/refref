@@ -2,10 +2,6 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync }
 import { BlockList, isIP } from "node:net";
 import { isAbsolute } from "node:path";
 import type { EmailSender } from "@refref/auth";
-import type { CoreEnv } from "./env.js";
-import { postboxSender } from "./postbox.js";
-import { resendSender } from "./resend.js";
-import { smtpSender } from "./smtp.js";
 
 // P02 mounts one operator-approved descriptor in Core only. The destination
 // comes from the network admission, not from resolving the configured host.
@@ -62,18 +58,30 @@ for (const [network, bits] of [["10.0.0.0", 8], ["127.0.0.0", 8], ["100.64.0.0",
   privateRelay.addSubnet(network, bits);
 privateRelay.addSubnet("fc00::", 7, "ipv6");
 
-export function parseMail(profile: unknown): MailConfig {
-  if (!record(profile) || Object.keys(profile).length !== 2) invalid();
-  const { settings, destination } = profile;
-  if (!record(settings) || !record(destination) || Object.keys(destination).length !== 5) invalid();
-  const transport = settings.REFREF_MAIL_TRANSPORT;
-  const { host, address, port, tls } = destination;
+// Only this nonsecret projection may be sent to the VM's isolation authorities.
+export function parseMailDestination(destination: unknown) {
+  if (!record(destination) || Object.keys(destination).length !== 5) invalid();
+  const { transport, host, address, port, tls } = destination;
   if (transport !== "smtp" && transport !== "postbox" && transport !== "resend") invalid();
-  if (destination.transport !== transport || !text(host) || !hostname(host) ||
+  if (!text(host) || !hostname(host) ||
       typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
       !text(address) || !isIP(address) || address.includes("%")) invalid();
   const family = isIP(address) === 4 ? "ipv4" : "ipv6";
   if (denied.check(address, family) || (transport !== "smtp" && privateRelay.check(address, family))) invalid();
+  if (transport === "smtp") {
+    if (tls !== "implicit" && tls !== "starttls") invalid();
+    return { transport, host, address, port, tls } as const;
+  }
+  if (tls !== "https" || port !== 443 ||
+      host !== (transport === "resend" ? "api.resend.com" : "postbox.cloud.yandex.net")) invalid();
+  return { transport, host, address, port, tls } as const;
+}
+
+export function parseMail(profile: unknown): MailConfig {
+  if (!record(profile) || Object.keys(profile).length !== 2) invalid();
+  const { settings } = profile;
+  const { transport, host, address, port, tls } = parseMailDestination(profile.destination);
+  if (!record(settings) || settings.REFREF_MAIL_TRANSPORT !== transport) invalid();
   const prefix = `REFREF_${transport.toUpperCase()}_`;
   const fields = transport === "smtp" ? ["HOST", "PORT", "TLS", "USER", "PASSWORD"]
     : transport === "postbox" ? ["ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "SESSION_TOKEN"] : ["API_KEY"];
@@ -86,20 +94,19 @@ export function parseMail(profile: unknown): MailConfig {
   if (transport === "smtp") {
     const { REFREF_SMTP_USER: user, REFREF_SMTP_PASSWORD: pass } = settings;
     if (settings.REFREF_SMTP_HOST !== host || settings.REFREF_SMTP_PORT !== String(port) ||
-        settings.REFREF_SMTP_TLS !== tls || (tls !== "implicit" && tls !== "starttls") ||
+        settings.REFREF_SMTP_TLS !== tls ||
         (user === undefined) !== (pass === undefined)) invalid();
     const auth = text(user) && text(pass) ? { user, pass } : undefined;
     return { ...endpoint, transport, tls, auth };
   }
-  if (tls !== "https" || port !== 443) invalid();
   if (transport === "resend") {
     const apiKey = settings.REFREF_RESEND_API_KEY;
-    if (host !== "api.resend.com" || !text(apiKey) || !/^[!-~]+$/.test(apiKey)) invalid();
+    if (!text(apiKey) || !/^[!-~]+$/.test(apiKey)) invalid();
     return { ...endpoint, transport, apiKey };
   }
   const { REFREF_POSTBOX_ACCESS_KEY_ID: accessKeyId, REFREF_POSTBOX_SECRET_ACCESS_KEY: secretAccessKey,
     REFREF_POSTBOX_SESSION_TOKEN: sessionToken } = settings;
-  if (host !== "postbox.cloud.yandex.net" || !text(accessKeyId) || !text(secretAccessKey) ||
+  if (!text(accessKeyId) || !text(secretAccessKey) ||
       !/^[\w-]+$/.test(accessKeyId) || !/^[!-~]+$/.test(secretAccessKey) ||
       (sessionToken !== undefined && (!text(sessionToken) || !/^[!-~]+$/.test(sessionToken)))) invalid();
   return { ...endpoint, transport, credentials: { accessKeyId, secretAccessKey, sessionToken } };
@@ -114,15 +121,25 @@ export function readMailProfile(source: NodeJS.ProcessEnv): MailConfig {
         name !== (capture ? "REFREF_MAIL_TRANSPORT" : "REFREF_MAIL_FILE")) invalid();
   }
   if (capture) return { transport: "capture" };
+  return readMailDescriptor(file).mail;
+}
+
+// The operator stages the exact validated bytes, never a second read of a
+// replaceable path. Only the operator's own original may still be writable.
+export function readMailDescriptor(file: unknown, operatorOriginal = false) {
   if (!text(file) || !isAbsolute(file)) invalid();
   try {
     if (realpathSync(file) !== file) invalid();
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o400 ||
-          (stat.uid !== 0 && stat.uid !== process.geteuid?.()) || stat.size > 16384) invalid();
-      return parseMail(JSON.parse(readFileSync(fd, "utf8")));
+      const mode = stat.mode & 0o7777;
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16384 ||
+          (mode !== 0o400 && !(operatorOriginal && mode === 0o600)) ||
+          (stat.uid !== process.geteuid?.() && (operatorOriginal || stat.uid !== 0))) invalid();
+      const bytes = readFileSync(fd);
+      const profile = JSON.parse(bytes.toString("utf8"));
+      return { bytes, mail: parseMail(profile), destination: profile.destination };
     } finally {
       closeSync(fd);
     }
@@ -142,18 +159,4 @@ export function checkedSender(deliver: EmailSender): EmailSender {
       throw new Error("Email delivery failed");
     }
   };
-}
-
-export function mailSender(env: CoreEnv, capture?: EmailSender): EmailSender {
-  if (env.mail.transport === "capture") {
-    if (env.NODE_ENV !== "test" || typeof capture !== "function") invalid();
-    return checkedSender(capture);
-  }
-  if (capture) invalid();
-  switch (env.mail.transport) {
-    case "smtp": return smtpSender(env);
-    case "postbox": return postboxSender(env);
-    case "resend": return resendSender(env);
-    default: return invalid();
-  }
 }

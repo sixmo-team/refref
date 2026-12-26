@@ -17,7 +17,8 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { parseMail, mailSender, readMailProfile } = await import("../src/mail.ts");
+const { parseMail, readMailProfile } = await import("../src/mail.ts");
+const { mailSender } = await import("../src/mail-sender.ts");
 const from = "sender@example.test";
 const to = "account+tag@example.test";
 const message = { to, subject: "Confirm", html: "<p>Verify</p>", link: "private-action" };
