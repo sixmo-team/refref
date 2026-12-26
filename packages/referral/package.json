@@ -28,6 +28,7 @@
     "@refref/api-contracts": "workspace:*",
     "@refref/coredb": "workspace:*",
     "@refref/types": "workspace:*",
+    "bad-words": "4.1.5",
     "drizzle-orm": "^0.45.2",
     "effect": "4.0.0-rc.117",
     "jose": "^6.2.8",

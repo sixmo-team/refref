@@ -61,12 +61,13 @@ const id = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const scope = { productId: id, programId: id };
 const minor = z.int().nonnegative();
 const canonicalCode = z.string().regex(/^[a-z0-9]{3,32}$/).refine((code) => code !== "health");
+export const inputRefcodeSchema = z.string().max(64).regex(/^\s*[A-Za-z0-9]{3,32}\s*$/).trim().toLowerCase().pipe(canonicalCode);
 export const partnerCurrencySchema = z.enum(["USD", "EUR", "GBP", "RUB"]);
 
 export const resolveReferralRequestSchema = z.strictObject({
   ...scope,
   customerExternalId: id,
-  code: z.string().max(64).regex(/^\s*[A-Za-z0-9]{3,32}\s*$/).trim().toLowerCase().pipe(canonicalCode),
+  code: inputRefcodeSchema,
 });
 export type ResolveRequest = z.infer<typeof resolveReferralRequestSchema>;
 

@@ -101,6 +101,23 @@ async function counts({ projectId }: Fixture) {
 }
 const empty = { people: 0, notifications: 0, owners: 0, codes: 0, acceptances: 0 };
 
+it("legacyCodes: a chosen first code and acceptance succeed together, without silent substitution", async () => {
+  const f = await fixture();
+  const enroll = (userId: string, value: string) =>
+    db.transaction(tx => joinProgram(tx, userId, f.programId, f.terms.id, value));
+  for (const value of ["ab", "a".repeat(33), " ".repeat(62) + "aaa", "health", "Kaa", "fuck"]) {
+    await expect(enroll(f.userId, value)).rejects.toMatchObject({ code: "invalid" });
+    expect(await counts(f)).toEqual(empty);
+  }
+  const results = await Promise.allSettled([enroll(f.userId, " AnNa10 "), enroll(f.otherId, "ANNA10")]);
+  expect(results.filter(result => result.status === "rejected")).toMatchObject([{ reason: { code: "conflict" } }]);
+  const winner = results[0]!.status === "fulfilled" ? f.userId : f.otherId;
+  const replay = await enroll(winner, "replacement");
+  expect(results.filter(result => result.status === "fulfilled")).toEqual([{ status: "fulfilled", value: replay }]);
+  expect(await db.select({ id: p.code.id, code: p.code.code }).from(p.code).where(eq(p.code.projectId, f.projectId)))
+    .toEqual([{ id: replay.codeId, code: "anna10" }]);
+  expect(await counts(f)).toEqual({ people: 1, notifications: 1, owners: 1, codes: 1, acceptances: 1 });
+});
 it("ownerCollision: concurrent self-joins converge; rekey and replay keep one owner and one code", async () => {
   const f = await fixture();
   await existing(f, f.userId, "group");
@@ -115,6 +132,8 @@ it("ownerCollision: concurrent self-joins converge; rekey and replay keep one ow
   }
   const [a, b] = await joined;
   expect(b).toEqual(a);
+  const [issued] = await db.select().from(p.code).where(eq(p.code.id, a.codeId));
+  expect(issued?.code).toMatch(/^[23456789abcdefghjkmnpqrstuvwxyz]{7}$/);
   expect(await db.select().from(schema.participant).where(eq(schema.participant.id, a.participantId)))
     .toMatchObject([{ kind: "individual", externalId: f.userId, provenance: { principal: `user:${f.userId}` } }]);
   await rekey(f, f.userId, "renamed");

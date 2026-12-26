@@ -7,7 +7,8 @@ import {
   lockProgramParticipant,
   participantByRef,
 } from "../participants.js";
-import { newRefCode, serverNow } from "../programs.js";
+import { serverNow } from "../programs.js";
+import { codeSuggestions, requestedCode, suggestCode } from "./codes.js";
 import { fail, fingerprint, type Transaction } from "../service.js";
 import { hasPostgresCode } from "../transaction-retry.js";
 
@@ -131,26 +132,33 @@ async function requireCurrentTerms(tx: Transaction, program: Program, termsId: s
     fail("conflict", "Review and accept the current published terms.");
 }
 
-async function issueCode(tx: Transaction, projectId: string, programId: string, participantId: string) {
-  for (let attempt = 0; attempt < 3; attempt++) {
+async function issueCode(
+  tx: Transaction, projectId: string, programId: string, participantId: string, chosen: string | undefined,
+) {
+  const options = chosen ? undefined : codeSuggestions();
+  for (;;) {
+    const code = chosen ?? suggestCode(options);
+    if (!code) fail("conflict", "Could not allocate a referral code.");
     try {
       // The AFTER trigger can raise a cross-engine conflict even when the
       // partner code itself was free. Roll back only this generated attempt.
       const [created] = await tx.transaction((savepoint) => savepoint.insert(p.code)
-        .values({ id: randomUUID(), projectId, programId, participantId, code: newRefCode() })
+        .values({ id: randomUUID(), projectId, programId, participantId, code })
         .onConflictDoNothing({ target: p.code.code }).returning({ id: p.code.id }));
       if (created) return created.id;
     } catch (error) {
       if (!hasPostgresCode(error, ["23505"], "code_key_pkey")) throw error;
     }
+    if (chosen) fail("conflict", "Referral code is already in use.");
   }
-  fail("conflict", "Could not allocate a referral code.");
 }
 
 export async function joinProgram(
-  tx: Transaction, userId: string, programId: string, termsId: string,
+  tx: Transaction, userId: string, programId: string, termsId: string, requested?: string,
 ): Promise<{ participantId: string; codeId: string }> {
   await requirePerson(tx, userId);
+  const chosen = requested === undefined ? undefined : requestedCode(requested);
+  if (chosen === null) fail("invalid", "Invalid referral code.");
   const [scope] = await tx.select({ projectId: p.program.projectId, workspaceId: schema.project.workspaceId })
     .from(p.program).innerJoin(schema.project, eq(schema.project.id, p.program.projectId))
     .where(eq(p.program.id, programId));
@@ -187,7 +195,7 @@ export async function joinProgram(
   if ((program.startDate && program.startDate > now) || (program.endDate && program.endDate < now))
     fail("forbidden", "Program is outside its active period.");
   if (!owned) await bindOwner(tx, { projectId, userId, participantId, verifiedBy: userId, verifiedAt: now });
-  const codeId = first?.id ?? await issueCode(tx, projectId, programId, participantId);
+  const codeId = first?.id ?? await issueCode(tx, projectId, programId, participantId, chosen);
   await tx.insert(p.acceptance).values({
     id: randomUUID(), projectId, programId, participantId, userId, termsId, createdAt: now, updatedAt: now,
   }).onConflictDoNothing({ target: [p.acceptance.projectId, p.acceptance.programId, p.acceptance.userId, p.acceptance.termsId] });
