@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { Transaction } from '../service.js';
 import { catalogDigest, fromAdmittedSource, inspect, rehearsalInputs, type Evidence, type Inventory,
   type SourceRecord } from './preflight.js';
-import { ensure, matchAcknowledgements, mappedBlockers, transferMode, validatePlan, claimPage } from './rehearsal-policy.js';
+import { ensure, matchAcknowledgements, matchProgramScopes, mappedBlockers, transferMode, validatePlan, claimPage } from './rehearsal-policy.js';
 import { sourceClock } from './source-time.js';
 import { finalizeIdentityPolicies, identityTables, identityRows, importIdentities, parseVerifiedMapping } from './identities.js';
 import { finalizeHistory, historyTables, historyRows, importHistory, parseHistoryMapping } from './history.js';
@@ -64,6 +64,7 @@ export async function rehearse(mode: 'import' | 'verify', source: Sql, target: S
   ensure([history, finance].every(m => m.archiveRef === identities.archiveRef && m.cutoverAt === identities.cutoverAt &&
     m.checkpoint === identities.checkpoint && m.sourceCatalog === identities.sourceCatalog && m.timeBasis === identities.timeBasis));
   matchAcknowledgements(history.acknowledgements, finance.acknowledgements);
+  matchProgramScopes(identities, history.programs);
   validatePlan(inventory.source.counts, [identityTables, historyTables, financeTables]);
   const blockers = mappedBlockers(inventory.blockers, inventory.source.counts['public.participant'], identities.participants.size);
   ensure(inventory.stage === 'F' && inventory.timeBasis && blockers.every(b => b === 'TARGET_NOT_EMPTY'));

@@ -5,7 +5,11 @@ import type { Transaction } from '../service.js';
 import type { Evidence, Inventory, SourcePages, SourceRecord } from './preflight.js';
 import type { VerifiedMapping } from './identities.js';
 import type { HistoryMapping } from './history.js';
-import type { FinanceMapping } from './finance.js';
+import { auditMoney, financeTables, type FinanceMapping } from './finance.js';
+import { identityRows, identityTables, keyLifetime, utcInstant } from './identity-mapping.js';
+import { historyRows, historyTables } from './history-mapping.js';
+
+const sourceTables = [...identityTables, ...historyTables, ...financeTables];
 
 type Sql = DBType['$client'];
 type Tx = Parameters<Parameters<Sql['begin']>[1]>[0];
@@ -79,7 +83,8 @@ export function reconcileReceipts(snapshot: string, table: string, expected: Dec
 // first target, restored elsewhere, must retain its exact private state.
 export function compareRehearsals(first: Report, repeat: Report, restored: Report) {
   const runs = [first, repeat, restored];
-  requireMatch(new Set(runs.map(run => run.instanceDigest)).size === 3 && Object.keys(first.counts).length === 24);
+  requireMatch(new Set(runs.map(run => run.instanceDigest)).size === 3 &&
+    Object.keys(first.counts).length === sourceTables.length && sourceTables.every(table => Object.hasOwn(first.counts, table)));
   const fields = Object.keys(totals());
   for (const counts of Object.values(first.counts)) {
     requireMatch(counts.quarantined === 0 && Object.keys(counts).length === fields.length &&
@@ -214,12 +219,12 @@ async function unmatched(tx: Tx, table: string, rows: Fields[]) {
     (e.environment='sandbox' AND to_jsonb(t)-'created_at'-'updated_at'=to_jsonb(e)-'created_at'-'updated_at'))`;
   if (table === 'partner.link') same = `to_jsonb(t)-'normalized_slug'=to_jsonb(e)-'normalized_slug'`;
   const [result] = await tx.unsafe<{ n: number }[]>(`SELECT count(*)::int AS n
-    FROM jsonb_populate_recordset(NULL::${identifier}, $1::jsonb) e
+    FROM jsonb_populate_recordset(NULL::${identifier}, $1::text::jsonb) e
     WHERE NOT EXISTS (SELECT FROM ONLY ${identifier} t WHERE ${match} AND ${same})`, [JSON.stringify(rows)]);
   return result!.n;
 }
 
-type Projection = Pick<Mapping, 'identities' | 'history' | 'snapshot'> & { source: Inventory['source']['counts']; target: Inventory['target']['counts'] };
+type Projection = Pick<Mapping, 'identities' | 'history' | 'finance' | 'snapshot'> & { source: Inventory['source']['counts']; target: Inventory['target']['counts'] };
 
 // This lower-level audit also runs against isolated synthetic fixtures. It
 // cannot admit a target: verify additionally requires signed proof, the
@@ -228,12 +233,9 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   // Keep the standalone digest and recovery tools independent of workspace
   // loading. These modules resolve beside verify in the admitted dist tree.
   const { sourceClock } = await import('./source-time.js');
-  const { identityRows, identityTables, keyLifetime, utcInstant } = await import('./identity-mapping.js');
-  const { historyRows, historyTables } = await import('./history-mapping.js');
-  const { identities: ids, history, source, target, snapshot } = input;
+  const { identities: ids, history, finance, source, target, snapshot } = input;
   const utc = sourceClock(ids.timeBasis);
-  const names = [...identityTables, ...historyTables, 'public.reward', 'public.payout'];
-  requireMatch(isDeepStrictEqual(Object.keys(source).sort(), [...names].sort()));
+  requireMatch(isDeepStrictEqual(Object.keys(source).sort(), [...sourceTables].sort()));
   const hasher = sourceHasher(source);
   const counts: Counts = {};
   const expected: Record<string, number> = {};
@@ -263,7 +265,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
     projections.clear();
   }
 
-  for (const table of names) {
+  for (const table of sourceTables) {
     const total = totals();
     counts[table] = total;
     for await (const page of read(table)) {
@@ -500,14 +502,23 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
         }
       } else {
         for (const row of page) {
-          const projectId = table === 'public.reward' ? history.programs.get(row.values.program_id!)?.projectId : row.values.product_id;
-          requireMatch(projectId);
           if (table === 'public.payout') {
-            const audit: unknown = JSON.parse(row.values.audit!);
+            requireMatch(row.values.audit && row.values.product_id);
+            const audit: unknown = JSON.parse(row.values.audit);
             requireMatch(Array.isArray(audit) && audit.length >= 1 && audit.length <= 3);
             actions += audit.length;
+            decision(row.id, { targetId: row.id, projectId: row.values.product_id });
+          } else {
+            const program = row.values.program_id && history.programs.get(row.values.program_id);
+            requireMatch(program);
+            const detail: Fields = { targetId: row.id, projectId: program.projectId };
+            if (row.values.event_id === null || row.values.reward_rule_id === null) {
+              const proof = finance.manual.get(row.id);
+              requireMatch(proof);
+              detail.manualEvidence = proof.evidence;
+            }
+            decision(row.id, detail);
           }
-          decision(row.id, { targetId: row.id, projectId });
         }
       }
       const checked = reconcileReceipts(snapshot, table, decisions, receipts);
@@ -548,12 +559,17 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
         AND v.author='system:transfer' AND v.window_days=90 AND NOT v.referee_must_be_new AND v.selection_mode='last_touch'
         AND v.preservation_mode='preserve_recorded_lead' AND v.effective_at=v.published_at)<>1) AS projects,
       (SELECT (count(*)-least(count(DISTINCT client_id),count(DISTINCT client_secret)))::int FROM public.project_secret) AS duplicate,
+      (SELECT count(*)::int FROM partner.link l WHERE NOT EXISTS (
+        SELECT FROM ONLY refref_guard.transfer_receipt r WHERE r.snapshot=${snapshot}
+          AND r.source_table='public.product' AND r.source_id=l.project_id AND r.detail->>'productSlug'=l.product_slug
+      )) AS links,
       (SELECT count(DISTINCT project_id)::int FROM partner.purchase) AS namespaces,
       (SELECT count(*)::int FROM public.source_namespace n JOIN public.project p ON p.id=n.project_id
         WHERE n.provider<>'api' OR n.account_key<>'default' OR n.created_at<>p.created_at AT TIME ZONE 'UTC') AS sources,
       (SELECT count(*)::int FROM partner.payout WHERE import_evidence IS NULL) AS new_payouts`;
   difference('ENVIRONMENT', 'public.project', Number(invariants!.projects));
   difference('SHARED_SECRET', 'public.project_secret', Number(invariants!.duplicate));
+  difference('PRODUCT_SLUG', 'partner.link', Number(invariants!.links));
   difference('SOURCE', 'public.source_namespace', Number(invariants!.sources));
   expected['public.project_secret'] = expected['public.attribution_policy_version'] = ids.projects.size * 2;
   expected['public.source_namespace'] = Number(invariants!.namespaces);
@@ -576,10 +592,10 @@ export async function verify(source: Sql, target: Sql, mapping: Mapping): Promis
   // Admission is process-local: resolve the exact same preflight module as
   // the CLI, without importing a driver in standalone evidence checks.
   const { extract, inspectTransactions, pages, rehearsalInputs } = await import('./preflight.js');
-  const { matchAcknowledgements, mappedBlockers, transferMode } = await import('./rehearsal-policy.js');
-  const { auditMoney } = await import('./finance.js');
+  const { matchAcknowledgements, matchProgramScopes, mappedBlockers, transferMode } = await import('./rehearsal-policy.js');
   const { evidence, inventory, snapshot, manifest, identities, history, finance } = mapping;
   matchAcknowledgements(history.acknowledgements, finance.acknowledgements);
+  matchProgramScopes(identities, history.programs);
   const approved = rehearsalInputs(evidence);
   requireMatch(approved.snapshot === snapshot && approved.manifest === manifest && source !== target);
   const mode = 'isolation level repeatable read read only';
@@ -610,7 +626,7 @@ export async function verify(source: Sql, target: Sql, mapping: Mapping): Promis
     requireMatch(checkpoint.targetDigest === completed[0]!.target_digest);
     const tables = extract('F').steps.at(-1)!.tables;
     const result = await auditProjection(dst, name => pages(src, name, tables, tables), {
-      identities, history, snapshot, source: current.source.counts, target: current.target.counts,
+      identities, history, finance, snapshot, source: current.source.counts, target: current.target.counts,
     });
     requireMatch(result.sourceDigest === evidence.sourceDigest);
     await auditMoney(src, dst, finance);

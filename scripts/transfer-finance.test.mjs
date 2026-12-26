@@ -87,7 +87,8 @@ test('only the exact approved operator document can establish missing manual lin
   const claimProof = { id: 'r', projectId: 'shop', participantId: 'p', currency: 'USD', amountMinor: '15', status: 'processing',
     assignedTo: 'operator', executionNamespace: 'bank', externalReference: null, outcome: 'unexecuted', evidence: 'bank-statement' };
   assert.equal(parse({ ...input, payouts: [claimProof] }).payouts.get('r').assignedTo, 'operator');
-  for (const change of [{ outcome: 'unknown' }, { outcome: 'paid-no-refund' }, { amountMinor: 15 }, { amountMinor: '0' }])
+  for (const change of [{ outcome: 'unknown' }, { outcome: 'paid-no-refund' }, { amountMinor: 15 }, { amountMinor: '0' },
+    { assignedTo: null }, { executionNamespace: null }, { externalReference: 'paid' }, { amountMinor: '9007199254740992' }])
     assert.throws(() => parse({ ...input, payouts: [{ ...claimProof, ...change }] }));
   for (const patch of [{ manual: [proof, proof] }, { manual: [{ ...proof, evidence: ' ' }] }, { autoApprove: true },
     { cutoverAt: '2025-02-31T00:00:00Z' }, { acknowledgements: undefined }, { payouts: [{ id: 'x', outcome: 'unknown' }] }])

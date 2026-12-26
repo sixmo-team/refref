@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { historyRows, historicalEdition, eventLineage, historicalRule } from '../packages/referral/src/transfer/history-mapping.ts';
+import { historyRows, historicalEdition, eventLineage, historicalRule, notAfter } from '../packages/referral/src/transfer/history-mapping.ts';
 
 const at = '2025-01-02T03:04:05.001234Z';
 const base = { product_id: 'p', created_at: at, updated_at: at, program_id: null };
@@ -9,6 +9,15 @@ const parse = records => historyRows(records, (r, key) => r.values[key]);
 const metadata = { schemaVersion: 1, source: 'api', orderId: '00001', orderAmount: 10 };
 const event = parse([row('event', 'sale', { participant_id: 'buyer', referral_id: null, business_key: null,
   event_definition_id: 'purchase', occurred_at: at, status: 'processed', metadata: JSON.stringify(metadata) })])[0];
+
+test('an accepted order cannot precede approval or follow payment by even one wire digit', () => {
+  const later = '2025-01-02T03:04:05.001234001Z';
+  assert.equal(notAfter(later, at), false);
+  assert.equal(notAfter(at, later), true);
+  assert.equal(notAfter(at, '2025-01-02T03:04:05.001234000Z'), true);
+  assert.equal(notAfter('2025-01-03T03:04:05.001234001Z', at, 1), false);
+  assert.equal(notAfter('2025-01-03T03:04:05.001234Z', at, 1), true);
+});
 
 test('currentEdition: retain the F document and require an exact version-bound projection, never republish to obtain consent', () => {
   const config = { reward: { currency: 'RUB', amount: 5, unit: 'percent', type: 'cash' } };
@@ -43,6 +52,11 @@ test('historyIsEvidenceNotReplay: preserve order spelling without inferring curr
   for (const invalid of [{ orderId: 123 }, { orderId: '' }, { orderId: 'x'.repeat(201) }, { customData: { orderId: 'similar' } }])
     assert.throws(() => eventLineage({ ...event, metadata: invalid }, 'purchase', null));
   assert.equal(eventLineage({ ...event, metadata: null, businessKey: 'kept' }, 'purchase', null).businessKey, 'kept');
+  for (const businessKey of [' ', 'x'.repeat(201)])
+    assert.throws(() => eventLineage({ ...event, metadata: null, businessKey }, 'purchase', null));
+  for (const product_id of [null, ' ', undefined])
+    assert.throws(() => parse([row('event', 'sale', { product_id, participant_id: 'buyer', referral_id: null,
+      business_key: null, event_definition_id: 'purchase', occurred_at: at, status: 'processed', metadata: null })]));
 });
 
 test('oldTermsAndClaims: only the referenced frozen event claims, even on a page with another sale', () => {

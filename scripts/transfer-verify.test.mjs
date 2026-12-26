@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import {
-  compareRehearsals, computeSourceDigest, reconcileReceipts, sourceHasher,
-} from '../packages/referral/src/transfer/verify.ts';
+import { registerHooks } from 'node:module';
+
+// Load the real input modules before any workspace build; Node cannot
+// resolve TypeScript's emitted .js names from a source-only runner.
+const hooks = registerHooks({ resolve(specifier, context, next) {
+  return next(specifier.replace(/^\.\/(finance|identity-mapping|history-mapping)\.js$/, './$1.ts'), context);
+} });
+const { compareRehearsals, computeSourceDigest, reconcileReceipts, sourceHasher } =
+  await import('../packages/referral/src/transfer/verify.ts');
+hooks.deregister();
 
 const snapshot = 'a'.repeat(64);
 const table = 'public.reward';
@@ -74,7 +81,10 @@ test('replay requires independent instances and rotated credentials; restore req
   assert.throws(() => compareRehearsals(first, repeat, first));
   const blocked = structuredClone(first.counts);
   blocked['public.reward'].quarantined = 1;
-  for (const invalid of [{}, blocked]) {
+  const renamed = structuredClone(first.counts);
+  renamed['public.foreign'] = renamed['public.product'];
+  delete renamed['public.product'];
+  for (const invalid of [{}, blocked, renamed]) {
     assert.throws(() => compareRehearsals(...[first, repeat, restored].map(run => ({ ...run, counts: invalid }))));
   }
 });

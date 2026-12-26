@@ -227,8 +227,9 @@ export async function importIdentities(tx: Transaction, batch: IdentityBatch, ma
           requireIdentity(access && access !== 'service' && (origin !== 'console' || access === 'merchant'));
           await tx.insert(p.owner).values({ projectId, participantId, ...owner, verifiedAt: instant(owner.verifiedAt) });
         }
+        requireIdentity(origin !== 'console' || owner);
         await tx.insert(p.identity).values({ ...subject, participantId, origin, createdAt: instant(row.createdAt),
-          userId: origin === 'console' ? owner!.userId : null });
+          userId: origin === 'console' && owner ? owner.userId : null });
         if (row.payoutRecipient !== null) {
           const parsed = recipient.safeParse(row.payoutRecipient);
           requireIdentity(parsed.success && parsed.data.name.trim() && parsed.data.details.trim());

@@ -101,6 +101,7 @@ export type Recovery = {
 export function parseRecovery(bytes: Buffer, approved: string): Recovery {
   requireProof(createHash('sha256').update(bytes).digest('hex') === approved);
   const plan: Recovery = JSON.parse(bytes.toString('utf8'));
+  requireProof(Buffer.from(JSON.stringify(plan)).equals(bytes));
   const path = ['B', 'F:4', 'F:5', 'F:6', 'F:7', 'F'];
   const first = path.indexOf(plan.stage === 'B_PUSH' ? 'B' : plan.stage);
   const marker = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -117,8 +118,9 @@ export function parseRecovery(bytes: Buffer, approved: string): Recovery {
 
 export function admitRecovery() {
   const path = 'transfer/recovery.json';
-  const artifacts = admittedArtifacts();
-  return parseRecovery(readFileSync(`/admission/${path}`), artifacts[path]!);
+  const hash = admittedReport().artifacts[path];
+  requireProof(hash);
+  return parseRecovery(readFileSync(`/admission/${path}`), hash);
 }
 
 export function baseProjection(tables: Record<string, Table>) {
@@ -266,7 +268,7 @@ export function measureZone(tx: Tx, zone: string, controls: Observation[]) {
   return tx<Observation[]>`
     SELECT sample.id, to_char(sample.utc::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS utc,
       to_char(sample.utc::timestamptz AT TIME ZONE z.name,'YYYY-MM-DD"T"HH24:MI:SS.US') AS local
-    FROM jsonb_to_recordset(${JSON.stringify(controls)}::jsonb) AS sample(id text,utc text)
+    FROM jsonb_to_recordset(${JSON.stringify(controls)}::text::jsonb) AS sample(id text,utc text)
     JOIN pg_timezone_names z ON z.name=${zone}
     ORDER BY length(sample.id), sample.id COLLATE "C"`;
 }
@@ -283,7 +285,7 @@ export function confirmedZone(proof: TimeBasis, source: TimeSource, measured: Ob
 // A plain evidence.json, including a copy of the exact measurements, cannot
 // grant TIME_BASIS. Only this process's independent admission can bind it.
 const admitted = new WeakMap<Evidence, TimeBasis>();
-function admittedArtifacts(): Record<string, string> {
+function admittedReport(): { inputs: Record<string, string>; artifacts: Record<string, string> } {
   const root = '/run/refref-source';
   const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').map(line => line.split(' '))
     .filter(row => row[4] === root || row[4]?.startsWith(`${root}/`));
@@ -298,17 +300,32 @@ function admittedArtifacts(): Record<string, string> {
     const approved = readFileSync(`${root}/packages/referral/${file}`);
     requireProof(approved.equals(readFileSync(new URL(file, installed))));
   }
-  const report = JSON.parse(readFileSync('/admission/report.json', 'utf8'));
-  return report.artifacts;
+  return JSON.parse(readFileSync('/admission/report.json', 'utf8'));
+}
+
+// The target's own journal and a matching operator declaration are not
+// sufficient. Its SQL must also belong to the independently admitted tree.
+export function validatePartnerSteps(steps: NonNullable<Evidence['partnerSteps']>, entries: Entry[], inputs: Record<string, string>) {
+  requireProof(steps.length === 5 && entries.length === steps.length && entries.every(({ idx, when, tag }, i) => {
+    const step = steps[i];
+    return step && idx === i && step.when === when && /^\d{4}_[a-z_]+$/.test(tag) &&
+      fingerprint.test(step.hash) && inputs[`packages/coredb/partner-drizzle/${tag}.sql`] === step.hash;
+  }));
 }
 
 export function admitEvidence(): Evidence {
-  const artifacts = admittedArtifacts();
   const path = 'transfer/time-basis.json';
-  const proof = parseTimeBasis(readFileSync(`/admission/${path}`), artifacts[path]);
+  const { artifacts, inputs } = admittedReport();
+  const hash = artifacts[path];
+  requireProof(hash);
+  const proof = parseTimeBasis(readFileSync(`/admission/${path}`), hash);
   const evidence: Evidence = JSON.parse(readFileSync('/run/transfer/evidence.json', 'utf8'));
   requireProof(!Object.hasOwn(evidence, 'time') && evidence.sourceMarker === proof.sourceMarker &&
     evidence.catalogs.F === proof.sourceCatalog);
+  if (evidence.partnerSteps) {
+    const journal = JSON.parse(readFileSync('/run/refref-source/packages/coredb/partner-drizzle/meta/_journal.json', 'utf8'));
+    validatePartnerSteps(evidence.partnerSteps, journal.entries, inputs);
+  }
   admitted.set(evidence, proof);
   return evidence;
 }
@@ -378,9 +395,13 @@ export async function* pages(tx: Tx, table: string, tables: Record<string, Table
   const absent = Object.keys(final[table]!.columns).filter(k => !Object.hasOwn(columns, k));
   // The SQL identifiers are all from the pinned snapshots, not the operator map.
   const fields = Object.keys(columns).map(k => `"${k}"::text AS "${k}"`).join(',');
-  const query = tx.unsafe<Record<string, string | null>[]>(`SELECT ${fields} FROM public."${table.slice(7)}" ORDER BY id`);
+  const query = tx.unsafe<Record<string, string | null>[]>(`SELECT ${fields} FROM public."${table.slice(7)}" ORDER BY id COLLATE "C"`);
   for await (const batch of query.cursor(256)) {
-    yield batch.map(values => ({ table, id: values.id!, values, columns, absent }));
+    yield batch.map(values => {
+      const id = values.id;
+      requireProof(id);
+      return { table, id, values, columns, absent };
+    });
   }
 }
 
@@ -522,11 +543,24 @@ export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evi
   if (!dst.valid) blockers.push('TARGET_LINEAGE');
   if (!dst.verifiedPartner || !dst.tables.some(t => t.space === 'partner' && t.name === 'project_policy')) blockers.push('TARGET_PARTNER');
   if (Object.values(dst.summary.counts).some(n => n !== '0')) blockers.push('TARGET_NOT_EMPTY');
-  if (src.info.cluster === dst.info.cluster && src.info.db === dst.info.db || src.marker && src.marker === dst.marker)
+  let shared = src.info.cluster && src.info.cluster === dst.info.cluster;
+  if (!src.info.cluster || !dst.info.cluster) {
+    // An unprivileged inspector may still see its own source connection
+    // through the destination. This can only add blockers, never admit it.
+    const [session] = await source`SELECT pid, extract(epoch FROM backend_start)::text AS started
+      FROM pg_stat_activity WHERE pid=pg_backend_pid()`;
+    if (session?.started) {
+      const [visible] = await target`SELECT EXISTS (SELECT FROM pg_stat_activity
+        WHERE pid=${session.pid} AND datid::text=${src.info.db}
+          AND extract(epoch FROM backend_start)::text=${session.started}) AS same`;
+      shared = visible?.same;
+    }
+  }
+  if (shared && src.info.db === dst.info.db || src.marker && src.marker === dst.marker)
     blockers.push('SAME_DATABASE');
   // pg_current_snapshot() is cluster-wide: committing a target on the
   // source cluster would invalidate the signed source watermark by itself.
-  if (src.info.cluster && src.info.cluster === dst.info.cluster) blockers.push('SHARED_CLUSTER');
+  if (shared) blockers.push('SHARED_CLUSTER');
   if (!src.info.cluster || !dst.info.cluster || !src.marker || !dst.marker ||
     src.marker !== evidence?.sourceMarker || dst.marker !== evidence?.targetMarker) blockers.push('DATABASE_IDENTITY');
   if (![src, dst].every(db => db.info.restricted && Math.trunc(db.summary.version / 10000) === 16)) blockers.push('DATABASE_POLICY');

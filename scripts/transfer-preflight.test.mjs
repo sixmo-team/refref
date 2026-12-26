@@ -3,7 +3,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { extract, classify, validateFiles, parseTimeBasis, confirmedZone } from '../packages/referral/src/transfer/preflight.ts';
+import { readFileSync } from 'node:fs';
+import { extract, classify, validateFiles, validatePartnerSteps, parseTimeBasis, confirmedZone } from '../packages/referral/src/transfer/preflight.ts';
 
 const cwd = new URL('../', import.meta.url);
 const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -30,6 +31,23 @@ test('approved SHA, complete Git tree, journal order and raw SQL hashes', () => 
   assert.equal(Object.keys(F.steps.at(-1).tables).length, 24);
   assert.ok(B.steps.at(-1).tables['public.apikey'].columns.user_id);
   assert.ok(F.steps.at(-1).tables['public.apikey'].columns.reference_id);
+});
+
+test('a matching target declaration cannot substitute different partner SQL for the admitted release', () => {
+  const dir = 'packages/coredb/partner-drizzle';
+  const { entries } = JSON.parse(readFileSync(new URL(`${dir}/meta/_journal.json`, cwd)));
+  const inputs = {};
+  const steps = entries.map(({ tag, when }) => {
+    const path = `${dir}/${tag}.sql`;
+    const hash = createHash('sha256').update(readFileSync(new URL(path, cwd))).digest('hex');
+    inputs[path] = hash;
+    return { when, hash };
+  });
+  validatePartnerSteps(steps, entries, inputs);
+  assert.throws(() => validatePartnerSteps(steps, entries.toReversed(), inputs));
+  assert.throws(() => validatePartnerSteps(steps.slice(1), entries, inputs));
+  inputs[`${dir}/${entries[1].tag}.sql`] = 'f'.repeat(64);
+  assert.throws(() => validatePartnerSteps(steps, entries, inputs));
 });
 
 test('B push model and SQL agree on the 21 snapshot tables, columns and declared index names', () => {

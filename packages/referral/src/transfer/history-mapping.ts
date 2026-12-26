@@ -8,6 +8,17 @@ export function requireHistory(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unresolved transfer history');
 }
 
+// Inputs are validated UTC timestamps. F kept the wire fraction in the
+// snapshot but persisted occurred_at through a millisecond JS Date.
+export function notAfter(left: string, right: string, extraDays = 0) {
+  const delta = Math.floor(Date.parse(left) / 1000) - Math.floor(Date.parse(right) / 1000);
+  const limit = extraDays * 86400;
+  if (delta !== limit) return delta < limit;
+  const a = left.split('.')[1]?.slice(0, -1) ?? '';
+  const b = right.split('.')[1]?.slice(0, -1) ?? '';
+  return a.padEnd(b.length, '0') <= b.padEnd(a.length, '0');
+}
+
 type Clock = (record: SourceRecord, field: string) => string;
 type Fields = Record<string, unknown>;
 function object(value: unknown): Fields {
@@ -25,7 +36,7 @@ function historyRow(record: SourceRecord, utc: Clock) {
   };
   const text = (key: string) => {
     const value = field(key);
-    requireHistory(value?.trim());
+    requireHistory(value !== null && value.trim());
     return value;
   };
   const date = (key: string) => field(key) === null ? null : utc(record, key);
@@ -131,10 +142,10 @@ export function eventLineage(row: Event, type: string, firstClaim: string | null
   if (type === 'purchase') {
     const order = metadata?.orderId;
     if (order !== undefined) {
-      requireHistory(typeof order === 'string' && order.trim() && order.length <= 200 && (businessKey === null || businessKey === order));
+      requireHistory(typeof order === 'string' && (businessKey === null || businessKey === order));
       businessKey = order;
     }
-    requireHistory(businessKey?.trim());
+    requireHistory(businessKey !== null && businessKey.trim() && businessKey.length <= 200);
   }
   return { ...unknown, mode: 'classic', businessKey,
     payment: type === 'purchase' ? { firstPaidOnly: false, currency: null, paidMinor: null } : null } as const;

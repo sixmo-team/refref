@@ -7,9 +7,10 @@ import { z } from 'zod';
 import { apiSource, type Transaction } from '../service.js';
 import { approvedEconomics } from '../partner/program-policy.js';
 import { currentTermsId } from '../partner/membership.js';
+import { historicalKey, verifiedLandingPage } from '../partner/landing.js';
 import { utcInstant } from './identity-mapping.js';
 import type { Counts, IdentityBatch } from './identities.js';
-import { historyRows, historicalEdition, eventLineage, historicalRule, requireHistory as check } from './history-mapping.js';
+import { historyRows, historicalEdition, eventLineage, historicalRule, notAfter, requireHistory as check } from './history-mapping.js';
 export { historyRows, historyTables } from './history-mapping.js';
 
 const id = z.string().refine(value => !!value.trim());
@@ -53,7 +54,7 @@ export function parseHistoryMapping(bytes: Buffer, approvedSha256: string): Hist
   check(parsed.success);
   const { programs, rules, terms, links, custom, acknowledgements, ...rest } = parsed.data;
   const cutoff = utcInstant(rest.cutoverAt);
-  for (const order of rest.orders) check(utcInstant(order.closedAt) <= cutoff);
+  for (const order of rest.orders) check(utcInstant(order.closedAt) <= cutoff && notAfter(order.snapshot.acceptedAt, order.closedAt));
   const slots = new Set<string>();
   for (const rule of rules) if (rule.origin === 'template') {
     const slot = JSON.stringify([rule.programId, rule.type]);
@@ -166,7 +167,8 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
         break;
       case 'public.reflink': {
         const link = map.links.get(id);
-        check(link && link.codeId === row.codeId && link.projectId === row.projectId);
+        check(link && link.codeId === row.codeId && link.projectId === row.projectId &&
+          historicalKey(row.slug, true) === row.slug.toLowerCase() && /^[a-zA-Z0-9_-]{1,128}$/.test(link.productSlug));
         await tx.insert(p.link).values({ ...base, ...link, slug: row.slug });
         break;
       }
@@ -199,15 +201,13 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
         let ruleSnapshot: unknown = null;
         if (mode === 'frozen') {
           const parsed = purchaseEventMetadataV2Schema.safeParse(row.metadata);
-          check(parsed.success && row.occurredAt && Date.parse(parsed.data.referralSnapshot.acceptedAt) <= Date.parse(row.occurredAt));
+          check(parsed.success && row.occurredAt && notAfter(parsed.data.referralSnapshot.acceptedAt, ack?.inputTimestamp ?? row.occurredAt));
           const rules = parsed.data.referralSnapshot.commission.rules;
           for (const rule of rules) check(map.rules.get(rule.ruleId)?.programId === programId);
           if (ack) {
-            const accepted = parsed.data.referralSnapshot.acceptedAt.replace(/\D/g, '');
-            const paid = ack.inputTimestamp.replace(/\D/g, '');
             const program = map.programs.get(ack.programId);
             check(program && ack.projectId === projectId && ack.programId === programId && ack.buyerId === buyerId && ack.orderId === businessKey &&
-              accepted.padEnd(paid.length, '0') <= paid.padEnd(accepted.length, '0') && ack.version <= program.version &&
+              ack.version <= program.version && notAfter(ack.inputTimestamp, map.cutoverAt) &&
               BigInt(Date.parse(ack.inputTimestamp)) * 1000n === utcInstant(row.occurredAt));
           }
           ruleSnapshot = ack ? { revision: ack.version, rules, inputTimestamp: ack.inputTimestamp } : { rules };
@@ -237,6 +237,22 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
 }
 
 export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
+  // A Live slug may deliberately differ from the original /r/ prefix.
+  // Bind the link to F's exact spelling and to this project's allowed origin.
+  const products = new Map<string, { slug: string | null; url: string | null }>();
+  for (const link of map.links.values()) {
+    let product = products.get(link.projectId);
+    if (!product) {
+      const rows = await tx.execute<{ slug: string | null; url: string | null }>(sql`
+        SELECT r.detail->>'productSlug' AS slug, p.url FROM ONLY refref_guard.transfer_receipt r
+        JOIN public.project p ON p.id=r.source_id
+        WHERE r.source_table='public.product' AND r.source_id=${link.projectId} AND r.disposition='imported'`);
+      check(rows.length === 1 && rows[0]);
+      product = rows[0];
+      products.set(link.projectId, product);
+    }
+    check(product.slug === link.productSlug && product.url && verifiedLandingPage(link.destination, [product.url]));
+  }
   check(await tx.$count(p.event, eq(p.event.outcome, 'processed')) === map.acknowledgements.size);
   for (const custom of map.custom.values())
     check(await tx.$count(p.eventDefinition, eq(p.eventDefinition.id, custom.id)) === 1);
@@ -272,12 +288,12 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
     const review = map.programs.get(programId)?.reviews.find(item => item.version === order.version);
     check(review && projectId === productId && programId === campaign);
     const { calculationVersion, firstPaidOnly, buyerDiscount, commission, pricing } = snapshot;
-    const accepted = Date.parse(snapshot.acceptedAt);
+    const accepted = snapshot.acceptedAt;
     const days = review.economics.validityDays;
     check(isDeepStrictEqual(review.economics, { calculationVersion, firstPaidOnly, buyerDiscount, commission, currency: pricing.currency, validityDays: days }) &&
-      accepted >= Date.parse(review.approvedAt) && (!review.startDate || accepted >= Date.parse(review.startDate)) &&
-      (!review.endDate || accepted <= Date.parse(review.endDate)) && (days === null || typeof days === 'number' && Number.isSafeInteger(days) && days > 0 &&
-        review.startDate && accepted <= Date.parse(review.startDate) + days * 86400000));
+      notAfter(review.approvedAt, accepted) && (!review.startDate || notAfter(review.startDate, accepted)) &&
+      (!review.endDate || notAfter(accepted, review.endDate)) && (days === null || typeof days === 'number' && Number.isSafeInteger(days) && days > 0 &&
+        review.startDate && notAfter(accepted, review.startDate, days)));
     const code = p.code;
     check(await tx.$count(code, and(eq(code.projectId, projectId), eq(code.id, codeId), eq(code.programId, programId), eq(code.code, codeValue),
       eq(code.participantId, referrerParticipantId), sql`${code.createdAt} <= ${snapshot.acceptedAt}::timestamptz`)) === 1);

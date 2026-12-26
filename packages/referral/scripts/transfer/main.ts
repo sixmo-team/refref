@@ -12,6 +12,8 @@ async function main() {
   }
   if (mode === 'normalize') {
     const plan = admitRecovery();
+    extract('B');
+    extract('F');
     const from = readFileSync('/run/secrets/transfer_source', 'utf8').replace(/\n$/, '');
     const into = readFileSync('/run/secrets/transfer_recovery', 'utf8').replace(/\n$/, '');
     if (!/^postgres:\/\/transfer_reader:[a-f0-9]{64}@transfer-source:5432\/refref_source$/.test(from) ||
@@ -29,20 +31,20 @@ async function main() {
   if (![evidence.catalogs.B, evidence.catalogs.F, evidence.catalogs.target].every(x => /^[a-f0-9]{64}$/.test(x ?? '')) ||
     ![evidence.sourceMarker, evidence.targetMarker].every(x => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x)) ||
     evidence.sourceMarker === evidence.targetMarker) throw new Error('Invalid evidence');
-  const urls = (['source', 'target'] as const).map(side => {
+  function connection(side: 'source' | 'target') {
     const url = readFileSync(`/run/secrets/transfer_${side}`, 'utf8').replace(/\n$/, '');
     if (!new RegExp(`^postgres://transfer_reader:[a-f0-9]{64}@transfer-${side}:5432/refref_${side}$`).test(url)) {
       throw new Error('Invalid connection');
     }
     return url;
-  });
+  }
+  const from = connection('source'), into = connection('target');
   // The driver must not even load before independent supply admission.
   const { createDb } = await import('@refref/coredb');
-  const clients = urls.map(url => createDb(url).$client);
+  const source = createDb(from).$client, target = createDb(into).$client;
   try {
-    const [source, target] = clients;
     if (mode === 'inspect') {
-      const result = await inspect(source!, target!, evidence);
+      const result = await inspect(source, target, evidence);
       console.log(JSON.stringify(result));
       if (result.blockers.length) process.exitCode = 1;
       return;
@@ -52,7 +54,7 @@ async function main() {
     const proof = (await import('../../dist/transfer/preflight.js')).admitEvidence();
     if (JSON.stringify(proof) !== JSON.stringify(evidence)) throw new Error('Evidence changed');
     const { rehearse } = await import('../../dist/transfer/rehearsal.js');
-    const result = await rehearse(mode, source!, target!, proof, () => {
+    const result = await rehearse(mode, source, target, proof, () => {
       if (mode !== 'import') throw new Error('Read-only operation');
       const url = readFileSync('/run/secrets/transfer_writer', 'utf8').replace(/\n$/, '');
       if (!/^postgres:\/\/transfer_writer:[a-f0-9]{64}@transfer-target:5432\/refref_target$/.test(url))
@@ -66,7 +68,7 @@ async function main() {
       snapshot, targetDigest, instanceDigest, credentialDigest, differences }));
     if (blocking || unexplained || newPayments) process.exitCode = 1;
   } finally {
-    await Promise.all(clients.map(client => client.end()));
+    await Promise.all([source.end(), target.end()]);
   }
 }
 

@@ -1,4 +1,6 @@
 import type { SourceRecord } from './preflight.js';
+import type { VerifiedMapping } from './identities.js';
+import type { HistoryMapping } from './history.js';
 
 export function ensure(verified: unknown): asserts verified {
   if (!verified) throw new Error('Transfer rehearsal refused');
@@ -10,6 +12,17 @@ export function matchAcknowledgements(history: ReadonlyMap<string, { evidence: s
   finance: ReadonlyMap<string, Record<string, unknown>>) {
   ensure(history.size === finance.size);
   for (const [id, row] of history) ensure(finance.get(id)?.evidence === row.evidence);
+}
+
+// F program_user has no product column. Check the actual program map, not
+// just the project asserted in the independent membership/key supplement.
+export function matchProgramScopes(ids: VerifiedMapping, programs: HistoryMapping['programs']) {
+  for (const grant of ids.programUsers.values()) ensure(programs.get(grant.programId)?.projectId === grant.productId);
+  for (const key of ids.keys.values()) {
+    if (key.action === 'retire' || key.productId === null) continue;
+    ensure(key.programId && programs.get(key.programId)?.projectId === key.productId &&
+      ids.projects.get(key.productId)?.orgId === key.orgId);
+  }
 }
 
 // A nonempty target is never a write destination. The only legal retry is

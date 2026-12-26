@@ -21,6 +21,8 @@ test('baseIsNotAnEmptyFork: normalize from the attested prefix only, never stamp
     { stages: input.stages.toReversed() }, { stages: input.stages.slice(0, -1) }, { stages: input.stages.map(s => ({ ...s, data: null })) }])
     assert.throws(() => plan({ ...input, ...change }), /unverified/i);
   assert.throws(() => parseRecovery(Buffer.from(JSON.stringify(input)), digest('other')), /unverified/i);
+  const duplicate = Buffer.from(`{"stage":"F",${JSON.stringify(input).slice(1)}`);
+  assert.throws(() => parseRecovery(duplicate, digest(duplicate)), /unverified/i);
 });
 
 test('B projection: include the old key owner and nullable fields, order every dependency before its consumer', () => {

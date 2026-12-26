@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claimPage, matchAcknowledgements, mappedBlockers, transferMode, validatePlan } from '../packages/referral/src/transfer/rehearsal-policy.ts';
+import { claimPage, matchAcknowledgements, matchProgramScopes, mappedBlockers, transferMode, validatePlan } from '../packages/referral/src/transfer/rehearsal-policy.ts';
+
+test('a signed program assignment or replacement key cannot name a different project or workspace', () => {
+  const grant = { productId: 'live', programId: 'program' };
+  const maps = { projects: new Map([['live', { orgId: 'workspace' }]]),
+    keys: new Map([['key', { ...grant, orgId: 'workspace', action: 'reissue' }]]),
+    programUsers: new Map([['member', grant]]) };
+  const programs = new Map([['program', { projectId: 'live' }]]);
+  matchProgramScopes(maps, programs);
+  const key = maps.keys.get('key');
+  for (const change of [{ productId: 'sandbox' }, { programId: 'absent' }, { orgId: 'foreign' }])
+    assert.throws(() => matchProgramScopes({ ...maps, keys: new Map([['key', { ...key, ...change }]]) }, programs));
+  assert.throws(() => matchProgramScopes({ ...maps, programUsers: new Map([['member', { ...grant, productId: 'foreign' }]]) }, programs));
+});
 
 test('previouslyPaidAck: the same accepted event must point to the same independent customer receipt', () => {
   const history = new Map([['event', { evidence: 'ack-1' }]]);

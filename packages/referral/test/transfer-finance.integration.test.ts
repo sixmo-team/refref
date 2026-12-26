@@ -63,34 +63,34 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
     (${operator},'Operator','operator@example.invalid',true)`;
   await src`INSERT INTO public.product(id,name,slug) VALUES (${projectId},'Shop','shop')`;
   await src`INSERT INTO public.participant(id,product_id,external_id,owner_user_id,ownership_verified_by,ownership_verified_at)
-    VALUES ('owner',${projectId},'partner',${user},${user},${at}),('buyer',${projectId},'outside',null,null,null)`;
-  await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(current)}::jsonb WHERE id='owner'`;
+    VALUES ('owner',${projectId},'partner',${user},${user},${at}::text::timestamptz),('buyer',${projectId},'outside',null,null,null)`;
+  await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(current)}::text::jsonb WHERE id='owner'`;
   await src`INSERT INTO public.program(id,product_id,program_template_id,name,status) VALUES (${programId},${projectId},'single-sided','Old','archived')`;
   await src`INSERT INTO public.refcode(id,product_id,program_id,participant_id,code) VALUES ('code',${projectId},${programId},'owner','old')`;
   await src`INSERT INTO public.referral(id,product_id,program_id,referrer_id,external_id,refcode_id,applied_code)
     VALUES ('ref',${projectId},${programId},'owner','outside','code','old')`;
   await src`INSERT INTO public.event_definition(id,name,type) VALUES ('paid','Sale','purchase')`;
   await src`INSERT INTO public.event(id,product_id,program_id,participant_id,referral_id,event_definition_id,business_key,status,metadata,occurred_at)
-    VALUES ('sale',${projectId},${programId},'buyer','ref','paid','order','processed',${JSON.stringify(metadata)}::jsonb,${end})`;
+    VALUES ('sale',${projectId},${programId},'buyer','ref','paid','order','processed',${JSON.stringify(metadata)}::text::jsonb,${end}::text::timestamptz)`;
   for (const { id, ruleId, amountMinor, config } of rewards) {
-    await src`INSERT INTO public.reward_rule(id,program_id,name,type,config) VALUES (${ruleId},${programId},${ruleId},'custom',${JSON.stringify(config)}::jsonb)`;
+    await src`INSERT INTO public.reward_rule(id,program_id,name,type,config) VALUES (${ruleId},${programId},${ruleId},'custom',${JSON.stringify(config)}::text::jsonb)`;
     await src`INSERT INTO public.reward(id,created_at,updated_at,participant_id,program_id,reward_rule_id,event_id,reward_type,amount,currency,status,metadata)
-      VALUES (${id},${at},${end},'owner',${programId},${ruleId},'sale','cash',${amountMinor}::numeric/100,'USD','approved',
+      VALUES (${id},${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},${ruleId},'sale','cash',${amountMinor}::numeric/100,'USD','approved',
         '{"schemaVersion":1,"notes":"Generated from Sale event"}')`;
   }
   await src`INSERT INTO public.reward(id,created_at,updated_at,participant_id,program_id,reward_type,amount,currency,status,disbursed_at,metadata)
-    VALUES ('debt',${at},${end},'owner',${programId},'cash',-0.01,'USD','approved',NULL,NULL),
-    ('coupon',${at},${end},'owner',${programId},'discount',NULL,NULL,'approved',NULL,'{"couponCode":"REF-Z"}'),
-    ('paid',${at},${end},'owner',${programId},'cash',4.56,'USD','disbursed',${end},NULL)`;
+    VALUES ('debt',${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'cash',-0.01,'USD','approved',NULL,NULL),
+    ('coupon',${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'discount',NULL,NULL,'approved',NULL,'{"couponCode":"REF-Z"}'),
+    ('paid',${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'cash',4.56,'USD','disbursed',${end}::text::timestamp,NULL)`;
   for (const row of payouts) {
     const done = row.status === 'completed';
     const audit = [requested, ...(row.assignedTo ? [processing] : []), ...(done ? [completed] : []),
       ...(row.status === 'rejected' ? [{ ...completed, status: 'rejected', reason: 'cancelled' }] : [])];
     await src`INSERT INTO public.payout(id,created_at,updated_at,participant_id,product_id,amount_minor,currency,status,idempotency_key,
       requested_by,assigned_to,confirmed_by,recipient,execution_method,provider,execution_namespace,external_reference,confirmation_key,completed_at,audit)
-      VALUES (${row.id},${at},${end},'owner',${projectId},100,'USD',${row.status},${row.id},${user},${row.assignedTo},${done ? operator : null},
-        ${JSON.stringify(recipient)}::jsonb,${row.assignedTo ? 'manual' : null},${row.assignedTo ? 'manual' : null},${row.executionNamespace},
-        ${row.externalReference},${done ? 'key' : null},${done ? end : null},${JSON.stringify(audit)}::jsonb)`;
+      VALUES (${row.id},${at}::text::timestamp,${end}::text::timestamp,'owner',${projectId},100,'USD',${row.status},${row.id},${user},${row.assignedTo},${done ? operator : null},
+        ${JSON.stringify(recipient)}::text::jsonb,${row.assignedTo ? 'manual' : null},${row.assignedTo ? 'manual' : null},${row.executionNamespace},
+        ${row.externalReference},${done ? 'key' : null},${done ? end : null}::text::timestamptz,${JSON.stringify(audit)}::text::jsonb)`;
   }
   await db.insert(p.projectPolicy).values({ projectId, ingress: 'partner', customerKind: 'individual' });
   for (const [id, externalId] of [['buyer', 'outside'], ['owner', 'partner']] as const)
@@ -118,7 +118,9 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
       await importFinance(tx, { inventory, rows: financeRows(page, sourceClock('UTC')), mapping: map,
         async record(owner, entry) {
           expect(owner).toBe(tx);
-          expect(entry.detail).toEqual({ projectId, targetId: entry.sourceId, archiveRef: document.archiveRef });
+          const proof = manual.find(item => item.id === entry.sourceId);
+          expect(entry.detail).toEqual({ projectId, targetId: entry.sourceId, archiveRef: document.archiveRef,
+            ...(proof && { manualEvidence: proof.evidence }) });
           receipts.push(entry.sourceId);
         } });
     return receipts.sort();
@@ -142,9 +144,9 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
     await expect(audit(changed)).rejects.toThrow();
   }
   await expect(audit(mapping({ ...document, acknowledgements: [] }))).rejects.toThrow('Unresolved transfer finance');
-  await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(recipient)}::jsonb WHERE id='owner'`;
+  await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(recipient)}::text::jsonb WHERE id='owner'`;
   await expect(audit()).rejects.toThrow('Unresolved transfer finance');
-  await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(current)}::jsonb WHERE id='owner'`;
+  await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(current)}::text::jsonb WHERE id='owner'`;
   await audit();
   await src`UPDATE public.reward SET amount=amount+CASE id WHEN 'earned-0' THEN 0.01 ELSE -0.01 END WHERE event_id='sale'`;
   await expect(audit()).rejects.toThrow('Unresolved transfer finance');

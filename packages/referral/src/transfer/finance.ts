@@ -50,6 +50,14 @@ function proofs(rows: unknown, fields: string): Proofs {
   return index;
 }
 
+function payoutMinor(value: unknown) {
+  const amount = text(value);
+  check(/^[1-9]\d{0,15}$/.test(amount));
+  const minor = BigInt(amount);
+  check(minor <= 9007199254740991n);
+  return minor;
+}
+
 // The independently admitted supplement binds exceptional rewards, external
 // execution outcomes and the *observed* H replies. Never infer them from F.
 export function parseFinanceMapping(bytes: Buffer, approvedSha256: string): FinanceMapping {
@@ -65,12 +73,16 @@ export function parseFinanceMapping(bytes: Buffer, approvedSha256: string): Fina
   for (const row of manual.values()) {
     check(text(row.projectId) && text(row.participantId) && text(row.programId));
     check(row.amountMinor === null || /^(0|-?[1-9]\d{0,9})$/.test(text(row.amountMinor)));
-    check(row.currency === null ? row.amountMinor === null : text(row.currency));
+    check(row.currency === null ? row.amountMinor === null : ['USD', 'EUR', 'GBP', 'RUB'].includes(text(row.currency)));
   }
   const payouts = proofs(doc.payouts, `${account} status assignedTo executionNamespace externalReference outcome`);
   for (const row of payouts.values()) {
-    check(text(row.projectId) && text(row.participantId) && text(row.currency) && /^[1-9]\d{0,15}$/.test(text(row.amountMinor)));
+    check(text(row.projectId) && text(row.participantId) && ['USD', 'EUR', 'GBP', 'RUB'].includes(text(row.currency)));
+    payoutMinor(row.amountMinor);
     check(['requested', 'processing', 'completed', 'rejected'].includes(text(row.status)));
+    if (row.assignedTo === null) check((row.status === 'requested' || row.status === 'rejected') && row.executionNamespace === null);
+    else check(row.status !== 'requested' && text(row.assignedTo) && text(row.executionNamespace).trim() === row.executionNamespace);
+    check(row.status === 'completed' ? text(row.externalReference) : row.externalReference === null);
     check(row.outcome === (row.status === 'completed' ? 'paid-no-refund' : 'unexecuted'));
   }
   return { sourceCatalog, checkpoint, cutoverAt, archiveRef: text(doc.archiveRef), timeBasis: text(doc.timeBasis),
@@ -92,8 +104,7 @@ function payoutRow(values: SourceRecord['values'], base: Common, completedAt: st
   const confirmedBy = optional('confirmed_by'), confirmationKey = optional('confirmation_key'), externalReference = optional('external_reference');
   check(status === 'requested' || status === 'processing' || status === 'completed' || status === 'rejected');
   check(currency === 'USD' || currency === 'RUB' || currency === 'EUR' || currency === 'GBP');
-  const amount = text(values.amount_minor);
-  check(/^[1-9]\d{0,15}$/.test(amount) && BigInt(amount) <= 9007199254740991n);
+  const amountMinor = payoutMinor(values.amount_minor);
   const requestedBy = text(values.requested_by);
   const snapshot: unknown = JSON.parse(text(values.recipient));
   shape(snapshot, 'name details providedBy providedAt');
@@ -127,7 +138,7 @@ function payoutRow(values: SourceRecord['values'], base: Common, completedAt: st
     return step === 'rejected' ? { status: step, actorId, at, reason: text(action.reason) } : { status: step, actorId, at };
   });
   const rejection = status === 'rejected' ? audit.at(-1) : null;
-  return { ...base, table: 'public.payout', projectId: text(values.product_id), currency, status, amountMinor: BigInt(amount),
+  return { ...base, table: 'public.payout', projectId: text(values.product_id), currency, status, amountMinor,
     requestedBy, idempotencyKey: text(values.idempotency_key), recipient, audit, completedAt, assignedTo,
     executionNamespace, executionMethod, provider, confirmedBy, confirmationKey, externalReference,
     rejectedBy: rejection?.actorId ?? null, reason: rejection?.reason ?? null };
@@ -177,8 +188,7 @@ export async function importFinance(tx: Transaction, batch: FinanceBatch): Promi
   const projects = new Map(programs.map(g => [g.id, g.project]));
   const counts: Counts = {};
   const cutoff = utcInstant(map.cutoverAt);
-  const instant = (value: string | null) => {
-    if (value === null) return null;
+  const instant = (value: string) => {
     check(utcInstant(value) <= cutoff);
     return sql`${value}::timestamptz`;
   };
@@ -187,27 +197,29 @@ export async function importFinance(tx: Transaction, batch: FinanceBatch): Promi
     const projectId = row.table === 'public.reward' ? projects.get(row.programId) : row.projectId;
     check(projectId);
     const account = { projectId, participantId, currency, amountMinor: row.amountMinor?.toString() ?? null };
-    const stamps = { createdAt: instant(row.createdAt)!, updatedAt: instant(row.updatedAt)! };
+    const stamps = { createdAt: instant(row.createdAt), updatedAt: instant(row.updatedAt) };
+    const detail: Fields = { archiveRef: map.archiveRef, targetId: id, projectId };
     if (row.table === 'public.reward') {
       const { table: _, ...reward } = row;
-      if (!row.eventId || !row.ruleId) proofFor(map.manual, id, { ...account, programId: row.programId });
+      if (!row.eventId || !row.ruleId) detail.manualEvidence = proofFor(map.manual, id, { ...account, programId: row.programId });
       else check(!map.manual.has(id));
       await tx.insert(p.commission).values({ ...reward, ...stamps, projectId,
-        disbursedAt: instant(row.disbursedAt), metadata: sql`${row.metadata}::jsonb` });
+        disbursedAt: row.disbursedAt === null ? null : instant(row.disbursedAt), metadata: sql`${row.metadata}::jsonb` });
     } else {
       const { table: _, audit, ...payout } = row;
       const { status, assignedTo, executionNamespace, externalReference } = payout;
       const importEvidence = proofFor(map.payouts, id, { ...account, status, assignedTo, executionNamespace, externalReference,
         outcome: status === 'completed' ? 'paid-no-refund' : 'unexecuted' });
-      await tx.insert(s.payout).values({ ...payout, ...stamps, importEvidence, completedAt: instant(row.completedAt),
+      await tx.insert(s.payout).values({ ...payout, ...stamps, importEvidence,
+        completedAt: row.completedAt === null ? null : instant(row.completedAt),
         paymentAndNoRefundVerified: status === 'completed' ? true : null,
         transferNotExecutedVerified: status === 'rejected' ? true : null });
       for (const [i, evidence] of audit.entries()) await tx.insert(s.payoutAction).values({
         projectId, participantId, payoutId: id, currency: row.currency, sequence: i + 1, evidence,
-        actorId: evidence.actorId, status: evidence.status, createdAt: instant(evidence.at)!,
+        actorId: evidence.actorId, status: evidence.status, createdAt: instant(evidence.at),
       });
     }
-    await batch.record(tx, { sourceTable: table, sourceId: id, disposition: 'imported', detail: { archiveRef: map.archiveRef, targetId: id, projectId } });
+    await batch.record(tx, { sourceTable: table, sourceId: id, disposition: 'imported', detail });
     counts[table] = (counts[table] ?? 0) + 1;
   }
   return counts;
