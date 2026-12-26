@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  checkMap, checkParity, evidenceFor, inputs, load, parseRows, register,
+} from './port-map.mjs';
+
+const source = inputs();
+const mapping = load('port-map');
+const scenarios = load('parity');
+const paths = (errors) => new Set(errors.map(s => s.split('\t')[0]));
+
+test('all three Git trees and both rename-aware deltas have an owner', () => {
+  assert.deepEqual(checkMap(mapping, source, 'plan'), []);
+  assert.deepEqual(checkParity(scenarios, 'plan'), []);
+  assert.equal(mapping.length, 1376);
+  assert.equal(mapping.flatMap(r => [r.base, r.fork, r.core]).filter(x => x !== '-').length, 2117);
+  assert.equal(mapping.filter(r => r.rename !== '-').length, 70);
+  assert.equal(mapping.filter(r => r.conflict.endsWith(':both-auto')).length, 22);
+  assert.equal(mapping.filter(r => r.conflict.endsWith(':F-only-delta')).length, 85);
+  assert.equal(source.conflicts.size, 193);
+  for (const [prefix, count] of [['feature:', 89], ['selfhost:', 229]]) {
+    assert.equal(new Set(scenarios.filter(r => r.feature.startsWith(prefix)).map(r => r.feature)).size, count);
+  }
+  for (const [rev, count] of [['B', 18], ['F', 37], ['U', 128]]) {
+    assert.equal(new Set(scenarios.map(r => r.sourceSuite).filter(s => s.startsWith(`${rev}:`))).size, count);
+  }
+});
+
+test('missingCleanJournalAndRename', () => {
+  const missing = new Set([
+    'packages/coredb/drizzle/meta/_journal.json',
+    'packages/ui/src/components/theme-switcher.tsx',
+    'packages/coredb/src/partners.ts',
+  ]);
+  const errors = checkMap(mapping.filter(r => !missing.has(r.path)), source, 'plan');
+  assert.deepEqual(paths(errors), missing);
+  const row = mapping.find(r => r.path.endsWith('/_journal.json'));
+  for (const change of [{core: row.fork}, {conflict: 'D/D:both-auto'}, {target: ''}, {target: '../leak'}]) {
+    const altered = mapping.map(r => r === row ? {...row, ...change} : r);
+    assert.deepEqual(paths(checkMap(altered, source, 'plan')), new Set([row.path]));
+  }
+});
+
+test('bothDeletedDoesNotMeanDisposable', () => {
+  const deleted = 'apps/api/src/services/reward-engine.ts';
+  const removed = 'apps/webapp/instrumentation-client.ts';
+  const renamed = 'apps/webapp/src/components/theme-switcher.tsx';
+  const bad = mapping.filter(r => r.path !== deleted).map(r => {
+    if (r.path === removed) return {...r, decision: 'native', target: r.path};
+    if (r.path === renamed) return {...r, rename: '-'};
+    return r;
+  });
+  assert.deepEqual(paths(checkMap(bad, source, 'plan')), new Set([deleted, removed, renamed]));
+  assert.ok(checkMap([...mapping, mapping[0]], source, 'plan').length);
+});
+
+test('TSV preserves Unicode and spaces; malformed rows cannot shift a column', () => {
+  const line = 'path\trename\nСтарый путь\tНовый файл\n';
+  assert.deepEqual(parseRows(line, ['path', 'rename']), [{path: 'Старый путь', rename: 'Новый файл'}]);
+  for (const suffix of ['\n', 'без колонки', 'x\ty\tz', 'x\ty\0']) {
+    assert.throws(() => parseRows(line + suffix, ['path', 'rename']), /row/);
+  }
+});
+
+test('orphanClaimsAndFalseGreen: register protects actual effects and variants, not just totals', () => {
+  const anchor = scenarios.find(r => r.feature === 'feature:W05');
+  for (const change of [{expected: ''}, {expected: 'accepted'}, {targetSuite: 'a.test.js'}, {status: 'skipped'}]) {
+    assert.ok(checkParity(scenarios.map(r => r === anchor ? {...r, ...change} : r), 'plan').length);
+  }
+  const old = scenarios.find(r => r.sourceSuite.startsWith('F:'));
+  for (const missing of [old, scenarios.find(r => r.feature === 'selfhost:A21'), scenarios.find(r => r.feature === 'selfhost:L08')]) {
+    assert.ok(checkParity(scenarios.filter(r => r !== missing), 'plan').some(s => s.includes(missing.case)));
+  }
+  assert.ok(checkParity([...scenarios, old], 'plan').length);
+  assert.ok(checkParity(scenarios, 'release').length);
+  assert.ok(checkMap(mapping, source, 'release').length);
+});
+
+test('noCreditForCloudOnly: an observed result is scoped to one tree, test, source case and effect', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'parity-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const tree = 'd'.repeat(40);
+  const row = scenarios.find(r => r.feature === 'selfhost:L08');
+  const pass = {tree, revision: 'T', result: 'passed', isolated: true, cases: [register(row)]};
+  const record = (value) => {
+    const bytes = JSON.stringify(value);
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    writeFileSync(join(dir, `${sha}.json`), bytes);
+    return sha;
+  };
+  const digest = record(pass);
+  assert.ok(evidenceFor(dir, tree)(row, digest));
+  for (const partial of [{revision: 'B'}, {revision: 'U'}, {tree:'c'.repeat(40)}, {isolated:false}, {result:'skipped'}, {cases:[]}]) {
+    assert.equal(evidenceFor(dir, tree)(row, record({...pass, ...partial})), false);
+  }
+  for (const effect of ['log only', 'RefRef Cloud only']) {
+    assert.equal(evidenceFor(dir, tree)({...row, expected: effect}, digest), false);
+  }
+  writeFileSync(join(dir, `${digest}.json`), '{}');
+  assert.equal(evidenceFor(dir, tree)(row, digest), false);
+  assert.equal(evidenceFor(dir, tree)(row, '../payload'), false);
+});
