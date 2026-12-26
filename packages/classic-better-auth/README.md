@@ -2,6 +2,8 @@
 
 Server SDK for **classic** installations. Use this private local package with Better Auth `^1.7.32` and Node.js `^20.19.0 || >=22.12.0`. It is not a new publication of `0.1.0`. For native projects with participants, milestones and `refref_handle`, use `@refrefhq/better-auth` instead.
 
+For strict TypeScript consumers, Better Auth's public types also reference `bun:sqlite` on Node. Install the optional type peers with `npm install -D @types/node@24.13.3 bun-types@1.3.8` (use `@types/node@22.20.5` on Node 22). Set `compilerOptions.types` to `["node", "bun-types/sqlite"]` alongside any other required types. No Bun runtime or `skipLibCheck` is required.
+
 Choose the base **before** sending any data:
 
 | Installation | Example `apiUrl` | Calls |

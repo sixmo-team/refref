@@ -26,7 +26,7 @@ export async function packedSDKs(t) {
   assert.ok(!dir.startsWith(`${root}/`), "TMPDIR must be outside the checkout");
   await writeFile(join(dir, "package.json"), JSON.stringify({ private: true }));
   await linkPackage(classicDir, dir, "better-auth");
-  await linkPackage(classicDir, dir, "@types/node");
+  for (const peer of ["@types/node", "bun-types"]) await linkPackage(classicDir, dir, peer);
   for (const [name, cwd] of [[classicName, classicDir], [nativeName, nativeDir]]) {
     const pkg = await manifest(cwd);
     assert.equal(pkg.name, name);
@@ -49,7 +49,10 @@ export async function packedSDKs(t) {
     execFileSync("tar", ["-xzf", join(dir, archives[0]), "--strip-components=1", "-C", pkgDir]);
     const packed = await manifest(pkgDir);
     assert.equal(packed.name, name);
-    assert.deepEqual(packed.peerDependencies, { "better-auth": "^1.7.32" });
+    assert.equal(packed.peerDependencies["better-auth"], "^1.7.32");
+    for (const peer of ["@types/node", "bun-types"]) {
+      assert.ok(packed.peerDependencies[peer] && packed.peerDependenciesMeta[peer].optional);
+    }
     for (const dep of Object.keys(packed.dependencies)) {
       assert.ok(!dep.startsWith("@refref/"), `private dependency ${dep}`);
       await linkPackage(cwd, pkgDir, dep);
@@ -97,9 +100,7 @@ export async function packedSDKs(t) {
   `;
   for (const ext of ["mts", "cts"]) await writeFile(join(dir, `consumer.${ext}`), consumer);
   execFileSync(join(classicDir, "node_modules/.bin/tsc"), [
-    "--noEmit", "--strict", "--module", "NodeNext", "--target", "ES2022", "--types", "node",
-    // The Better Auth database union imports bun:sqlite, not Bun's runtime globals.
-    join(classicDir, "node_modules/bun-types/sqlite.d.ts"),
+    "--noEmit", "--strict", "--module", "NodeNext", "--target", "ES2022", "--types", "node,bun-types/sqlite",
     "consumer.mts", "consumer.cts"], { cwd: dir, stdio: "inherit" });
   const loader = join(dir, "consumer.mjs");
   await writeFile(loader, `

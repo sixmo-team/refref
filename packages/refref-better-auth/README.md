@@ -14,6 +14,8 @@ npm install @refrefhq/better-auth
 
 `better-auth` `^1.7.32` is a peer dependency. Node.js `^20.19.0 || >=22.12.0` is required.
 
+For strict TypeScript consumers, Better Auth's public types also reference `bun:sqlite` on Node. Install the optional type peers with `npm install -D @types/node@24.13.3 bun-types@1.3.8` (use `@types/node@22.20.5` on Node 22). Set `compilerOptions.types` to `["node", "bun-types/sqlite"]` alongside any other required types. No Bun runtime or `skipLibCheck` is required.
+
 ## Use
 
 ```ts
