@@ -1,0 +1,63 @@
+import { halfUp, majorToMinor } from "./referral-values";
+
+// Only the classic and frozen partner contracts use two decimal places.
+export const MAX_REWARD_MINOR = 9_999_999_999;
+export const partnerRewardPattern = /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/;
+export const partnerPercentPattern = /^(?:100(?:\.0{1,6})?|(?:0|[1-9]\d?)(?:\.\d{1,6})?)$/;
+
+export type BuyerDiscount =
+  | { kind: "none" }
+  | { kind: "fixed"; amountMinor: number; minPurchaseAmountMinor: number | null }
+  | { kind: "percent"; percentDecimal: string; minPurchaseAmountMinor: number | null };
+
+function checkedMinor(value: number) {
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new RangeError("Expected a non-negative safe integer in minor units");
+  return value;
+}
+
+export function decimalToMinor(value: string): number {
+  if (!partnerRewardPattern.test(value)) throw new RangeError("Invalid native reward amount");
+  return Number(majorToMinor(value, 2));
+}
+
+/** A six-place percentage is a fraction of 100,000,000, not a basis-point rate. */
+export function percentOfMinor(baseMinor: number, percent: string): number {
+  if (!partnerPercentPattern.test(percent)) throw new RangeError("Invalid percentage");
+  const rate = BigInt(majorToMinor(percent, 6)!);
+  return Number(halfUp(BigInt(checkedMinor(baseMinor)) * rate, 100_000_000n));
+}
+
+export function buyerDiscountMinor(spec: BuyerDiscount, base: number): number {
+  checkedMinor(base);
+  if (spec.kind === "none") return 0;
+  if (spec.minPurchaseAmountMinor !== null && base < checkedMinor(spec.minPurchaseAmountMinor))
+    return 0;
+  return spec.kind === "fixed"
+    ? Math.min(base, checkedMinor(spec.amountMinor))
+    : percentOfMinor(base, spec.percentDecimal);
+}
+
+// Number.toString preserves the classic wire's decimal, including exponent notation.
+function classicRatio(value: number): [bigint, bigint] {
+  if (!Number.isFinite(value)) throw new RangeError("Invalid classic amount");
+  const [mantissa, power = "0"] = String(value).split("e");
+  const [whole, fraction = ""] = mantissa!.split(".");
+  const digits = BigInt(whole! + fraction);
+  const exponent = Number(power) - fraction.length;
+  return exponent >= 0
+    ? [digits * 10n ** BigInt(exponent), 1n]
+    : [digits, 10n ** BigInt(-exponent)];
+}
+
+/** Fixed major, or a percentage of the unrounded major purchase. Signed ties round away from zero. */
+export function legacyRewardMinor(amount: number, purchaseMajor?: number): number {
+  const [n, d] = classicRatio(amount);
+  // In percentage mode the /100 rate cancels the ×100 conversion to minor.
+  const [base, scale]: [bigint, bigint] =
+    purchaseMajor === undefined ? [100n, 1n] : classicRatio(purchaseMajor);
+  const numerator = n * base;
+  const minor = halfUp(numerator < 0n ? -numerator : numerator, d * scale);
+  if (minor > MAX_REWARD_MINOR) throw new RangeError("Classic reward exceeds the native limit");
+  return Number(numerator < 0n ? -minor : minor);
+}
