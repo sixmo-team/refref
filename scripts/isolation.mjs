@@ -4,6 +4,7 @@ import { request } from "node:http";
 
 const policy = JSON.parse(readFileSync(new URL("../infra/egress-policy.json", import.meta.url)));
 const { smtp, webhook } = policy.profiles.isolation;
+const webhookHost = new URL(webhook.origin).hostname;
 const guardRoot = "/run/refref-isolation";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const localServices = ["app", "auth", "core", "api", "refer", "assets", "partner"];
@@ -14,7 +15,8 @@ function requireEvidence(ok) {
 
 function safeAttempt(event, timed) {
   const { source, channel, destinationClass, port, verdict, at } = event;
-  requireEvidence(Object.keys(event).length === (timed ? 6 : 5) &&
+  const endpoint = timed && (destinationClass === "smtp" || destinationClass === "webhook");
+  requireEvidence(Object.keys(event).length === (endpoint ? 8 : timed ? 6 : 5) &&
     policy.workloads.includes(source) && typeof channel === "string" && typeof destinationClass === "string" &&
     Number.isInteger(port) && port > 0 && port <= 65535 &&
     ["blocked", "allowed"].includes(verdict) && (!timed || Number.isSafeInteger(at)));
@@ -22,7 +24,7 @@ function safeAttempt(event, timed) {
 
 /** A blocked product attempt is a failure, even if all functional assertions passed. */
 export function validateTrace(trace, target) {
-  for (const key of ["project", "lease", "mail", "smtpPort", "webhook"]) requireEvidence(trace[key] === target[key]);
+  for (const key of ["project", "lease", "profile", "mail", "smtpPort", "webhook"]) requireEvidence(trace[key] === target[key]);
   requireEvidence(uuid.test(target.lease) && trace.filter === "on" && trace.sensor === "on" &&
     trace.lost === 0 && trace.forwarded === 0 && Array.isArray(trace.covered) &&
     Array.isArray(trace.controls) && Array.isArray(trace.attempts) && trace.attempts.length > 0);
@@ -52,10 +54,12 @@ export function validateTrace(trace, target) {
     if (destinationClass === "local") {
       requireEvidence(["https", "http", "wss", "dns-udp", "dns-tcp", "postgres"].includes(channel));
     } else if (destinationClass === "smtp") {
-      requireEvidence(target.mail === "smtp" && source === smtp.source && channel === "smtp" &&
+      requireEvidence(event.address === smtp.address && event.host === smtp.host &&
+        target.mail === "smtp" && source === smtp.source && channel === "smtp" &&
         port === target.smtpPort && smtp.ports.includes(port));
     } else {
-      requireEvidence(target.webhook === true && destinationClass === "webhook" &&
+      requireEvidence(event.address === webhook.address && event.host === webhookHost &&
+        target.webhook === true && destinationClass === "webhook" &&
         webhook.sources.includes(source) && channel === "https" && port === webhook.port);
     }
   }
