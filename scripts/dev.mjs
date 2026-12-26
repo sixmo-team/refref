@@ -18,7 +18,7 @@ export const operatorState = source => resolve(source, "..", ".local");
 const local = operatorState(root);
 const passwords = ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_test_admin", "refref_test"];
 
-function secret(file, pattern, maxBytes = 512) {
+export function secret(file, pattern, maxBytes = 512) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
@@ -32,11 +32,12 @@ function secret(file, pattern, maxBytes = 512) {
   }
 }
 
-function privateDirectory(directory) {
+export function privateDirectory(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const info = lstatSync(directory);
   if (!info.isDirectory() || info.uid !== process.geteuid() || (info.mode & 0o7777) !== 0o700 ||
       realpathSync(directory) !== resolve(directory)) throw new Error("Unsafe local directory permissions");
+  return directory;
 }
 
 // Only the opt-in demo gets credentials in an env file. Private role
@@ -124,9 +125,9 @@ export async function terminateGroup(child) {
   }
 }
 
-export async function runCommand(binary, args, signal, env = { PATH: "/usr/bin:/bin" }, cwd = root) {
+export async function runCommand(binary, args, signal, env = { PATH: "/usr/bin:/bin" }, cwd = root, quiet = false) {
   if (signal?.aborted) throw new Error("Command interrupted");
-  const child = spawn(binary, args, { cwd, env, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+  const child = spawn(binary, args, { cwd, env, detached: true, stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
   let stopping;
   const stop = () => stopping ??= terminateGroup(child);
   signal?.addEventListener("abort", stop, { once: true });
@@ -263,8 +264,9 @@ async function main([command, ...args]) {
     return;
   }
   const prod = command === "audit" && args.length === 1 && args[0] === "--prod";
+  const operator = ["build", "up", "bootstrap", "status", "logs", "down"].includes(command);
   if (command === "run" ? !args[0] || args[0].startsWith("-")
-    : !["prepare", "audit", "testdb"].includes(command) || (args.length && !prod))
+    : (!operator && !["prepare", "audit", "testdb"].includes(command)) || (args.length && !prod))
     throw new Error("Expected a supported operation; run needs an executable");
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -277,8 +279,20 @@ async function main([command, ...args]) {
     if (command === "audit") verifier.push(prod ? "--prod" : "--all");
     await runCommand("/opt/refref/bin/node", verifier, controller.signal, env);
     if (command === "audit") return;
-    headroom(command, "/tmp");
     isolatedWorker();
+    if (operator) {
+      if (!existsSync(join(local, "installation"))) throw new Error("Initialize this installation first");
+      initEnvironment();
+      if (command === "build" || command === "up") headroom(command);
+      const { privateCommand } = await import("./private-stack.mjs");
+      const result = await privateCommand(command, local, (binary, argv, options) => {
+        if (command === "build") headroom(command);
+        return runCommand(binary, argv, controller.signal, options, root, true);
+      });
+      console.log(JSON.stringify(result));
+      return;
+    }
+    headroom(command, "/tmp");
     await runTests(command, args, controller.signal);
   } finally {
     process.off("SIGINT", stop);

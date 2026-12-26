@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { randomBytes, randomUUID, createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { initEnvironment } from "./dev.mjs";
+import { buildOptions, verifiedSet, composeOptions, safeLog, statusRows, stageSecrets } from "./private-stack.mjs";
+
+const digest = () => randomBytes(32).toString("hex");
+const installation = randomUUID();
+const report = Buffer.from(JSON.stringify({ images: { postgres: digest(), node: digest(), nginx: digest() } }));
+const images = { backend: digest(), migrate: digest(), assets: digest(), gateway: digest() };
+const permit = { installation, report: createHash("sha256").update(report).digest("hex"), images,
+  provenance: true, sbom: true, reviewed: true };
+const approved = () => verifiedSet(report, installation, permit);
+
+function temporary(t) {
+  const dir = mkdtempSync("/tmp/refref-operator-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("operatorCli: do not activate a stale, incomplete or overridden private image set", () => {
+  assert.equal(approved().postgres, JSON.parse(report).images.postgres);
+  for (const patch of [{ installation: randomUUID() }, { report: digest() }, { sbom: false }, { provenance: false },
+    { reviewed: false }, { images: { ...images, gateway: undefined } }, { images: { ...images, postgres: digest() } },
+    { images: { ...images, migrate: "latest" } }, { images: { ...images, backend: images.gateway } }])
+    assert.throws(() => verifiedSet(report, installation, { ...permit, ...patch }));
+  assert.throws(() => verifiedSet(Buffer.concat([report, Buffer.from(" ")]), installation, permit));
+});
+
+test("operatorCli: only the reviewed project and immutable targets reach actual Compose config", t => {
+  const dir = temporary(t);
+  const pins = approved();
+  const { env, prefix } = composeOptions(dir, installation, pins);
+  assert.ok(env.DOCKER_HOST.endsWith(`/${installation}/engine.sock`));
+  env.DOCKER_HOST = "unix://nonexistent";
+  const services = JSON.parse(execFileSync("/usr/bin/docker", [...prefix, "config", "--format", "json"], {env}));
+  assert.equal(services.name, `private-${installation}`);
+  for (const [service, key] of Object.entries({ database: "postgres", migrate: "migrate", backend: "backend",
+    assets: "assets", gateway: "gateway", bootstrap: "backend" })) {
+    assert.equal(services.services[service].image.split("@sha256:")[1], pins[key]);
+    assert.equal(services.services[service].pull_policy, "never");
+  }
+  assert.deepEqual(services.services.gateway.ports.map(({host_ip, target}) => [host_ip, target]), [["127.0.0.1", 4310]]);
+  assert.equal(services.services.bootstrap.volumes[0].source, join(dir, "owner"));
+  assert.equal(services.secrets.refref_owner.file, join(dir, "mounts/runtime/refref_owner"));
+  assert.throws(() => composeOptions(dir, "shared-prod", pins));
+});
+
+test("operatorCli: no raw request, env, host or secret ever reaches status or logs", () => {
+  const project = `private-${installation}`;
+  const row = { Project: project, Service: "database", Name: "private-user-token", State: "running",
+    Health: "healthy", Command: "private-user-token", Labels: "secret" };
+  assert.deepEqual(statusRows(JSON.stringify(row), project), [{ service: "database", state: "running", health: "healthy" }]);
+  for (const change of [{ Project: "another" }, { Service: "token" }, { Health: "user@example.test" }])
+    assert.throws(() => statusRows(JSON.stringify({ ...row, ...change }), project));
+  const logs = ["2026-01-02T03:04:05.321Z database refused: password=leak", ...Array.from({ length: 101 }, (_, i) =>
+    `2026-01-02T03:04:05.321Z ${JSON.stringify({ level: 50, msg: "leak", err: { type: "secret" }, req: { method: "POST", url: "?token=leak" }, res: { statusCode: i === 100 ? 403 : 202 } })}`)];
+  const visible = safeLog(logs.join("\n"));
+  assert.equal(visible.length, 100);
+  assert.deepEqual(visible.at(-1), { at: "2026-01-02T03:04:05.321Z", level: 50, method: "POST", status: 403 });
+  assert.doesNotMatch(JSON.stringify(visible), /secret|token|leak/);
+  assert.deepEqual(safeLog("unstructured secret\n2026-01-02T03:04:05.321Z null"), [{at:"2026-01-02T03:04:05.321Z"}]);
+});
+
+test("operatorCli: isolated private files are readable only by the consuming identity or its mount", t => {
+  const dir = temporary(t);
+  initEnvironment(dir);
+  const { runtime, database } = stageSecrets(dir);
+  assert.equal(statSync(runtime).mode & 0o777, 0o700);
+  for (const [path, name, mode] of [[runtime, "refref_app", 0o400], [runtime, "refref_auth", 0o400],
+    [runtime, "refref_owner", 0o400], [database, "refref_migrator", 0o444], [database, "refref_admin", 0o444]]) {
+    assert.equal(statSync(join(path, name)).mode & 0o777, mode);
+    const original = join(dir, name === "refref_owner" ? "credentials.txt" : name);
+    assert.equal(statSync(original).mode & 0o777, 0o600);
+    assert.deepEqual(readFileSync(join(path, name)), readFileSync(original));
+  }
+  rmSync(join(runtime, "refref_owner"));
+  symlinkSync(join(dir, "credentials.txt"), join(runtime, "refref_owner"));
+  assert.throws(() => stageSecrets(dir));
+  assert.equal(statSync(join(dir,"credentials.txt")).mode & 0o777, 0o600);
+  const other = temporary(t);
+  initEnvironment(other);
+  writeFileSync(join(other, "refref_migrator"), "bad");
+  assert.throws(() => stageSecrets(other));
+});
+
+test("operatorCli: only an isolated bounded builder may write a candidate, never the active selection", () => {
+  const builder = { report: permit.report, installation, builder: digest(), verifier: digest(),
+    memory: 2 ** 31, swap: 0, cpus: 1, pids: 384, parallelism: 1, logBytes: 10 << 20,
+    logFiles: 3, privileged: false, exclusive: true, freeBytes: 8 * 1024 ** 3 };
+  const args = buildOptions(builder, installation, report, "gateway", "/tmp/operator");
+  assert.ok(args.includes("force-network-mode=none"));
+  assert.ok(args.includes("attest:provenance=mode=max"));
+  assert.ok(args.includes(`build-arg:VERIFIER_SHA256=${builder.verifier}`));
+  assert.ok(args.includes("type=oci,dest=/tmp/operator/gateway.oci.tar"));
+  for (const change of [{ report: digest() }, { cpus: 2 }, { pids: 0 }, { memory: 1 }, { privileged: true },
+    { parallelism: 0 }, { freeBytes: builder.freeBytes - 1 }, { logFiles: 0 }, { exclusive: false }])
+    assert.throws(() => buildOptions({ ...builder, ...change }, installation, report, "gateway", "/tmp/operator"));
+  assert.throws(() => buildOptions(builder, installation, report, "workspace", "/tmp/operator"));
+});

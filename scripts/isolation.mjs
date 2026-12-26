@@ -275,6 +275,37 @@ export async function superviseIsolation(target, { exchange, now }, run) {
   }
 }
 
+function verifySockets(authorities) {
+  const root = lstatSync(guardRoot);
+  requireEvidence(root.isDirectory() && root.uid === 0 && !(root.mode & 0o022) && process.getuid() !== 0);
+  const sockets = new Set();
+  for (const authority of authorities) {
+    const stat = lstatSync(`${guardRoot}/${authority}.sock`);
+    requireEvidence(stat.isSocket() && stat.uid === 0 && !(stat.mode & 0o002));
+    sockets.add(stat.ino);
+  }
+  requireEvidence(sockets.size === authorities.length);
+}
+
+// A persistent private project has a VM-owned, already armed lease. Do not
+// start, reset or release it through the disposable stand protocol.
+export async function privateFence(installation, lease, classic) {
+  requireEvidence(uuid.test(installation) && uuid.test(lease));
+  verifySockets(["filter", "sensor"]);
+  const scope = { ...binding, project: `private-${installation}`, lease,
+    profile: "private", mail: "off", webhook: false, smtpPort: null, classic };
+  async function current(authority, action) {
+    const nonce = randomUUID();
+    const before = Number(process.hrtime.bigint() / 1000n);
+    const reply = await exchange(authority, action, scope, { nonce });
+    requireEvidence(reply.nonce === nonce && reply.at >= before && reply.at <= Number(process.hrtime.bigint() / 1000n));
+    return reply;
+  }
+  const trace = await current("sensor", "trace");
+  const filter = await current("filter", "status");
+  checkObservation(trace, scope, filter);
+  if (trace.attempts.length) validateTrace(trace, scope, filter);
+}
 /** The provisioner owns cleanup on disconnect/TTL as well as explicit release. */
 export async function withIsolation(options, run) {
   const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
@@ -284,15 +315,7 @@ export async function withIsolation(options, run) {
       (profile === "local-source" && (classic || enabled || options.smtpPort !== local.smtp)) ||
       (options.smtpPort !== undefined && (mail === "off" || !smtp.ports.includes(options.smtpPort))))
     throw new Error("Invalid isolation request");
-  const root = lstatSync(guardRoot);
-  requireEvidence(root.isDirectory() && root.uid === 0 && !(root.mode & 0o022) && process.getuid() !== 0);
-  const sockets = new Set();
-  for (const authority of ["filter", "sensor", "stand"]) {
-    const stat = lstatSync(`${guardRoot}/${authority}.sock`);
-    requireEvidence(stat.isSocket() && stat.uid === 0 && !(stat.mode & 0o002));
-    sockets.add(stat.ino);
-  }
-  requireEvidence(sockets.size === 3);
+  verifySockets(["filter", "sensor", "stand"]);
   const scope = { ...binding, project, lease: randomUUID(), mail, webhook: enabled, profile, classic,
     smtpPort: mail === "smtp" ? options.smtpPort ?? 465 : null };
   const now = () => Number(process.hrtime.bigint() / 1000n);
