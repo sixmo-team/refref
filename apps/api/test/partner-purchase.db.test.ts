@@ -98,6 +98,25 @@ it("firstDefinition: concurrent first direct and partner requests share each sta
   }
 });
 
+it("accepts the old trailing-slash POSTs with the same authority, grants and order identity", async () => {
+  for (const authority of [direct, host]) {
+    const user = `legacy-${authority.split(".")[0]}`;
+    const sale = major(`order-${user}`, user);
+    for (const kind of ["signup", "purchase"] as const) {
+      const payload = kind === "signup" ? { timestamp, productId: world.p1.projectId, payload: { userId: user } } : sale;
+      const send = (key: string, origin = authority) => app.inject({ method: "POST",
+        url: `/tracking/v1/track/${kind}/`, headers: { host: origin, "x-api-key": key }, payload });
+      expect((await send(classic, "foreign.example.test")).statusCode).toBe(404);
+      expect((await send("invalid")).statusCode).toBe(401);
+      expect((await send(dedicated)).statusCode).toBe(403);
+      const accepted = await send(classic);
+      expect(accepted.statusCode).toBe(200);
+      expect(accepted.headers["cache-control"]).toBe("private, no-store");
+      if (kind === "purchase")
+        expect((await post(classic, kind, sale, authority)).json().eventId).toBe(accepted.json().eventId);
+    }
+  }
+});
 it("rejectBeforeBody: authority, action and shared key quota precede the bounded JSON parser", async () => {
   const native = await auth.api.createApiKey({ body: { name: "Native", configId: "live", userId: world.users.adminA.userId,
     organizationId: world.workspaceA, permissions: apiKeyStatements(apiKeyPresetPermissions.full_access) } });

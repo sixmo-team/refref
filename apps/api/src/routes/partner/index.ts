@@ -53,11 +53,15 @@ export default async function partnerRoutes(app: FastifyInstance, { env }: { env
   for (const action of Object.keys(partnerOfferContracts) as PartnerOfferOperation[]) {
     app.post(classicPaths.offer(action), json(partnerOfferAction(action)), offerHandler(action));
   }
-  app.post(classicPaths.signup, json("classic"), track("signup", partner));
-  app.post(classicPaths.purchase, {
-    ...json("classic"),
-    config: { frozenPurchaseHost: partner },
-  }, track("purchase", partner));
+  // B/F registered these two POSTs at the root of a prefixed plugin.
+  // Keep both forms without redirecting the body or relaxing other routes.
+  for (const suffix of ["", "/"]) {
+    app.post(classicPaths.signup + suffix, json("classic"), track("signup", partner));
+    app.post(classicPaths.purchase + suffix, {
+      ...json("classic"),
+      config: { frozenPurchaseHost: partner },
+    }, track("purchase", partner));
+  }
 
   app.post(classicPaths.resolve, json("resolve"), async (request, reply) => Effect.runPromise(resolveReferralCode(request.partnerKey!, request.body).pipe(
     Effect.provideService(Database, request.db),

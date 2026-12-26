@@ -119,9 +119,11 @@ describe("openapiByOrigin", () => {
     expect(native.paths["/v1/track/signup"]).toBeUndefined();
     expect(native.paths["/v1/widget/init"]!.post!.requestBody).toBeUndefined();
     expect(routes(native).some(route => route.includes("/tracking/"))).toBe(false);
-    // Gateway probes are aliases of the unprefixed handlers, not API routes.
+    // Gateway probes are not API routes. Only the two B/F tracking POSTs
+    // have a legacy trailing-slash spelling of the canonical operation.
     const documented = [...routes(native), ...routes(f).filter(route =>
-      route !== "GET /tracking/" && route !== "GET /tracking/health")];
+      route !== "GET /tracking/" && route !== "GET /tracking/health"),
+      "POST /tracking/v1/track/signup/", "POST /tracking/v1/track/purchase/"];
     const actual = [...registered].filter(route => route !== "OPTIONS *" &&
       !(route.startsWith("HEAD ") && registered.has(route.replace(/^HEAD /, "GET "))));
     expect(documented.sort()).toEqual(actual.sort());
