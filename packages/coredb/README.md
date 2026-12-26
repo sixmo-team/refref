@@ -26,15 +26,15 @@ The guard triggers keep accepted history immutable in the database, not only in 
 - Events, Subscription facts, Purchases, touches, identifications, referrals, decisions, evaluations, Rewards, adjustments, and voids are append-only. Only the processing columns of a queued fact and the label of a benefit rule change.
 - A Reward needs its earned evaluation and the beneficiary that its decision credits. A fulfillment record keeps its Reward and a recorded grant.
 
-The commands read `DATABASE_URL` from the environment:
+For standalone upstream development, `pnpm -F @refref/coredb db:generate` and `db:migrate` use the explicitly provisioned development `DATABASE_URL`. Do not use either to manage the private deployment. `drizzle-kit push` skips the guards. Add new migrations rather than editing applied SQL; include trigger changes with the corresponding schema change.
 
-```bash
-export DATABASE_URL=postgres://postgres:postgres@localhost:5432/refref
-pnpm -F @refref/coredb db:migrate    # apply the migrations
-pnpm -F @refref/coredb db:generate   # write a migration after a schema change
-```
+### Private deployment
 
-Use `db:migrate` to set up a database. `drizzle-kit push` skips the guards migration, so it cannot set up a complete database. Add a migration for each change; do not edit an applied migration. When a change touches a guarded table, write the trigger change in the same migration.
+After supply admission, run `compose.private.yml` with an isolated project, explicit environment file, and the admitted PostgreSQL 16 Alpine and migrator image digests (`REFREF_POSTGRES_SHA256`, `REFREF_MIGRATE_SHA256`: lowercase SHA-256 hex, no prefix). There is no image pull, published database port, automatic seed, or schema push. Only start applications after `migrate` exits successfully.
+
+Keep the installation UUID (`REFREF_INSTALLATION_ID`) and three distinct, randomly generated 32-byte secrets encoded as lowercase hex (`refref_admin`, `refref_migrator`, `refref_app`) with the corresponding data volume. Keep originals owner-only, outside the build context. `REFREF_SECRET_DIR` points to a dedicated, owner-only mount directory; local Compose retains file permissions, so provision read access for the container identities (PostgreSQL UID 70 and migrator UID 1000). Do not put secret values in Compose variables, command lines or logs.
+
+`database` checks space at startup and every 15 seconds. More than 1 GiB used by the database, less than 8 GiB available, or a failed measurement stops this instance with exit 78. Investigate disk pressure or an interrupted initialization before restarting. Never manufacture the completion marker. The migrator checks the installation, locks and verifies the upstream journal against the SQL before and after applying it. A mismatch requires investigation, not journal repair by automation. Runtime uses only `refref_app`, with no DDL or journal access.
 
 ## Tests
 
@@ -42,28 +42,18 @@ Use `db:migrate` to set up a database. `drizzle-kit push` skips the guards migra
 pnpm -F @refref/coredb type:check
 pnpm -F @refref/coredb lint
 pnpm -F @refref/coredb test:run
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/refref_test pnpm -F @refref/coredb test:db
 ```
 
 `test:run` checks the Effect layer. `test:db` applies the migrations to an empty database, then tests the constraints, the guards, and concurrent writes.
 
 ### Test databases
 
-The database suites of all packages use `test/disposable-postgres.ts`. It connects only to the server of `TEST_DATABASE_URL`, which must be on `localhost` and must name an existing database, and it never reads `DATABASE_URL`. Prepare a server once, for example:
+Run all database suites in `compose.test.yml` on a dedicated offline VM after admission and rebuilding the runner and its workspace dependencies. Use a fresh project name, the admitted `REFREF_POSTGRES_SHA256` and `REFREF_RUNNER_SHA256`, a fresh `REFREF_TEST_MARKER` UUID, and a separate `REFREF_SECRET_DIR` with independent `refref_test_admin` and `refref_test` secrets in the same format as above. Pass only these inputs in a clean environment. For example, with those inputs already provisioned:
 
 ```bash
-docker run -d --name refref-test-db -p 5433:5432 -e POSTGRES_PASSWORD=postgres \
-  postgres:16 -c fsync=off -c full_page_writes=off
-docker exec refref-test-db createdb -U postgres refref_test
+docker compose --env-file /dev/null -p "$test_project" -f compose.test.yml run --rm runner pnpm -F @refref/coredb test:db
 ```
 
-The harness refuses a server with `fsync` on: each `DROP DATABASE` forces a checkpoint, and the suites become several times slower. With `fsync` off, a crash of the host can corrupt the server, so keep only test data on it.
+The runner shares only the isolated test server's network namespace. It derives `TEST_DATABASE_URL` from the mounted test secret. The harness requires `refref_test` on `127.0.0.1:5432/refref_test`, PostgreSQL 16, the matching marker, a non-superuser test owner with `CREATEDB`, and both `fsync` and `full_page_writes` off. These settings are fixed at creation only on the tmpfs instance. Never change durability on an existing server to run tests.
 
-The harness uses the database of `TEST_DATABASE_URL` only for administration. From its name, `<base>`, it creates:
-
-| Database                        | Contents and life                                                                                                        |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `<base>_template_<hash>`        | The migrations of one migration chain. The first run that needs it builds it under an advisory lock; later runs copy it. |
-| `<base>_run_<time>_<id>_<name>` | A copy of the template, or an empty database. `close()` drops it. Each `startPostgres()` call has its own random `<id>`. |
-
-So runs do not collide, and two checkouts that use different database names share nothing. When a killed process leaves the databases of a run, a later run drops them after one day.
+Each run creates randomly named empty databases or clones a locked template keyed by the ordered migration chains. `close()` checks the server, owner and original database OID before dropping its own clones. There is no age-based cleanup. Tear down only the disposable project you created; its tmpfs also removes abandoned clones and templates.
