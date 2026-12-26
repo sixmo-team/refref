@@ -49,6 +49,12 @@ test('historyIsEvidenceNotReplay: preserve order spelling without inferring curr
   assert.throws(() => eventLineage({ ...event, businessKey: '1' }, 'purchase', null));
   assert.throws(() => eventLineage(event, 'purchase', 'sale'));
   assert.equal(eventLineage({ ...event, metadata: null }, 'signup', null).payment, null);
+  for (const source of ['api', 'web']) {
+    const signup = { ...event, metadata: { schemaVersion: 1, source }, programId: 'program', status: 'processed' };
+    assert.deepEqual(eventLineage(signup, 'signup', null), { mode: 'classic', businessKey: null, payment: null,
+      profile: 'unknown', transport: 'unknown', outcome: 'unknown' });
+    assert.throws(() => eventLineage(signup, 'signup', signup.id), /Unresolved/);
+  }
   for (const invalid of [{ orderId: 123 }, { orderId: '' }, { orderId: 'x'.repeat(201) }, { customData: { orderId: 'similar' } }])
     assert.throws(() => eventLineage({ ...event, metadata: invalid }, 'purchase', null));
   assert.equal(eventLineage({ ...event, metadata: null, businessKey: 'kept' }, 'purchase', null).businessKey, 'kept');

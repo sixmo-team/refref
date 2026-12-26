@@ -242,7 +242,12 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   const differences: Difference[] = [];
   const custom = new Map<string, string[]>();
   let purchaseDefinition: string | null = null;
-  let received = 0, acknowledgements = 0, actions = 0;
+  let received = 0, acknowledgements = 0, classicEvents = 0, actions = 0;
+  const classicCredits = new Map<string, { eventId: string; participantId: string; ruleId: string; type: string }>();
+  for (const proof of history.classicProcessing.values()) for (const credit of proof.credits) {
+    requireMatch(!classicCredits.has(credit.id));
+    classicCredits.set(credit.id, { ...credit, eventId: proof.id });
+  }
   function difference(code: string, table: string, count: number) {
     if (!count) return;
     const existing = differences.find(item => item.table === table && item.code === code);
@@ -469,6 +474,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
             case 'public.event': {
               const link = byEvent.get(id);
               const ack = history.acknowledgements.get(id);
+              const classic = history.classicProcessing.get(id);
               const metadata = row.metadata;
               const frozen = metadata?.schemaVersion === 2;
               const referral = frozen ? metadata.referralSnapshot as { firstPaidOnly: boolean; commission: { rules: unknown[] } } : null;
@@ -480,12 +486,19 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
                   ack.orderId === order && ack.buyerId === row.participantId);
                 acknowledgements++;
               }
+              if (classic) {
+                requireMatch(!frozen && !ack && classic.projectId === row.projectId && classic.programId === row.programId);
+                classicEvents++;
+                detail.classicProcessing = classic.evidence;
+              }
               const rules = referral?.commission.rules;
               add('partner.event', { ...base, project_id: row.projectId, program_id: row.programId, participant_id: row.participantId,
                 referral_id: row.referralId, code_id: link?.code_id, definition_id: row.definitionId, mode, invoice: false,
-                profile: ack ? 'partner' : 'unknown', transport: ack ? 'api' : 'unknown', outcome: ack ? 'processed' : 'unknown',
+                profile: ack ? 'partner' : classic?.profile ?? 'unknown', transport: ack ? 'api' : classic?.transport ?? 'unknown',
+                outcome: ack || classic ? 'processed' : 'unknown',
                 status: row.status, status_revision: 0, occurred_at: row.occurredAt, business_key: order, metadata,
-                rule_snapshot: ack ? { revision: ack.version, rules, inputTimestamp: ack.inputTimestamp } : frozen ? { rules } : null });
+                rule_snapshot: ack ? { revision: ack.version, rules, inputTimestamp: ack.inputTimestamp } :
+                  frozen ? { rules } : classic ? { revision: null, rules: classic.credits } : null });
               if (purchase) {
                 requireMatch(link?.namespace && typeof order === 'string' && order.trim());
                 const resource = { project_id: row.projectId, source_namespace_id: link.namespace, resource_type: 'order', external_resource_id: order };
@@ -512,6 +525,25 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
             const program = row.values.program_id && history.programs.get(row.values.program_id);
             requireMatch(program);
             const detail: Fields = { targetId: row.id, projectId: program.projectId };
+            const eventId = row.values.event_id;
+            const classic = eventId && history.classicProcessing.get(eventId);
+            if (classic) {
+              // Check the original F credits independently of the restored
+              // event snapshot. auditMoney compares the complete target rows.
+              const credit = classicCredits.get(row.id);
+              requireMatch(credit && credit.eventId === eventId && classic.programId === program.id && classic.projectId === program.projectId &&
+                credit.participantId === row.values.participant_id && credit.ruleId === row.values.reward_rule_id &&
+                credit.type === row.values.reward_type && history.rules.get(credit.ruleId)?.programId === program.id);
+              if (credit.type === 'cash') {
+                const owner = ids.participants.get(credit.participantId);
+                requireMatch(owner && owner.origin !== 'archive-unused' && owner.productId === program.projectId && owner.ownerUserId);
+              } else {
+                const coupon = row.values.metadata && JSON.parse(row.values.metadata)?.couponCode;
+                requireMatch(row.values.status === 'approved' && row.values.disbursed_at === null &&
+                  (classic.transport === 'web' ? typeof coupon === 'string' && coupon.trim() : coupon == null));
+              }
+              classicCredits.delete(row.id);
+            }
             if (row.values.event_id === null || row.values.reward_rule_id === null) {
               const proof = finance.manual.get(row.id);
               requireMatch(proof);
@@ -528,7 +560,8 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
     requireMatch(String(Object.values(total).reduce((a, b) => a + b, 0)) === source[table]);
   }
   const [journal] = await tx`SELECT count(*)::text AS n FROM ONLY refref_guard.transfer_receipt`;
-  requireMatch(journal!.n === String(received) && acknowledgements === history.acknowledgements.size);
+  requireMatch(journal!.n === String(received) && acknowledgements === history.acknowledgements.size &&
+    classicEvents === history.classicProcessing.size && !classicCredits.size);
   for (const project of ids.projects.values()) {
     const project_id = project.id;
     add('partner.project_policy', { project_id, customer_kind: project.customerKind, ingress: project.ingress,
