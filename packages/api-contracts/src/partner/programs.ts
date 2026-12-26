@@ -26,7 +26,13 @@ const brand = z.strictObject({ primaryColor: z.string().regex(/^#[0-9a-f]{6}$/i)
 // The legacy decoder narrows the seven channel flags with a transform. The
 // wire must encode them too; keep the very same checked pre-transform schema.
 const design = legacyWidgetConfigSchema.extend({ enabledPlatforms: legacyWidgetConfigSchema.shape.enabledPlatforms.in });
-const designPatch = design.partial().strict().refine(value => !value.cssVariables ||
+// Only widget init can issue a referral link. A blocked historical image is
+// readable but a new image must at least be an HTTPS resource without userinfo.
+const logo = z.union([z.literal(""), z.url({ protocol: /^https$/ }).refine(value => {
+  const url = URL.parse(value);
+  return !!url && !url.username && !url.password && !/[\\\s]/.test(value);
+})]);
+const designPatch = design.omit({ referralLink: true }).extend({ logoUrl: logo }).partial().strict().refine(value => !value.cssVariables ||
   Object.entries(value.cssVariables).every(([key, setting]) => validClassicVariable(key, setting)), "Unsupported style");
 const publicRule = portalTermsSnapshot.shape.effectiveRules.element;
 const rule = publicRule.extend({
@@ -47,7 +53,7 @@ export const partnerProgramContracts = {
     response: result.extend({ name: text, templateId: text, mode: z.enum(["classic", "frozen", "offer"]),
       serverTracking: z.boolean(), period, currency: currency.nullable(), basis: basis.nullable(),
       termsFingerprint: hash, reviewFingerprint: hash, rewardConfig: partnerRewardConfig.nullable(),
-      rules: z.array(rule), brandConfig: brand.nullable(), widgetConfig: design.nullable() }),
+      rules: z.array(rule), brandConfig: z.object(brand.shape).nullable(), widgetConfig: design.nullable() }),
   },
   "partner.update": { request: z.strictObject({ ...change, name: name.optional(), brandConfig: brand.optional(),
     widgetConfig: designPatch.optional() }), response: result },

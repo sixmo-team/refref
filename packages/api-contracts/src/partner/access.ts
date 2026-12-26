@@ -1,4 +1,4 @@
-import { maxApiKeyDays, projectEnvironments, referralInstantSchema } from "@refref/types";
+import { maxApiKeyDays, partnerActions, projectEnvironments, referralInstantSchema } from "@refref/types";
 import { z } from "zod";
 
 /** One Console issuer and one expiration policy. No caller-supplied metadata. */
@@ -14,7 +14,7 @@ export const partnerKeyRequest = apiKeyIssueBase.extend({
   preset: z.literal("partner"),
   projectId: z.string().min(1).max(128),
   programId: z.string().min(1).max(200).optional(),
-  actions: z.array(z.enum(["classic", "resolve", "purchase"])).min(1).max(2),
+  actions: z.array(z.enum(partnerActions)).min(1).max(partnerActions.length),
 });
 
 /** F program projection: no review records, actor IDs or internal revision. */

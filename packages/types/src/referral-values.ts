@@ -503,6 +503,7 @@ export const systemPrincipals = [
   "worker",
   "redirect",
   "seed",
+  "transfer",
   "widget",
   "webhook",
 ] as const;

@@ -124,7 +124,7 @@ export const projectContracts = {
   "project.get": {
     request: noInput,
     // `counterpartId` is the ID of the other Project of the pair.
-    response: project.extend({ counterpartId: text }),
+    response: project.extend({ counterpartId: text, partnerPrograms: z.literal(true).optional() }),
   },
   "project.update": { request: updateProjectInput, response: project },
   // Admin only: the Project's app and the store redirects.

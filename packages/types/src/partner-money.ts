@@ -22,10 +22,13 @@ export function decimalToMinor(value: string): number {
 }
 
 /** A six-place percentage is a fraction of 100,000,000, not a basis-point rate. */
-export function percentOfMinor(baseMinor: number, percent: string): number {
+export function percentOfBigMinor(baseMinor: bigint, percent: string): bigint {
   if (!partnerPercentPattern.test(percent)) throw new RangeError("Invalid percentage");
-  const rate = BigInt(majorToMinor(percent, 6)!);
-  return Number(halfUp(BigInt(checkedMinor(baseMinor)) * rate, 100_000_000n));
+  return halfUp(baseMinor * BigInt(majorToMinor(percent, 6)!), 100_000_000n);
+}
+
+export function percentOfMinor(baseMinor: number, percent: string): number {
+  return Number(percentOfBigMinor(BigInt(checkedMinor(baseMinor)), percent));
 }
 
 export function buyerDiscountMinor(spec: BuyerDiscount, base: number): number {

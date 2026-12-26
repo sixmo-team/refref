@@ -5,18 +5,23 @@ import {
   type AppsV1Contract, consoleDateSchema as date, count, id, noInput, text,
 } from "../apps/v1/common";
 import { buyerDiscountSpecSchema, frozenCommissionSchema, inputRefcodeSchema } from "./checkout";
+import { partnerOfferConsent } from "./offer";
+import { ownerPayoutContracts } from "./payout-views";
 
 const code = z.object({ codeId: id, code: text, programId: id, isActive: z.boolean() });
 const program = { programId: id, programName: text };
 const publication = { termsId: id, publishedAt: date, version: z.int().positive() };
 // Stored reviews and legacy rule config can contain private extensions. Only
 // calculation inputs, not arbitrary JSON or reviewer details, leave the service.
+export const portalLegacyEconomics = z.object({
+  calculationVersion: z.int().optional(), currency: text.optional(), basis: text.nullable().optional(),
+  firstPaidOnly: z.boolean().optional(), buyerDiscount: buyerDiscountSpecSchema.optional(),
+  commission: frozenCommissionSchema.optional(),
+  // An invalid offer must not be accepted as a partial legacy snapshot.
+  usage: z.never().optional(), accessGrant: z.never().optional(), buyerOffer: z.never().optional(),
+});
 export const portalTermsSnapshot = z.object({
-  economics: z.object({
-    calculationVersion: z.int().optional(), currency: text.optional(), basis: text.nullable().optional(),
-    firstPaidOnly: z.boolean().optional(), buyerDiscount: buyerDiscountSpecSchema.optional(),
-    commission: frozenCommissionSchema.optional(),
-  }),
+  economics: z.union([partnerOfferConsent, portalLegacyEconomics]),
   effectiveRules: z.array(z.object({
     id, type: text, priority: z.int().nullable(),
     config: z.object({
@@ -36,7 +41,8 @@ const rules = portalTermsSnapshot.extend({
 const participation = { ...program, projectId: id, codes: z.array(code) };
 const chooseCode = z.strictObject({ programId: id, code: inputRefcodeSchema });
 const metric = z.object({
-  currency: referralCurrencySchema, paidPurchases: count, paidAmountMinor: minor,
+  mode: z.enum(["frozen", "offer"]), currency: referralCurrencySchema, paidPurchases: count, paidAmountMinor: minor,
+  adjustedPaidMinor: minor, netPaidMinor: minor, adjustedMinor: minor, netMinor: minor,
   pendingMinor: minor, approvedMinor: minor, rejectedMinor: minor, disbursedMinor: minor,
 });
 const statistics = code.extend({ programName: text, metrics: z.array(metric) });
@@ -44,6 +50,7 @@ export type CodeMetric = z.output<typeof metric>;
 export type CodeStatistics = z.output<typeof statistics>;
 
 export const portalContracts = {
+  ...ownerPayoutContracts,
   rules: { request: z.strictObject({ termsId: id }), response: rules },
   memberships: {
     request: noInput,
@@ -80,6 +87,10 @@ export type PortalResponse<K extends PortalOperation> = z.output<(typeof portalC
 const projectPath = "/partner/projects/:projectId";
 const programPath = "/partner/programs/:programId";
 export const portalRoutes = {
+  wallet: { method: "GET", path: `${projectPath}/wallet` },
+  commissions: { method: "GET", path: `${projectPath}/commissions` },
+  payouts: { method: "GET", path: `${projectPath}/payouts` },
+  requestPayout: { method: "POST", path: `${projectPath}/payouts` },
   rules: { method: "GET", path: "/partner/rules/:termsId" },
   memberships: { method: "GET", path: "/partner/memberships" },
   summary: { method: "GET", path: `${projectPath}/summary` },

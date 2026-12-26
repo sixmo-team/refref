@@ -1,5 +1,9 @@
 import type { z } from "zod";
 import { partnerAdminContracts } from "../../partner/admission";
+import { settlementContracts } from "../../partner/settlement";
+import { directoryContracts } from "../../partner/directory";
+import { payoutViewContracts } from "../../partner/payout-views";
+import { consoleInviteContract } from "../../partner/console-invite";
 import { partnerProgramContracts } from "../../partner/programs";
 import { classicEventContracts } from "../../partner/events";
 import { classicRuleContracts } from "../../partner/classic-rules";
@@ -34,6 +38,9 @@ import { workspaceContracts } from "./workspace";
 
 export * from "./error";
 export * from "../../partner/portal";
+export * from "../../partner/settlement";
+export * from "../../partner/directory";
+export * from "../../partner/payout-views";
 export { partnerAdminContracts };
 export { partnerRewardConfig, type PartnerRewardConfig } from "../../partner/programs";
 export { type AppsV1Contract, type ProjectBrand } from "./common";
@@ -56,6 +63,10 @@ export const consoleContracts = {
   ...classicEventContracts,
   ...classicRuleContracts,
   ...partnerAdminContracts,
+  ...settlementContracts,
+  ...directoryContracts,
+  ...payoutViewContracts,
+  "console.invite": consoleInviteContract,
   ...programContracts,
   ...programTemplateContracts,
   ...analyticsContracts,
@@ -106,6 +117,17 @@ const projectPath = `${workspacePath}/projects/:projectId`;
 export const consoleRoutes = {
   "partner.create": { method: "POST", path: `${projectPath}/partner/programs` },
   "partner.get": { method: "GET", path: `${projectPath}/partner/programs/:programId` },
+  "partner.payouts": { method: "GET", path: `${projectPath}/partner/payouts` },
+  "partner.performance": { method: "GET", path: `${projectPath}/partner/performance` },
+  "customers.directory": { method: "POST", path: `${projectPath}/customers/directory` },
+  "events.directory": { method: "POST", path: `${projectPath}/events/directory` },
+  "partner.activity": { method: "POST", path: `${projectPath}/partner/activity` },
+  "rewards.directory": { method: "GET", path: `${projectPath}/rewards/directory` },
+  "partner.rewards": { method: "GET", path: `${projectPath}/partner/rewards` },
+  "partner.customer": { method: "GET", path: `${projectPath}/partner/customers/:id` },
+  "partner.event": { method: "GET", path: `${projectPath}/partner/activity/:id` },
+  "partner.reward": { method: "GET", path: `${projectPath}/partner/rewards/:id` },
+  "partner.breakdown": { method: "GET", path: `${projectPath}/partner/programs/:programId/breakdown` },
   "partner.update": { method: "PATCH", path: `${projectPath}/partner/programs/:programId` },
   "partner.configure": { method: "POST", path: `${projectPath}/partner/programs/:programId/configure` },
   "partner.approve": { method: "POST", path: `${projectPath}/partner/programs/:programId/approve` },
@@ -117,6 +139,11 @@ export const consoleRoutes = {
   "partner.ruleReorder": { method: "POST", path: `${projectPath}/partner/rules/reorder` },
   "partner.eventCreate": { method: "POST", path: `${projectPath}/partner/events` },
   "partner.eventStatus": { method: "PATCH", path: `${projectPath}/partner/events/:id` },
+  "partner.commissionDecision": { method: "POST", path: `${projectPath}/partner/commissions/:id/decision` },
+  "partner.commissionDisburse": { method: "POST", path: `${projectPath}/partner/commissions/:id/disburse` },
+  "partner.payoutClaim": { method: "POST", path: `${projectPath}/partner/payouts/:id/claim` },
+  "partner.payoutComplete": { method: "POST", path: `${projectPath}/partner/payouts/:id/complete` },
+  "partner.payoutReject": { method: "POST", path: `${projectPath}/partner/payouts/:id/reject` },
   "partner.list": { method: "GET", path: `${projectPath}/partner/programs` },
   "partner.settings": { method: "GET", path: `${projectPath}/partner/programs/:programId/settings` },
   "partner.publish": { method: "POST", path: `${projectPath}/partner/programs/:programId/terms` },
@@ -125,6 +152,7 @@ export const consoleRoutes = {
   "partner.enrollReferrer": { method: "POST", path: `${projectPath}/partner/programs/:programId/enroll` },
   "partner.setCodeActive": { method: "PATCH", path: `${projectPath}/partner/codes/:codeId` },
   "project.getAll": { method: "GET", path: `${workspacePath}/projects` },
+  "console.invite": { method: "POST", path: `${workspacePath}/console-invite` },
   "project.create": { method: "POST", path: `${workspacePath}/projects` },
   "programTemplates.getAll": {
     method: "GET",

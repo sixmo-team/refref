@@ -17,7 +17,7 @@ const proof = {
 };
 const codeState = { codeId: id, isActive: z.boolean() };
 export const partnerAdminContracts = {
-  "partner.list": { request: noInput, response: z.array(program) },
+  "partner.list": { request: noInput, response: z.array(program.extend({ referralCount: z.int().nonnegative() })) },
   "partner.settings": { request: z.strictObject({ programId: id }), response: settings },
   "partner.publish": {
     request: z.strictObject({

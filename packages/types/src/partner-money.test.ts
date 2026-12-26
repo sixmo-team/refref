@@ -5,7 +5,19 @@ import {
   decimalToMinor,
   legacyRewardMinor,
   percentOfMinor,
+  percentOfBigMinor,
 } from "./partner-money";
+
+describe("offerMath", () => {
+  it("rounds only after multiplying by the bigint paid amount", () => {
+    expect(percentOfBigMinor(5n, "10")).toBe(1n);
+    expect(percentOfBigMinor(4n, "10")).toBe(0n);
+    expect(percentOfBigMinor(9223372036854775807n, "10")).toBe(922337203685477581n);
+    expect(percentOfBigMinor(50_000_000n, "0.000001")).toBe(1n);
+    expect(decimalToMinor("1.15")).toBe(115);
+    expect(() => decimalToMinor("1.155")).toThrow(RangeError);
+  });
+});
 
 describe("frozenBounds", () => {
   it("rounds only the final minor unit and keeps rates smaller than one bps", () => {

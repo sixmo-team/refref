@@ -93,7 +93,7 @@ export function knownApiKeyPermissions(
 const storedPermissions = z.record(z.string(), z.array(z.string()));
 
 export const partnerActions = [
-  "classic", "resolve", "purchase", "reserve", "bind", "settle", "release", "adjust",
+  "classic", "resolve", "purchase", "offer:resolve", "reserve", "bind", "settle", "release", "adjust", "landing:read",
 ] as const;
 export type PartnerAction = (typeof partnerActions)[number];
 const exactId = z.string().min(1).max(200).refine(id => id.trim() !== "" && id !== allProjects);
@@ -105,6 +105,8 @@ export const partnerGrantSchema = z.strictObject({
   actions: z.array(z.enum(partnerActions)).min(1).max(partnerActions.length),
 }).refine(({ actions, programId }) =>
   new Set(actions).size === actions.length &&
+  (!actions.some(a => a === "resolve" || a === "purchase") || actions.every(a => a === "resolve" || a === "purchase")) &&
+  (!(actions.includes("landing:read") || actions.includes("adjust")) || actions.length === 1) &&
   (actions.includes("classic") ? actions.length === 1 && programId === null : programId !== null),
 );
 export type PartnerGrant = z.infer<typeof partnerGrantSchema>;
