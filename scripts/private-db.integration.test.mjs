@@ -100,6 +100,17 @@ test("runnerBoundary: reject redirected and stale targets; never sweep active, s
   const id = project.start();
   const admin = (query) => psql(run, id, "refref_test_admin", "refref_test", query);
   const runner = (...args) => project.once("runner", ...args);
+  const payload = "space and ; $(not-a-shell) --pull always";
+  const result = run(runner("node", "--input-type=module", "-e", `
+    import { readdirSync } from 'node:fs';
+    import assert from 'node:assert/strict';
+    assert.deepEqual(readdirSync('/run/secrets'), ['refref_test']);
+    assert.equal(process.env.DATABASE_URL, undefined);
+    assert.equal(process.env.DOCKER_HOST, undefined);
+    assert.equal(new URL(process.env.TEST_DATABASE_URL).username, 'refref_test');
+    process.stdout.write(process.argv[1]);
+  `, payload));
+  assert.equal(result, payload);
   assert.equal(admin(settings), "off\noff");
   admin("CREATE TABLE control (id int); INSERT INTO control VALUES (31); CREATE DATABASE refref_test_run_0_fake;");
   const control = "SELECT id FROM control; SELECT datname FROM pg_database ORDER BY datname;";

@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { openTestRunner } from "./private-db-fixture.mjs";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, statfsSync, writeFileSync,
@@ -147,6 +148,38 @@ export async function checkPorts(ports = [3000, 3001, 3002, 3004, 3005, 3006]) {
     await Promise.all(held.map(server => new Promise(resolve => server.close(resolve))));
   }
 }
+// A test VM grants access to a specific local daemon and its independently
+// selected runner. A new approval invalidates any older runner selection.
+export function approvedRunner(reportBytes, images) {
+  const approved = JSON.parse(reportBytes);
+  if (images.report !== createHash("sha256").update(reportBytes).digest("hex") ||
+      typeof images.runner !== "string" || !/^[0-9a-f]{64}$/.test(images.runner) ||
+      typeof approved.images.postgres !== "string" || !/^[0-9a-f]{64}$/.test(approved.images.postgres))
+    throw new Error("Unapproved test images");
+  return { REFREF_POSTGRES_SHA256: approved.images.postgres, REFREF_RUNNER_SHA256: images.runner };
+}
+
+async function runTests(command, args, signal) {
+  const socket = process.env.REFREF_DB_TEST_SOCKET;
+  if (process.env.REFREF_DB_TEST_VM !== "isolated" || !/^\/run\/refref-test\/[a-z0-9-]+\.sock$/.test(socket ?? ""))
+    throw new Error("Dedicated test engine required");
+  const pins = `${socket}.images.json`;
+  for (const [file, kind] of [["/run/refref-test", "isDirectory"], [socket, "isSocket"], [pins, "isFile"]]) {
+    const stat = lstatSync(file);
+    if (!stat[kind]() || stat.uid !== 0 || (stat.mode & (file === socket ? 0o002 : 0o022)) ||
+        realpathSync(file) !== file) throw new Error("Untrusted test worker");
+  }
+  const images = approvedRunner(readFileSync("/admission/report.json"), JSON.parse(readFileSync(pins, "utf8")));
+  const scope = openTestRunner(socket, images);
+  try {
+    const project = scope.compose("test");
+    await runCommand("/usr/bin/docker", project.startArgs, signal, scope.env);
+    const test = command === "run" ? args : ["pnpm", "-F", "@refref/coredb", "test:db", "test/schema.integration.test.ts"];
+    await runCommand("/usr/bin/docker", project.once("runner", ...test), signal, scope.env);
+  } finally {
+    scope.close();
+  }
+}
 async function main([command, ...args]) {
   if (command === "init-demo" && args.length === 0) {
     initDemo();
@@ -166,8 +199,9 @@ async function main([command, ...args]) {
     console.log("Private configuration ready; credentials in .local/credentials.txt");
     return;
   }
-  if (!["prepare", "audit"].includes(command) || args.length)
-    throw new Error("Expected init, init-demo, audit, prepare or check-ports without arguments");
+  if (command === "run" ? !args[0] || args[0].startsWith("-")
+    : !["prepare", "audit", "testdb"].includes(command) || args.length)
+    throw new Error("Expected a supported operation; run needs an executable");
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on("SIGINT", stop);
@@ -182,7 +216,8 @@ async function main([command, ...args]) {
     if (command === "audit") return;
     headroom(command);
     if (process.geteuid() === 0 || Object.values(networkInterfaces()).flat().some(address => !address.internal))
-      throw new Error("Install requires an unprivileged worker without a network adapter");
+      throw new Error("Operation requires an unprivileged worker without a network adapter");
+    if (command === "testdb" || command === "run") return await runTests(command, args, controller.signal);
     await runCommand("/admission/tools/pnpm", ["install", "--frozen-lockfile", "--offline",
       "--ignore-scripts", "--store-dir=/admission/store", "--config.manage-package-manager-versions=false"],
       controller.signal, env);

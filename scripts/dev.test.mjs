@@ -14,10 +14,33 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkPorts, initDemo, initEnvironment, runCommand, checkBudget } from "./dev.mjs";
+import { checkPorts, initDemo, initEnvironment, runCommand, checkBudget, approvedRunner } from "./dev.mjs";
+import { createHash } from "node:crypto";
+import { openTestRunner } from "./private-db-fixture.mjs";
 import { createServer, connect } from "node:net";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
+
+test("runner image approval cannot cross a report refresh or replace the admitted PG16 image", () => {
+  const postgres = "2".repeat(64), runner = "3".repeat(64);
+  const bytes = Buffer.from(JSON.stringify({ images: { postgres }, issuedAt: "2026-12-01" }));
+  const selection = { runner, report: createHash("sha256").update(bytes).digest("hex") };
+  const images = approvedRunner(bytes, selection);
+  assert.deepEqual(images, { REFREF_POSTGRES_SHA256: postgres, REFREF_RUNNER_SHA256: runner });
+  assert.throws(() => approvedRunner(Buffer.concat([bytes, Buffer.from(" ")]), selection), /Unapproved/);
+  assert.throws(() => approvedRunner(bytes, { ...selection, runner: "runner:latest" }), /Unapproved/);
+  assert.throws(() => openTestRunner("/var/run/docker.sock", images), /test engine/);
+  const scope = openTestRunner("/run/refref-test/unused.sock", images);
+  try {
+    assert.throws(() => scope.compose("private"), /Invalid database profile/);
+    assert.equal(statSync(scope.dir).mode & 0o777, 0o700);
+    assert.equal(existsSync(join(scope.dir, "refref_test")), true);
+    for (const role of ["refref_migrator", "refref_admin", "refref_app"]) assert.equal(existsSync(join(scope.dir, role)), false);
+  } finally {
+    scope.close();
+  }
+  assert.equal(existsSync(scope.dir), false);
+});
 
 test("localSourceLoop: a conflict preserves the listener and releases only our reservations", async t => {
   const bind = async port => {
