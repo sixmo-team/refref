@@ -111,18 +111,16 @@ const authClient = vi.hoisted(() => {
     useListOrganizations: () => ({ data: organizations, isPending: false }),
     $fetch: vi.fn((_path: string, { query }: { query: { before?: string } }): Promise<unknown> =>
       Promise.resolve({
-        items: [
-          {
-            id: query.before ? "key-b" : "key-a",
-            name: query.before ? "Older service" : "Production backend",
-            configId: query.before ? "sandbox" : "live",
-            start: "rr_live_ab",
-            expiresAt: null,
-            createdAt: "2026-09-01T00:00:00.000Z",
-            lastRequest: null,
-            permissions: { projects: ["*"] },
-          },
-        ],
+        items: Array.from({ length: query.before ? 1 : 50 }, (_, index) => ({
+          id: query.before ? "key-b" : `key-a-${index}`,
+          name: query.before ? "Older service" : index ? `Live backend ${index + 1}` : "Production backend",
+          configId: query.before ? "sandbox" : "live",
+          start: query.before ? "rr_sandbox_ab" : "rr_live_ab",
+          expiresAt: null,
+          createdAt: "2026-09-01T00:00:00.000Z",
+          lastRequest: null,
+          permissions: { projects: ["*"] },
+        })),
         nextCursor: query.before ? undefined : "older",
       }),
     ),
@@ -2673,6 +2671,7 @@ describe("Developers", () => {
     await waitFor(() => expect(text()).toContain("Production backend"));
     expect(text()).toContain("Live");
     expect(text()).toContain("rr_live_ab");
+    expect(text()).toContain("Live backend 50");
     click(button("Load more API keys"));
     await waitFor(() => expect(text()).toContain("Older service"));
     expect(text()).toContain("Sandbox");

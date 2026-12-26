@@ -171,6 +171,7 @@ function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
     state: { columnVisibility: columnView.columnVisibility },
     onColumnVisibilityChange: columnView.onColumnVisibilityChange,
     getRowId: (key) => key.id,
+    manualPagination: true,
   });
 
   const accessDenied = keys.error && "status" in keys.error &&

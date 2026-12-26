@@ -435,6 +435,21 @@ describe("Webhooks", () => {
     ).toEqual([]);
   });
 
+  it("shows all 50 deliveries and lets the operator inspect delivery 51 on the next page", async () => {
+    const route = `GET ${projectPath}/webhook-deliveries`;
+    core[route] = () => requests(route).at(-1)?.query.offset === "50"
+      ? [delivery("row-51", "failed")]
+      : Array.from({ length: 50 }, (_, index) => delivery(`row-${index + 1}`, "failed"));
+    const inspect = (index: number) => find(`button[aria-label='Attempts of reward.earned delivery row-${index}']`);
+    await open("/ws_a/prj_acme/developers?tab=webhooks");
+    await waitFor(() => expect(inspect(50)).toBeTruthy());
+    expect(inspect(1)).toBeTruthy();
+    click(find("button", "Next"));
+    await waitFor(() => expect(inspect(51)).toBeTruthy());
+    expect(text()).not.toContain("event-row-50");
+    click(find("button", "Previous"));
+    await waitFor(() => expect(inspect(50)).toBeTruthy());
+  });
   it("send a test event of the chosen type", async () => {
     core[`POST ${projectPath}/webhooks/endpoint-a/test`] = () => ({
       ok: true,

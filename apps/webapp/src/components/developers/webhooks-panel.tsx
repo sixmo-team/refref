@@ -277,6 +277,7 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
     columns,
     data: endpoints.data ?? noEndpoints,
     getRowId: (endpoint) => endpoint.id,
+    manualPagination: true,
   });
 
   const addButton = isAdmin && (
@@ -785,6 +786,7 @@ function DeliveryLog({
     columns,
     data: rows,
     getRowId: (delivery) => delivery.id,
+    manualPagination: true,
   });
 
   return (
