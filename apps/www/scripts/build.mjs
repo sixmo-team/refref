@@ -18,7 +18,8 @@ function compile(dir,snapshot,env) {
   for(const [url,html] of pages){
     for(const [,attr,link] of html.matchAll(/\b(href|src)="([^"]*)"/g)){
       if(attr==='href' && (origin && link===origin+url || external.get(url)===link.replaceAll('&amp;','&')))continue;
-      const [base,anchor]=link.split('#');
+      const [base,anchor,extra]=link.split('#');
+      check(extra===undefined,'Ambiguous fragment on '+url);
       const target=base||url;
       check((attr==='href' && pages.has(target) || assets.has(target)) && (!anchor || pages.get(target)?.includes('id="'+anchor+'"')),'Broken link on '+url);
     }

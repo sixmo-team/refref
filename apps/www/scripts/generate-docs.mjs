@@ -12,10 +12,18 @@ const required={
 // A separately reviewed projection pins both the exact bytes and the complete route list.
 function generatedYaml(source) {
   const spec={info:{},servers:[],paths:Object.create(null),components:{securitySchemes:Object.create(null)}};
-  let section,methods,operation,schemas,scheme;
+  let section,methods,operation,schemas,scheme,securityBlock;
   for(const raw of source.split('\n')){
     if(!raw.trim())continue;
     const line=raw.replace(/"([^"\\]+)"(?=:|$)/g,'$1');
+    if(securityBlock){
+      if(/^        /.test(line)) {
+        const match=/^        - (\w+): \[\]$/.exec(line);
+        check(operation.security===null && match,'Unsupported authentication alternatives');
+        operation.security=[{[match[1]]:[]}];continue;
+      }
+      check(operation.security!==null,'Missing authentication');securityBlock=false;
+    }
     const top=/^(\w+):/.exec(line)?.[1];
     if(top){
       if(top==='openapi')spec.openapi=line.slice(9);
@@ -32,12 +40,12 @@ function generatedYaml(source) {
         const method=line.trim().slice(0,-1);
         check(line.endsWith(':') && !methods[method],'Duplicate operation');
         operation=methods[method]={};
-      } else if(/^      security:/.test(line)){
-        check(!operation.security && /^      security:(?: \[\])?$/.test(line),'Unknown auth syntax');
+      } else if(/^      ['"]?servers['"]?\s*:/.test(line)){
+        throw new Error('Unsupported server override');
+      } else if(/^      ['"]?security['"]?\s*:/.test(line)){
+        check(operation && !Object.hasOwn(operation,'security') && /^      security:(?: \[\])?$/.test(line),'Unknown auth syntax');
         operation.security=line.endsWith('[]')?[]:null;
-      } else if(operation?.security===null){
-        const match=/^        - (\w+): \[\]$/.exec(line);
-        check(match,'Unknown auth scheme');operation.security=[{[match[1]]:[]}];
+        securityBlock=true;
       }
     }
     if(section==='components'){
@@ -47,6 +55,7 @@ function generatedYaml(source) {
       if(field)scheme[field[1]]=field[2];
     }
   }
+  check(!securityBlock || operation.security!==null,'Missing authentication');
   return spec;
 }
 

@@ -83,7 +83,7 @@ ${date?'date: '+date+'\n':''}---
   failure='';
   const bad=objects();bad[0].sha256='0'.repeat(64);approve(bad);await assert.rejects(execute());
   const wrong=objects();wrong[0].bytes++;approve(wrong);await assert.rejects(execute());
-  for(const invalid of ['2026-02-29','#missing','<script>alert(1)</script>','{process.env.SECRET}']) {
+  for(const invalid of ['2026-02-29','#missing','#referee#missing','<script>alert(1)</script>','{process.env.SECRET}']) {
     files['posts/top.mdx']=Buffer.from(article('Title','2024-02-29',1).toString().replace(invalid[0]==='#'?'#referee':invalid.startsWith('2026')?'2024-02-29':'SnapshotMarker',invalid));
     approve();await assert.rejects(execute());
   }

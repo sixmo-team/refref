@@ -41,8 +41,40 @@ test('apiProfiles: compare paths, methods, security and versions to pinned proje
   const old=readFileSync(root+'/out/docs/api/get-program-by-id/index.html','utf8');
   assert.match(old,/<a href="\/docs\/api\/native\/get-v1-programs-programid">GET \/v1\/programs\/\{programId\}<\/a>/);
   assert.match(old,/<a href="\/docs\/api\/direct\/get-v1-programs-id">GET \/v1\/programs\/\{id\}<\/a>/);
+  const block=`openapi: 3.1.0
+info:
+  version: 1.0
+servers:
+  - url: /
+paths:
+${sets.direct.map(op=>{
+  const [method,path]=op.split(' ');
+  return `  ${path}:
+    ${method.toLowerCase()}:
+      security:${path.endsWith('/init')?' []':'\n        - ApiKey: []'}
+      responses:
+        200:
+          description: OK`;
+}).join('\n')}
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+`;
   const path=root+'/classic-openapi.yaml';
   const source=readFileSync(path,'utf8');
+  function compileYaml(value){
+    writeFileSync(path,value);manifest.direct.sha256=digest(value);approve();
+    return run(root,'build',env);
+  }
+  const valid=compileYaml(block);assert.equal(valid.status,0,valid.stderr);
+  for(const extra of ['        - {}','          Other: []','      servers: [{url: /other}]']) {
+    const result=compileYaml(block.replace('        - ApiKey: []',line=>line+'\n'+extra));
+    assert.notEqual(result.status,0);assert.match(result.stderr,/Unsupported (authentication|server)/);
+  }
+  manifest.direct.sha256=digest(source);approve();
   for(const changed of [source+' ',source.replace('signup','signup2'),source.replace('"get"','"post"'),source.replace('"ApiKey":[]','"Other":[]'),source.replace('3.1.0','3.2.0'),source.replace('"version":"1.0"','"version":"2.0"'),source.replace('"description":"OK"','"$ref":"../other"'),source.replace('"/v1/','"/tracking/v1/')]){
     writeFileSync(path,changed);
     if(changed!==source+' ') {manifest.direct.sha256=digest(changed);approve()}
@@ -51,9 +83,9 @@ test('apiProfiles: compare paths, methods, security and versions to pinned proje
 });
 
 test('merchant sends a server fact to exactly one origin with no query keys, redirect or false receipt',async t=>{
-  const {recordSignup,recordClassicSignup}=await import('../examples/merchant.mjs');
+  const {recordSignup,recordPurchase,recordClassicSignup}=await import('../examples/merchant.mjs');
   const requests=[];
-  let response={success:true,eventId:'evt-1'},status=200;
+  let response={success:true,eventId:'evt-1',participantId:'participant-1'},status=200;
   const receiver=createServer(async(req,res)=>{
     let body=''; for await(const chunk of req) body+=chunk;
     requests.push([req.method,req.url,req.headers['x-api-key'],JSON.parse(body)]);
@@ -62,20 +94,30 @@ test('merchant sends a server fact to exactly one origin with no query keys, red
   await new Promise(resolve=>receiver.listen(0,'127.0.0.1',resolve)); t.after(()=>receiver.close());
   const origin='http://127.0.0.1:'+receiver.address().port;
   process.env.MERCHANT_TEST_LOOPBACK='true';process.env.MERCHANT_NATIVE_ORIGIN=origin;
-  const fact={origin,apiKey:'synthetic',projectId:'demo',externalId:'one',eventKey:'first',handle:'cookie'};
+  const customer=session=>({origin,apiKey:'synthetic',projectId:'demo',externalId:session.user.id});
+  const fact={...customer({id:'login-1',user:{id:'one'}}),eventKey:'first',handle:'cookie'};
   assert.deepEqual(await recordSignup(fact),{eventId:'evt-1'});
   await recordSignup(fact);
   const participant={kind:'individual',externalId:'one'};
   assert.deepEqual(requests[0],['POST','/v1/track/events','synthetic',{projectId:'demo',participant,actor:participant,type:'signup',sourceEventId:'first',identify:{handle:'cookie'}}]);
   assert.deepEqual(requests[1],requests[0]);
+  const purchase={resourceType:'invoice',externalResourceId:'invoice-1',paidAt:'2026-01-02T03:04:05.000Z',currency:'USD',currencyExponent:2,
+    paidAmountMinor:'600',taxMinor:'100',commissionableAmountMinor:'500'};
+  response.eventId='evt-2';
+  assert.deepEqual(await recordPurchase({...customer({id:'login-2',user:{id:'one'}}),purchase}),{eventId:'evt-2'});
+  assert.deepEqual(requests[2][3],{type:'purchase',projectId:'demo',participant,actor:participant,purchase});
+  response={success:true,eventId:'evt-1'};
+  await assert.rejects(recordSignup(fact),/receipt/);
+  response.participantId=' ';await assert.rejects(recordSignup(fact),/receipt/);
+  delete response.participantId;
   await assert.rejects(recordSignup({...fact,origin:origin+'/other'}));
   delete process.env.MERCHANT_NATIVE_ORIGIN;process.env.MERCHANT_DIRECT_ORIGIN=origin;
   const classic={origin,apiKey:'sample',productId:'old',userId:'legacy',refcode:'abc'};
   await recordClassicSignup(classic);
-  assert.equal(requests[2][1],'/v1/track/signup');
-  assert.deepEqual(requests[2][3].payload,{userId:'legacy',refcode:'abc'});
+  assert.equal(requests.at(-1)[1],'/v1/track/signup');
+  assert.deepEqual(requests.at(-1)[3].payload,{userId:'legacy',refcode:'abc'});
   status=307;await assert.rejects(recordClassicSignup(classic));
   status=200;response.success=false;await assert.rejects(recordClassicSignup(classic));
   response={success:true};await assert.rejects(recordClassicSignup(classic));
-  assert.equal(requests.length,6);
+  assert.equal(requests.length,9);
 });

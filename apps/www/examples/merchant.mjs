@@ -8,20 +8,28 @@ async function record(profile,origin,apiKey,path,body) {
     method:'POST',headers:{'X-Api-Key':apiKey,'Content-Type':'application/json'},
     body:JSON.stringify(body),credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(5000),
   });
-  if(response.status!==200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??'')) throw new Error('Signup refused');
+  if(response.status!==200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??'')) throw new Error('Event refused');
   const result=await response.json();
-  if(result?.success!==true || !nonempty(result.eventId)) throw new Error('No signup receipt');
+  if(result?.success!==true || !nonempty(result.eventId) || profile==='NATIVE' && !nonempty(result.participantId)) throw new Error('Invalid event receipt');
   return {eventId:result.eventId};
 }
 const nonempty=value=>typeof value==='string' && value.trim().length>0;
 
-export async function recordSignup({origin,apiKey,projectId,externalId,handle,eventKey}) {
-  if(![projectId,externalId,eventKey].every(nonempty) || (handle!==undefined && (!nonempty(handle)||handle.length>4096))) throw new Error('Invalid signup');
+function native({origin,apiKey,projectId,externalId},fact) {
+  if(![projectId,externalId].every(nonempty)) throw new Error('Invalid participant');
   const participant={kind:'individual',externalId};
-  return record('NATIVE',origin,apiKey,'/v1/track/events',{
-    type:'signup',projectId,sourceEventId:eventKey,participant,actor:participant,
-    ...(handle && {identify:{handle}}),
-  });
+  return record('NATIVE',origin,apiKey,'/v1/track/events',{projectId,participant,actor:participant,...fact});
+}
+
+export async function recordSignup({handle,eventKey,...customer}) {
+  if(!nonempty(eventKey) || (handle!==undefined && (!nonempty(handle)||handle.length>4096))) throw new Error('Invalid signup');
+  return native(customer,{type:'signup',sourceEventId:eventKey,...(handle && {identify:{handle}})});
+}
+
+// The caller supplies verified server ledger facts, never a browser request body.
+export async function recordPurchase({purchase,...customer}) {
+  if(!nonempty(purchase?.externalResourceId)) throw new Error('Invalid purchase');
+  return native(customer,{type:'purchase',purchase});
 }
 
 export async function recordClassicSignup({origin,apiKey,productId,userId,refcode,timestamp=new Date().toISOString()}) {

@@ -4,7 +4,7 @@ description: Choose one server contract and keep credentials out of the browser.
 ---
 
 ## Native
-Use [native](/docs/api/native) for Project participants, identification and facts. For a signup, use the verified session ID as externalId and persist the original event key and payload. Pass a browser handle only for identification. A retry is not a second signup.
+Use [native](/docs/api/native) for Project participants, identification and facts. Read the stable account ID from the authenticated session (session.user.id), never the session ID. Use that account ID as externalId for signup and each subsequent purchase. Persist the original signup event key and payload before sending them. A retry is not a second signup. Use a browser handle only on signup. For recordPurchase, supply the verified invoice facts in minor units from the server ledger, never from the browser.
 
 ## Classic and partner
 Use [direct](/docs/api/direct) at the classic origin for legacy tracking, or [partner](/docs/api/partner) on the tracking ingress. Never retry a rejected request against a different profile. A refcode identifies a recommendation, not an authorized reader.
