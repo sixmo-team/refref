@@ -42,10 +42,13 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
   await source`INSERT INTO public.event_definition(id,name,type) VALUES ('historic','Historic signup','signup')`;
   await source`INSERT INTO public.participant(id,product_id,external_id,owner_user_id,ownership_verified_by,ownership_verified_at)
     VALUES ('seller','shop','merchant','merchant','merchant','2025-01-02T00:00:00Z')`;
+  await source`INSERT INTO public.participant(id,product_id,external_id) VALUES ('buyer','shop','customer')`;
   await source`INSERT INTO public.program(id,product_id,name,program_template_id,status)
     VALUES ('program','shop','Original','single-sided','archived')`;
   await source`INSERT INTO public.refcode(id,product_id,program_id,participant_id,code)
     VALUES ('code','shop','program','seller','seller')`;
+  await source`INSERT INTO public.referral(id,product_id,program_id,referrer_id,external_id,refcode_id,applied_code)
+    VALUES ('ref','shop','program','seller','customer','code','seller')`;
   await source`INSERT INTO public.reflink(id,product_id,refcode_id,slug) VALUES ('link','shop','code','Seller_One')`;
   await source`INSERT INTO public.reward(id,created_at,updated_at,participant_id,program_id,reward_type,status,currency,amount)
     VALUES ('credit','2025-01-03','2025-01-03','seller','program','cash','approved','USD',2.11)`;
@@ -68,7 +71,8 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
   const projects = [{ id: 'shop', orgId: 'w', liveSlug: 'shop-live', sandboxId: 'test-shop', sandboxSlug: 'shop-test',
     customerKind: 'individual', ingress: 'partner', mixedEvidence: null, console: false, domains: [] }];
   const identityBytes = Buffer.from(JSON.stringify({ ...origin, users: [{ id: 'merchant', admission: 'merchant' }],
-    members, projects, participants: [{ id: 'seller', productId: 'shop', externalId: 'merchant', ownerUserId: 'merchant', origin: 'classic' }],
+    members, projects, participants: [{ id: 'seller', productId: 'shop', externalId: 'merchant', ownerUserId: 'merchant', origin: 'classic' },
+      { id: 'buyer', productId: 'shop', externalId: 'customer', ownerUserId: null, origin: 'classic' }],
     keys: [], productUsers: [], programUsers: [] }));
   const link = { id: 'link', projectId: 'shop', codeId: 'code', productSlug: 'Old_Shop', destination: 'https://example.invalid/start' };
   const historyBytes = Buffer.from(JSON.stringify({ ...origin, programs: [{ id: 'program', projectId: 'shop',
@@ -94,25 +98,25 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
       await tx.execute(sql`INSERT INTO refref_guard.transfer_receipt(snapshot,source_table,source_id,disposition,detail)
         VALUES (${snapshot},${entry.sourceTable},${entry.sourceId},${entry.disposition},${JSON.stringify(entry.detail)}::jsonb)`);
     };
-    function load(client: Client, interrupt?: string, isolationLevel: 'read committed' | 'serializable' = 'read committed', mapping = history) {
+    function load(client: Client, interrupt?: string, isolationLevel: 'read committed' | 'serializable' = 'read committed', mapping = history, policy = identities) {
       return drizzle(client, { schema }).transaction(async tx => {
         await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
         await assertJournal(tx);
         for (const table of identityTables) for await (const page of read(table)) {
-          await importIdentities(tx, { inventory, rows: identityRows(page, utc), record }, identities);
+          await importIdentities(tx, { inventory, rows: identityRows(page, utc), record }, policy);
         }
-        await finalizeIdentityPolicies(tx, inventory, identities);
         if (interrupt === 'identity') throw new Error('interrupted');
         for (const table of historyTables) for await (const page of read(table)) {
           await importHistory(tx, { inventory, rows: historyRows(page, utc), record, mapping,
             async firstClaim() { throw new Error('Unexpected event in identity fixture'); } });
         }
-        await finalizeHistory(tx, mapping);
         if (interrupt === 'history') throw new Error('interrupted');
         for (const table of financeTables) for await (const page of read(table)) {
           await importFinance(tx, { inventory, rows: financeRows(page, utc), record, mapping: finance });
         }
         if (interrupt === 'finance') throw new Error('interrupted');
+        await finalizeIdentityPolicies(tx, inventory, policy);
+        await finalizeHistory(tx, mapping);
         await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
         const sealed = await targetDigest(tx);
         await tx.execute(sql`INSERT INTO refref_guard.transfer_completion(snapshot,manifest,target_digest)
@@ -125,6 +129,14 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
     // Neither its owner status nor a disposable DB permits a stale policy.
     await expect(load(one, undefined, 'serializable')).rejects.toMatchObject({ cause: { code: '23514', message: 'Policy activation requires a current inventory' } });
     expect(await one`SELECT id FROM public.project`).toEqual([]);
+    const crossed = Buffer.from(JSON.stringify({ ...JSON.parse(identityBytes.toString()),
+      projects: [{ ...projects[0], ingress: 'mixed', mixedEvidence: 'inventory', domains: [
+        { id: 'a', engine: 'native', participantIds: ['buyer'], evidence: 'native registration' },
+        { id: 'b', engine: 'partner', participantIds: ['seller'], evidence: 'partner registration' },
+      ] }] }));
+    await expect(load(one, undefined, 'read committed', history, parseVerifiedMapping(crossed, checksum(crossed))))
+      .rejects.toMatchObject({ cause: { code: '23514', message: 'Incomplete or overlapping purchase domains' } });
+    expect(await one`SELECT id FROM partner.referral`).toEqual([]);
     async function audit(client: Client) {
       const target = (await inspect(source, client, evidence)).target;
       return client.begin(readOnly, async tx => {
@@ -167,7 +179,7 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
     const populated = ['public.user', 'partner.account_state', 'partner.console_admission', 'public.workspace',
       'public.workspace_member', 'public.project', 'public.project_secret', 'public.attribution_policy_version',
       'partner.project_policy', 'public.participant', 'partner.owner', 'partner.identity', 'partner.program', 'partner.event_definition',
-      'partner.code', 'partner.link', 'partner.commission', 'partner.payout', 'partner.payout_action',
+      'partner.code', 'partner.link', 'partner.referral', 'partner.commission', 'partner.payout', 'partner.payout_action',
       'refref_guard.transfer_receipt', 'refref_guard.transfer_completion'];
     await one.begin(readOnly, async backup => restored.begin(async restore => {
       for (const name of populated) {

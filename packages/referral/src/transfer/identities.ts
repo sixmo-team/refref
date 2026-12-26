@@ -274,7 +274,7 @@ export async function importIdentities(tx: Transaction, batch: IdentityBatch, ma
   return counts;
 }
 
-/** Run once after every participant page and before any history. The DB
+/** Run once after participant, referral and purchase history. The DB
  * activation trigger independently checks the two populations and locks
  * the financial tables. Never create an account to satisfy that trigger. */
 export async function finalizeIdentityPolicies(tx: Transaction, inventory: Inventory, map: VerifiedMapping) {

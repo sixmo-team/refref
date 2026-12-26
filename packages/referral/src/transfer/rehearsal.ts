@@ -103,7 +103,6 @@ export async function rehearse(mode: 'import' | 'verify', source: Sql, target: S
           }
           await stage(identityTables, (rows, record) => importIdentities(tx,
             { inventory: accepted, rows: identityRows(rows, utc), record }, identities));
-          await finalizeIdentityPolicies(tx, accepted, identities);
           const [claims] = await tx.execute<{ n: string }>(sql`
             SELECT count(*)::text AS n FROM ONLY refref_guard.transfer_receipt WHERE snapshot=${snapshot}
               AND source_table='public.participant' AND detail->>'firstPurchaseEventId' IS NOT NULL`);
@@ -115,6 +114,7 @@ export async function rehearse(mode: 'import' | 'verify', source: Sql, target: S
           await stage(financeTables, (rows, record) => importFinance(tx,
             { inventory: accepted, rows: financeRows(rows, utc), mapping: finance, record }));
           ensure(hash.digest() === evidence.sourceDigest);
+          await finalizeIdentityPolicies(tx, accepted, identities);
           await finalizeHistory(tx, history);
           // Force all FK and purchase constraints before sealing the target.
           await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
