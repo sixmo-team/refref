@@ -35,7 +35,7 @@ async function lockEvent(tx: Transaction, projectId: string, eventId: string) {
 
 // A processed replay is a read, not a way to repair a partial or conflicting
 // historical batch. Compare the entire set, including unexpected extra rows.
-async function post(tx: Transaction, event: PartnerEvent, expected: Posting[], replay: boolean) {
+export async function post(tx: Transaction, event: PartnerEvent, expected: Posting[], replay: boolean) {
   const { projectId, programId, id: eventId } = event;
   if (!replay && expected.length) {
     if (!programId) fail("conflict", "Missing commission program.");
@@ -50,9 +50,13 @@ async function post(tx: Transaction, event: PartnerEvent, expected: Posting[], r
   const byRule = new Map(rows.map(row => [row.ruleId, row]));
   for (const spec of expected) {
     const row = byRule.get(spec.ruleId);
+    // F stored the *latest* settlement status on the award. On an attested
+    // frozen replay it is not part of the purchase ACK and must never be reset.
+    const settled = replay && event.mode === "frozen" && row &&
+      ["approved", "rejected", "disbursed"].includes(row.initialStatus);
     if (!row || row.programId !== programId || row.participantId !== spec.participantId ||
       row.amountMinor !== spec.amountMinor || row.currency !== spec.currency || row.type !== spec.type ||
-      row.initialStatus !== spec.initialStatus || !isDeepStrictEqual(row.metadata, spec.metadata))
+      (!settled && row.initialStatus !== spec.initialStatus) || !isDeepStrictEqual(row.metadata, spec.metadata))
       fail("conflict", "Commission differs from accepted facts.");
   }
   return byRule;

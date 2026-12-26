@@ -66,6 +66,27 @@ function sameScope(a: Resource, b: Resource) {
     a.programId === b.programId && a.currency === b.currency;
 }
 
+// Keep receipt order except for a restoration received before its own debit.
+// Once the debit arrives, release its queued credits before the next charge.
+export function* postingOrder(facts: readonly AdjustmentFact[]) {
+  const debits = new Set(facts.filter(f => f.kind !== "restoration").map(f => f.externalOperationId));
+  const waiting = new Map<string, AdjustmentFact[]>();
+  for (const fact of facts) {
+    const parent = fact.reversesExternalOperationId;
+    if (fact.kind === "restoration" && parent && debits.has(parent)) {
+      const queue = waiting.get(parent);
+      if (queue) queue.push(fact);
+      else waiting.set(parent, [fact]);
+      continue;
+    }
+    yield fact;
+    if (debits.delete(fact.externalOperationId)) {
+      const credits = waiting.get(fact.externalOperationId);
+      if (credits) yield* credits;
+    }
+  }
+}
+
 /**
  * Requires the complete applied sequence for this resource plus any matching
  * operation and reversal keys across the source. Only `posting` proposes new

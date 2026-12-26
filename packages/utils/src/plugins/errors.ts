@@ -59,6 +59,7 @@ const v1ReferralCodes = {
   facts_conflict: "FACTS_CONFLICT",
   unknown_event_type: "UNKNOWN_EVENT_TYPE",
   rate_limited: "RATE_LIMIT_EXCEEDED",
+  unavailable: "INTERNAL_SERVER_ERROR",
 } as const satisfies Record<string, V1ErrorCode>;
 type ReferralErrorCode = keyof typeof v1ReferralCodes;
 
@@ -97,7 +98,7 @@ const referralErrorSender =
         : reply.header("retry-after", String(retryAfter)),
       code === "invalid" && details ? "VALIDATION_ERROR" : codes[code],
       message,
-      { details },
+      code === "unavailable" ? { status: 503 } : { details },
     );
 
 /** Sends a `ReferralError` of a `/v1` or redirect service operation. */

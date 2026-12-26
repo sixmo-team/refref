@@ -1,4 +1,5 @@
-import type { PortalOperation } from "@refref/api-contracts/apps/v1";
+import { portalTermsSnapshot, type PortalOperation } from "@refref/api-contracts/apps/v1";
+import { partnerOfferTerms } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import { eq } from "drizzle-orm";
@@ -7,11 +8,13 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
+import { partnerSettings, publishPartnerTerms, setPartnerSelfService } from "../src/partner/admission.js";
 import { codeStats } from "../src/partner/code-stats.js";
 import { joinProgram } from "../src/partner/membership.js";
 import { portalOperation } from "../src/partner/portal.js";
 import { rekeyParticipant } from "../src/participants.js";
 import { hold, waitingFor } from "./helpers.js";
+import { offerFixture } from "./partner-offer-fixture.js";
 import { from, portalSales, publishFixture, to } from "./partner-portal-fixture.js";
 
 let close: (() => Promise<void>) | undefined;
@@ -31,6 +34,48 @@ function run<K extends PortalOperation>(userId: string | null, key: K, input: un
     Effect.match({ onSuccess: value => value, onFailure: error => error.code }),
   ));
 }
+
+it.each([true, false])("shows the reviewed offer to the publisher, applicant and accepted owner (grant: %s)", async grant => {
+  const f = await offerFixture(db, world, grant ? "access" : "discount", true, grant);
+  const { productId: projectId, programId, termsId } = f.request;
+  const actor = { workspaceId: f.key.grant.workspaceId, id: f.key.issuedBy, kind: "user" as const };
+  const scope = { projectId, programId };
+  const user = `${programId}-applicant`;
+  await db.insert(schema.user).values({ id: user, name: user, email: `${user}@example.test`, emailVerified: true });
+  const economics = { validFrom: null, validUntil: null, eligiblePlans: ["p1"], minMinor: null, combine: "exclude",
+    usage: "oncePerTenantCode", firstPaidOnly: true, buyerOffer: !grant,
+    accessGrant: grant ? { closedPlanRef: "closed", benefitTerm: "P1M" } : null,
+    commission: grant ? null : expect.objectContaining({ basis: "payable_amount" }) };
+  const settings = await Effect.runPromise(partnerSettings(actor, scope).pipe(Effect.provideService(Database, db)));
+  expect(settings).toMatchObject({ current: true, termsId, economics });
+  const rules = await run(null, "rules", { termsId });
+  expect(rules).toMatchObject({ termsId, economics });
+  expect(JSON.stringify(rules)).not.toMatch(/meteroidOfferCode|ee-benefit|approvedBy|disposable-approval/);
+  expect(await run(user, "participation", { programId })).toMatchObject({ state: "join", rules });
+  const input = { programId, termsId, code: grant ? "access10" : "discount10", acceptRules: true };
+  expect(await run(user, "join", { ...input, acceptRules: false })).toBe("invalid");
+  expect(await run(user, "join", input)).toMatchObject({ programId, code: input.code });
+  await Effect.runPromise(setPartnerSelfService(actor, { ...scope, enabled: false }).pipe(Effect.provideService(Database, db)));
+  const result = await Effect.runPromise(publishPartnerTerms(actor, { ...scope, expectedTermsId: termsId,
+    body: "Updated offer terms. ".repeat(12), termsFingerprint: settings.fingerprint, confirmReviewedRules: true,
+  }).pipe(Effect.provideService(Database, db)));
+  expect(await run(actor.id, "rules", result)).toMatchObject({ economics, body: "Updated offer terms. ".repeat(12).trim() });
+  expect(await run(null, "rules", { termsId })).toBe("not_found");
+  expect(await run(user, "rules", { termsId })).toEqual(rules);
+});
+
+it("allows a commission-free buyer offer, but not a missing benefit, paid grant or conflicting grant", () => {
+  const terms = { validFrom: null, validUntil: null, eligiblePlans: null, minMinor: "500", combine: "allow",
+    usage: "oncePerTenantCode", firstPaidOnly: false, commission: null, accessGrant: null };
+  const parse = (patch: object) => portalTermsSnapshot.safeParse({ economics: { ...terms, buyerOffer: true, ...patch }, effectiveRules: [] });
+  expect(parse({}).data?.economics).toEqual({ ...terms, buyerOffer: true });
+  const accessGrant = { closedPlanRef: "private", benefitTerm: "P3M" };
+  for (const patch of [{ buyerOffer: false }, { accessGrant, minMinor: null }, { accessGrant, buyerOffer: false },
+    { accessGrant, minMinor: null, buyerOffer: false, commission: { basis: null, rules: [] } }]) {
+    expect(parse(patch).success).toBe(false);
+  }
+  expect(partnerOfferTerms.safeParse({ ...terms, accessGrant, meteroidOfferCode: "duplicate", minMinor: null }).success).toBe(false);
+});
 
 it("serializes a reviewed join with publication, keeps the first code and lets only the owner reaccept", async () => {
   const { projectId, programId } = world.p1;
@@ -112,10 +157,10 @@ it("counts a frozen payment once and keeps the owner across a rekey, not its nam
   await portalSales(db, world.p3, "other-code");
   const stats = (start = from, end = to) => db.transaction(tx => codeStats(tx, user, projectId, start, end));
   expect(await stats()).toEqual([{ codeId, code: "read10", programId, programName: "Readers", isActive: true, metrics: [
-    { currency: "RUB", paidPurchases: 1, paidAmountMinor: 1000n, approvedMinor: 70n, pendingMinor: 30n,
-      rejectedMinor: 0n, disbursedMinor: 0n },
-    { currency: "USD", paidPurchases: 2, paidAmountMinor: 9007199254740993n, approvedMinor: 0n, pendingMinor: 0n,
-      rejectedMinor: 25n, disbursedMinor: 40n },
+    { mode: "frozen", currency: "RUB", paidPurchases: 1, paidAmountMinor: 1000n, adjustedPaidMinor: 0n, netPaidMinor: 1000n,
+      adjustedMinor: 0n, netMinor: 100n, approvedMinor: 70n, pendingMinor: 30n, rejectedMinor: 0n, disbursedMinor: 0n },
+    { mode: "frozen", currency: "USD", paidPurchases: 2, paidAmountMinor: 9007199254740993n, adjustedPaidMinor: 0n, netPaidMinor: 9007199254740993n,
+      adjustedMinor: 0n, netMinor: 65n, approvedMinor: 0n, pendingMinor: 0n, rejectedMinor: 25n, disbursedMinor: 40n },
   ] }]);
   await expect(stats(from, new Date(to.getTime() + 1))).rejects.toMatchObject({ code: "invalid" });
   await expect(stats(to, from)).rejects.toMatchObject({ code: "invalid" });

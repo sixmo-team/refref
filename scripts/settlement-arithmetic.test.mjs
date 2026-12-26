@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentCandidate, cashBalance } from "../packages/referral/src/partner/adjustments.ts";
+import { adjustmentCandidate, cashBalance, postingOrder } from "../packages/referral/src/partner/adjustments.ts";
 
 const scope = {
   productId: "shop", sourceNamespaceId: "source", programId: "first", customerExternalId: "buyer",
@@ -53,6 +53,23 @@ test("partialThenRestore: append against the original paid amount, without repay
   assert.equal(full.posting.remainingPaidMinor, 0n);
   assert.equal(full.posting.deltas[0].deltaMinor, -71n);
   assert.equal(balance(0n).availableMinor, -101n);
+});
+
+test("receiptOrder: restore a debit before testing the next refund, even when the restoration arrived first", () => {
+  const first = { ...loss, amountMinor: 700n };
+  const credit = { ...restore, amountMinor: 700n };
+  const second = { ...refund, amountMinor: 600n };
+  for (const queue of [[first, credit, second], [credit, first, second]]) {
+    const posted = [];
+    const amounts = [];
+    for (const fact of postingOrder(queue)) {
+      const { posting } = adjustmentCandidate(fact, paid, posted);
+      amounts.push(posting.remainingPaidMinor);
+      posted.push(applied(fact, posting.applicationSequence));
+    }
+    assert.deepEqual(amounts, [300n, 1000n, 400n]);
+  }
+  assert.deepEqual([...postingOrder([first, second, credit])], [first, second, credit]);
 });
 
 test("pending only until purchase and original debit are known; never replay a review as a payment", () => {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { consoleContracts, portalTermsSnapshot, type ConsoleRequest } from "@refref/api-contracts/apps/v1";
+import { consoleContracts, portalLegacyEconomics, portalTermsSnapshot, type ConsoleRequest } from "@refref/api-contracts/apps/v1";
+import { partnerOfferTerms } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
@@ -58,8 +59,18 @@ export async function readProgram(tx: Transaction, projectId: string, programId:
 }
 
 export const listPartnerPrograms = admin(consoleContracts["partner.list"].request.extend(project),
-  (tx, { projectId }) => tx.select(fields).from(programs).where(eq(programs.projectId, projectId))
+  (tx, { projectId }) => tx.select({ ...fields, referralCount: sql<number>`count(${p.referral.id})`.mapWith(Number) })
+    .from(programs).leftJoin(p.referral, and(eq(p.referral.projectId, projectId), eq(p.referral.programId, programs.id)))
+    .where(eq(programs.projectId, projectId)).groupBy(programs.id)
     .orderBy(asc(programs.name), asc(programs.id)));
+
+export function consentEconomics(mode: typeof programs.$inferSelect.mode, economics: unknown) {
+  if (mode !== "offer") return portalLegacyEconomics.parse(economics);
+  const reviewed = partnerOfferTerms.safeParse(economics);
+  if (!reviewed.success) fail("conflict", "Review the offer terms before enrollment.");
+  const { meteroidOfferCode, ...terms } = reviewed.data;
+  return { ...terms, buyerOffer: meteroidOfferCode !== null };
+}
 
 export const partnerSettings = admin(consoleContracts["partner.settings"].request.extend(project),
   async (tx, { projectId, programId }) => {
@@ -70,7 +81,7 @@ export const partnerSettings = admin(consoleContracts["partner.settings"].reques
     const { name, mode, status, startDate, endDate, version, approvedEconomics, selfService: enabled } = program;
     return {
       programId, name, mode, status, startDate, endDate, version, enabled, fingerprint,
-      economics: portalTermsSnapshot.shape.economics.nullable().parse(approvedEconomics),
+      economics: approvedEconomics === null ? null : consentEconomics(mode, approvedEconomics),
       effectiveRules: portalTermsSnapshot.shape.effectiveRules.parse(rules),
       termsId: latest?.id ?? null, body: latest?.body ?? null, publishedAt: latest?.createdAt ?? null,
       current: !!latest?.matches && latest.fingerprint === fingerprint,
@@ -99,6 +110,7 @@ export const publishPartnerTerms = admin(consoleContracts["partner.publish"].req
     const fingerprint = partnerTermsFingerprint(program, rules);
     if (program.status !== "active" || !await matchingApproval(tx, program, fingerprint))
       fail("conflict", "Review the program economics before publishing terms.");
+    if (program.mode === "offer") consentEconomics(program.mode, program.approvedEconomics);
     const latest = await latestTerms(tx, program, rules, true);
     const action = publication(input, fingerprint, latest);
     if (action === "changed") fail("conflict", "Review the latest rules, dates and terms before publishing.");
@@ -134,6 +146,7 @@ export const setPartnerSelfService = admin(consoleContracts["partner.selfService
     const program = await readProgram(tx, projectId, programId, "update");
     if (enabled && (!await currentTermsId(tx, program) || !activeAt(program, await serverNow(tx))))
       fail("conflict", "An active program and matching published terms are required.");
+    if (enabled && program.mode === "offer") consentEconomics(program.mode, program.approvedEconomics);
     if (enabled !== program.selfService) await tx.update(programs).set({
       selfService: enabled, revision: program.revision + 1, updatedAt: sql`clock_timestamp()`,
       // The legacy GET exposes this nested F flag. Keep it a projection, never

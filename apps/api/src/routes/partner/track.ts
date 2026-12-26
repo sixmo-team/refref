@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 export function refused(reply: FastifyReply, statusCode: number, code: string, message: string, direct = false) {
+  if (direct && code === "INVALID_REQUEST") message = "Invalid request body.";
   return reply.code(statusCode).send(direct ? { success: false, message } : { success: false, code, statusCode, message });
 }
 

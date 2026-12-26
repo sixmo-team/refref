@@ -1,12 +1,12 @@
 {
   "name": "@refref/api",
-  "files": ["dist", "openapi.yaml"],
+  "files": ["dist", "openapi.yaml", "partner-openapi.yaml", "classic-openapi.yaml"],
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && pnpm run openapi:partner",
     "start": "node dist/index.js",
     "test": "vitest run --project unit",
     "test:watch": "vitest --project unit",
@@ -16,6 +16,7 @@
     "type:check": "tsc --noEmit",
     "lint": "eslint .",
     "openapi:generate": "tsx scripts/generate-openapi.ts && prettier --write openapi.yaml",
+    "openapi:partner": "tsx scripts/generate-partner-openapi.ts",
     "format": "prettier --write ."
   },
   "dependencies": {

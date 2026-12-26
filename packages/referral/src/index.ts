@@ -18,6 +18,12 @@ export {
 export { resolveReferralCode } from "./partner/resolve.js";
 export { acceptClassic, createPartnerEvent, updatePartnerEventStatus } from "./partner/events.js";
 export { recordMinorPurchase } from "./partner/checkout.js";
+export { partnerOffer } from "./partner/offer.js";
+export { adjustPartnerPurchase } from "./partner/adjustment-posting.js";
+export { decidePartnerCommission, disbursePartnerCommission } from "./partner/settlement.js";
+export { claimPartnerPayout, completePartnerPayout, rejectPartnerPayout } from "./partner/payouts.js";
+export { partnerPayouts } from "./partner/payout-views.js";
+export { legacyWidget, initializeLegacyWidget, type ConsoleWidgetSession } from "./partner/embed.js";
 export { canIssuePartnerKey, readPartnerProgram } from "./partner/access.js";
 export {
   enrollParticipant,
@@ -148,6 +154,20 @@ export {
 
 export { projectBrandColumns } from "./project-brand.js";
 export { partnerLanding } from "./partner/links.js";
+export { landingContext } from "./partner/landing-context.js";
+export { consoleInvite, type ConsoleInviteConfig } from "./partner/console-invite.js";
+export {
+  customersDirectory,
+  eventsDirectory,
+  partnerActivity,
+  rewardsDirectory,
+  partnerRewards,
+  partnerCustomer,
+  partnerEvent,
+  partnerReward,
+  partnerBreakdown,
+  partnerPerformance,
+} from "./partner/directory.js";
 export { portalOperation } from "./partner/portal.js";
 export { codeStats } from "./partner/code-stats.js";
 export {

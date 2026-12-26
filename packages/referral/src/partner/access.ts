@@ -1,13 +1,15 @@
 import { legacyProgramSchema } from "@refref/api-contracts/v1";
-import { partnerSchema as partner } from "@refref/coredb";
+import { partnerSchema as partner, settlementSchema as s } from "@refref/coredb";
 import type { PartnerGrant, PartnerKey } from "@refref/types";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { serverNow } from "../programs.js";
-import { fail, transaction, type Transaction } from "../service.js";
+import { fail, ReferralError, transaction, type Transaction } from "../service.js";
 import { activeAt, currentTermsId } from "./membership.js";
+import { approvedEconomics } from "./program-policy.js";
 import { partnerKeyMember } from "./scope.js";
+import { hasOfferAccess } from "./offer-access.js";
 
-async function publishedProgram(tx: Transaction, projectId: string, programId: string) {
+export async function publishedProgram(tx: Transaction, projectId: string, programId: string) {
   const [program] = await tx.select().from(partner.program).where(and(
     eq(partner.program.projectId, projectId), eq(partner.program.id, programId),
   )).for("share");
@@ -33,9 +35,51 @@ async function publishedProgram(tx: Transaction, projectId: string, programId: s
 export async function canIssuePartnerKey(tx: Transaction, userId: string, grant: PartnerGrant) {
   if (!(await partnerKeyMember(tx, userId, grant))) return false;
   if (grant.programId === null) return grant.actions.length === 1 && grant.actions[0] === "classic";
-  if (!grant.actions.length || grant.actions.some(action => action !== "resolve" && action !== "purchase")) return false;
-  const program = await publishedProgram(tx, grant.projectId, grant.programId);
-  return program?.mode === "frozen" && program.serverTracking && program.approvedEconomics !== null;
+  if (!grant.actions.length || grant.actions.includes("classic")) return false;
+  if (grant.actions.includes("landing:read")) {
+    return grant.actions.length === 1 && !!await publishedProgram(tx, grant.projectId, grant.programId);
+  }
+  if (grant.actions.includes("adjust")) {
+    if (grant.actions.length !== 1) return false;
+    const a = s.adjustmentAdmission;
+    const [approved] = await tx.select({ version: a.version }).from(a)
+      .where(and(eq(a.projectId, grant.projectId), eq(a.programId, grant.programId))).limit(1);
+    return !!approved;
+  }
+  if (grant.actions.some(action => action !== "resolve" && action !== "purchase"))
+    return hasOfferAccess(tx, grant);
+
+  const { projectId, programId } = grant;
+  const { program: g, orderEvidence: proof, event: e, purchase: b } = partner;
+  const [program] = await tx.select().from(g).where(and(eq(g.projectId, projectId), eq(g.id, programId),
+    eq(g.mode, "frozen"))).for("share");
+  if (!program) return false;
+  const purchaseOnly = grant.actions.length === 1 && grant.actions[0] === "purchase";
+  // A private administrator enrollment needs no public page. Resolve checks
+  // each owner's consent; issuance checks the same financial review as checkout.
+  if (program.serverTracking && program.status === "active") {
+    const now = await serverNow(tx);
+    if (activeAt(program, now) || (purchaseOnly && program.endDate && program.endDate < now)) {
+      try {
+        await approvedEconomics(tx, projectId, programId);
+        return true;
+      } catch (error) {
+        if (!(error instanceof ReferralError) || error.code !== "conflict") throw error;
+      }
+    }
+  }
+  if (!purchaseOnly) return false;
+  // A superseded or archived program may still owe a verified order or a
+  // lost ACK. Unknown imported events cannot be retried by recordMinorPurchase.
+  const [order] = await tx.select({ id: proof.orderId }).from(proof)
+    .where(and(eq(proof.projectId, projectId), eq(proof.programId, programId))).limit(1);
+  if (order) return true;
+  const [receipt] = await tx.select({ id: b.id }).from(b)
+    .innerJoin(e, and(eq(e.projectId, b.projectId), eq(e.programId, b.programId), eq(e.id, b.eventId)))
+    .where(and(eq(b.projectId, projectId), eq(b.programId, programId), eq(b.mode, "frozen"),
+      eq(e.profile, "partner"), eq(e.transport, "api"), eq(e.outcome, "processed"),
+      sql`jsonb_typeof(${e.ruleSnapshot}->'inputTimestamp') = 'string'`)).limit(1);
+  return !!receipt;
 }
 
 /** A verified partner key is not a native API principal. Construct a
@@ -48,10 +92,16 @@ export function readPartnerProgram({ id, grant, issuedBy }: PartnerKey, programI
     const program = await publishedProgram(tx, projectId, programId);
     if (!program) fail("not_found", "Program not found");
     const { templateId, name, status, startDate, endDate, config, createdAt, updatedAt } = program;
-    return legacyProgramSchema.parse({
+    const data = legacyProgramSchema.parse({
       id: program.id, productId: projectId, programTemplateId: templateId, name, status,
       startDate: startDate?.toISOString() ?? null, endDate: endDate?.toISOString() ?? null,
       config, createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(),
     });
+    // Only participant-bound widget init may issue a referral link. An old
+    // program may already contain another participant's URL.
+    const design = data.config?.widgetConfig;
+    if (data.config && design && typeof design === "object" && "referralLink" in design)
+      data.config.widgetConfig = { ...design, referralLink: "" };
+    return data;
   });
 }

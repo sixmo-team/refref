@@ -1,4 +1,4 @@
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema, schema, type DBType } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { consoleContracts, type ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { participantKindSchema } from "@refref/api-contracts/v1";
@@ -266,12 +266,15 @@ export function workspaceTeam(principal: Principal, input: unknown) {
 export function getProject(principal: Principal, input: unknown) {
   return operation(projectOnly, principal, input, async (tx, body) => {
     pairReader(principal);
-    const [project] = await tx
-      .select()
+    const policy = partnerSchema.projectPolicy;
+    const [row] = await tx
+      .select({ project: schema.project, admitted: policy.projectId })
       .from(schema.project)
+      .leftJoin(policy, eq(policy.projectId, schema.project.id))
       .where(eq(schema.project.id, body.projectId));
-    if (!project) fail("not_found", "Project not found.");
-    return { ...project, counterpartId: await counterpartId(tx, project) };
+    if (!row) fail("not_found", "Project not found.");
+    return { ...row.project, counterpartId: await counterpartId(tx, row.project),
+      ...(row.admitted && { partnerPrograms: true as const }) };
   });
 }
 

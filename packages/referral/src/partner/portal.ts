@@ -10,9 +10,12 @@ import { lockLinkProject } from "../link-destinations.js";
 import { lockProgramParticipant } from "../participants.js";
 import { serverNow } from "../programs.js";
 import { credentialOperation, fail, type ReferralError, type Transaction } from "../service.js";
+import { consentEconomics } from "./admission.js";
 import { codeStats } from "./code-stats.js";
 import { codeSuggestions, requestedCode } from "./codes.js";
 import { activeAt, currentTermsId, issueCode, joinProgram, ownerId, requireOwner, requirePerson } from "./membership.js";
+import { ownerCommissions, ownerPayouts, ownerWallet } from "./payout-views.js";
+import { requestPayout } from "./payouts.js";
 
 type Program = typeof p.program.$inferSelect;
 const codeFields = { codeId: p.code.id, code: p.code.code, isActive: p.code.isActive, programId: p.code.programId };
@@ -79,12 +82,13 @@ async function accepted(tx: Transaction, userId: string, program: Program, terms
 async function document(tx: Transaction, program: Program, termsId: string) {
   const { projectId, id: programId, name: programName } = program;
   const t = p.terms;
-  const [terms] = await tx.select({ publishedAt: t.createdAt, version: t.version, body: t.body,
+  const [terms] = await tx.select({ publishedAt: t.createdAt, version: t.version, body: t.body, mode: t.mode,
     startDate: t.startDate, endDate: t.endDate, economics: t.economics, effectiveRules: t.effectiveRules })
     .from(t).where(and(eq(t.id, termsId), eq(t.projectId, projectId), eq(t.programId, programId)));
   if (!terms) fail("not_found", "Rules not found.");
-  const { economics, effectiveRules, ...publicTerms } = terms;
-  return { projectId, programId, programName, termsId, ...publicTerms, ...portalTermsSnapshot.parse({ economics, effectiveRules }) };
+  const { mode, economics, effectiveRules, ...publicTerms } = terms;
+  return { projectId, programId, programName, termsId, ...publicTerms, economics: consentEconomics(mode, economics),
+    effectiveRules: portalTermsSnapshot.shape.effectiveRules.parse(effectiveRules) };
 }
 
 async function rules(tx: Transaction, userId: string | null, termsId: string) {
@@ -207,11 +211,15 @@ async function setCodeActive(tx: Transaction, userId: string, { projectId, codeI
 
 async function join(tx: Transaction, userId: string, { programId, termsId, code }: PortalRequest<"join">) {
   const { codeId, participantId } = await joinProgram(tx, userId, programId, termsId, code);
-  const [first] = await tx.select(codeFields).from(p.code).innerJoin(p.owner,
-    and(eq(p.owner.projectId, p.code.projectId), eq(p.owner.participantId, p.code.participantId)))
+  const [first] = await tx.select({ code: codeFields, mode: p.terms.mode, economics: p.terms.economics })
+    .from(p.code).innerJoin(p.owner, and(eq(p.owner.projectId, p.code.projectId), eq(p.owner.participantId, p.code.participantId)))
+    .innerJoin(p.terms, and(eq(p.terms.projectId, p.code.projectId), eq(p.terms.programId, p.code.programId), eq(p.terms.id, termsId)))
     .where(and(eq(p.code.id, codeId), eq(p.code.programId, programId), eq(p.code.participantId, participantId), eq(p.owner.userId, userId)));
   if (!first) throw new Error("Missing enrollment code.");
-  return first;
+  // A direct POST may skip the invitation read. Reject inconsistent grants
+  // inside the transaction so neither acceptance nor a code can be committed.
+  if (first.mode === "offer") consentEconomics(first.mode, first.economics);
+  return first.code;
 }
 
 function sessionOperation<S extends z.ZodType, A>(contract: S,
@@ -225,6 +233,10 @@ function sessionOperation<S extends z.ZodType, A>(contract: S,
 type Services = { [K in PortalOperation]: (userId: string | null, input: unknown) =>
   Effect.Effect<PortalResponse<K>, ReferralError, Database> };
 const services: Services = {
+  wallet: sessionOperation(contracts.wallet.request, ownerWallet),
+  commissions: sessionOperation(contracts.commissions.request, ownerCommissions),
+  payouts: sessionOperation(contracts.payouts.request, ownerPayouts),
+  requestPayout: sessionOperation(contracts.requestPayout.request, requestPayout),
   rules: (userId, input) => credentialOperation(contracts.rules.request, input, (tx, body) => rules(tx, userId, body.termsId)),
   memberships: sessionOperation(contracts.memberships.request, memberships),
   summary: sessionOperation(contracts.summary.request, summary),

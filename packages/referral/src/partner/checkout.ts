@@ -5,11 +5,12 @@ import { matchesPurchaseAck, minorPurchaseRequestSchema, minorPurchaseResponseSc
 import { partnerSchema as p } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
 import type { PartnerKey } from "@refref/types";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Effect } from "effect";
 import { ensureParticipants, lockCodeOwners, lockExternalIds, lockParty, participantByRef,
   updateParticipantProfile } from "../participants.js";
 import { fail, parse, transaction, type Principal, type ReferralError, type Transaction } from "../service.js";
+import { finishAdjustments } from "./adjustment-posting.js";
 import { postFrozenCommissions } from "./commission.js";
 import { definitionId } from "./events.js";
 import { requireOwner } from "./membership.js";
@@ -23,8 +24,7 @@ type Event = typeof p.event.$inferSelect;
 
 // The API grant is the authority for a new subject in a dedicated project.
 // A pre-existing group needs the imported mapping; never adopt by email or ID.
-async function buyerFor(tx: Transaction, principal: Principal, input: FrozenPurchase) {
-  const { productId: projectId, payload: { userId: externalId } } = input;
+export async function buyerFor(tx: Transaction, principal: Principal, projectId: string, externalId: string) {
   const [policy] = await tx.select({ kind: p.projectPolicy.customerKind, ingress: p.projectPolicy.ingress })
     .from(p.projectPolicy).where(eq(p.projectPolicy.projectId, projectId));
   if (!policy) fail("forbidden", "No checkout policy.");
@@ -153,7 +153,7 @@ export function recordMinorPurchase(key: PartnerKey, raw: unknown):
     if (projectId !== input.productId || input.programId !== grant.programId) fail("forbidden", "Unexpected purchase scope.");
     const { userId, customer, orderId, orderAmountMinor, currency, referralSnapshot } = input.payload;
     const { referrerParticipantId, codeId } = referralSnapshot.attribution;
-    const { buyer, policy } = await buyerFor(tx, principal, input);
+    const { buyer, policy } = await buyerFor(tx, principal, projectId, userId);
     await lockCodeOwners(tx, projectId, [referrerParticipantId]);
     const { sourceNamespaceId, previous } = await lockOrder(tx, projectId, orderId);
     const metadata: PurchaseEventMetadataV2 = { schemaVersion: 2, source: "api", orderId, orderAmountMinor, currency, referralSnapshot };
@@ -166,11 +166,21 @@ export function recordMinorPurchase(key: PartnerKey, raw: unknown):
       const self = await participantByRef(tx, projectId, { kind: "individual", externalId: userId });
       if (self?.id === referrerParticipantId) throw new EligibilityError("self", "Self-referral is not eligible");
       await checkBuyer(tx, projectId, userId, referrerParticipantId, policy.kind, policy.ingress, referralSnapshot.firstPaidOnly, true);
+      // Every offer uses this same buyer lock. A retry of an existing order
+      // above still receives its original ACK after a change of policy.
+      if (policy.kind === "group") {
+        const r = p.reservation;
+        const [held] = await tx.select({ id: r.id }).from(r).where(and(eq(r.projectId, projectId), eq(r.buyerId, buyer.id),
+          sql`${r.phase} <> 'released' AND (${r.codeId}=${codeId} OR (${r.phase} <> 'consumed' AND
+            (${referralSnapshot.firstPaidOnly} OR ${r.offer}->>'firstPaidOnly'='true')))`)).limit(1);
+        if (held) fail("conflict", "An offer already holds this benefit.");
+      }
       const version = await approvedVersion(tx, input);
       event = await insertSale(tx, input, buyer.id, metadata, sourceNamespaceId, version);
     }
     const duplicate = previous !== null;
     const rewards = await postFrozenCommissions(tx, event, referralSnapshot, duplicate);
+    if (!duplicate) await finishAdjustments(tx, { productId: projectId, sourceNamespaceId, resourceType: "order", orderId });
     const receipt = minorPurchaseResponseSchema.parse({ success: true, message: "Purchase tracked successfully.",
       productId: projectId, programId: input.programId, orderId, eventId: event.id, codeId,
       customerExternalId: userId, participantId: buyer.id, referralId: event.referralId, referrerParticipantId,

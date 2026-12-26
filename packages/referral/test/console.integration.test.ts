@@ -1,4 +1,4 @@
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -587,6 +587,10 @@ describe("Project onboarding", () => {
     const ids = [live.id, live.sandbox.id];
     const read = (projectId: string) => accepted(db, getProject(owner, { projectId }));
     const stored = await read(live.id);
+    expect(stored.partnerPrograms).toBeUndefined();
+    await db.insert(partnerSchema.projectPolicy).values({ projectId: live.id, ingress: "partner", customerKind: "individual" });
+    expect((await read(live.id)).partnerPrograms).toBe(true);
+    expect((await read(live.sandbox.id)).partnerPrograms).toBeUndefined();
     expect(JSON.parse(stored.metadata!)).toEqual({
       refref: {
         appType: "mobile_app", useCase: "referrals,affiliates",

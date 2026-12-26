@@ -1,0 +1,132 @@
+import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
+import { Database } from "@refref/coredb/effect";
+import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { Effect } from "effect";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { startPostgres } from "../../coredb/test/disposable-postgres.js";
+import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
+import { partnerOffer } from "../src/index.js";
+import { endsAt } from "../src/partner/offer-policy.js";
+import type { ReferralError } from "../src/service.js";
+import { offerFixture } from "./partner-offer-fixture.js";
+
+let cluster: Awaited<ReturnType<typeof startPostgres>>, world: TenantWorld, db: DBType;
+beforeAll(async () => {
+  cluster = await startPostgres();
+  db = drizzle(await migratedDatabase(cluster, "partner_offer"), { schema });
+  world = await createTenantWorld(db.$client);
+}, 60_000);
+afterAll(async () => { await cluster?.close(); });
+const run = <A>(op: Effect.Effect<A, ReferralError, Database>) => Effect.runPromise(op.pipe(Effect.provideService(Database, db)));
+const result = <A>(op: Effect.Effect<A, ReferralError, Database>) => run(Effect.match(op, {
+  onFailure: ({ code }) => code, onSuccess: () => "ok" as const,
+}));
+
+it("mixedActivation: an open reservation or invoice cannot be stranded by a new purchase domain", async () => {
+  const { key, request, bind } = await offerFixture(db, world, "mixedguard");
+  const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  const activate = () => db.$client`UPDATE partner.project_policy SET ingress='mixed', mixed_evidence='audited'
+    WHERE project_id=${request.productId}`;
+  await expect(activate()).rejects.toMatchObject({ code: "23514", message: "Partner work in progress" });
+  await run(partnerOffer(key, "bind", bind(reservationId, "1000")));
+  await expect(activate()).rejects.toMatchObject({ code: "23514", message: "Partner work in progress" });
+});
+it("sameTenantAThenBThenA: a zero invoice uses a code but never counts as a paid sale", async () => {
+  const { key, request, bind, settle, b, resolve } = await offerFixture(db, world, "once");
+  const projectId = request.productId;
+  expect(await run(partnerOffer(key, "resolve", resolve))).toMatchObject({ codeId: request.codeId, termsId: request.termsId });
+  expect(await db.$count(p.reservation, eq(p.reservation.projectId, projectId))).toBe(0);
+  const a = await run(partnerOffer(key, "reserve", request));
+  const invoice = bind(a.reservationId, "0");
+  await run(partnerOffer(key, "bind", invoice));
+  const zero = settle(a.reservationId, "0");
+  const receipt = await run(partnerOffer(key, "settle", zero));
+  expect(receipt).toMatchObject({ kind: "zero", purchase: null, duplicate: false });
+  expect(await run(partnerOffer(key, "settle", zero))).toEqual({ ...receipt, duplicate: true });
+  expect(await db.$count(p.event, eq(p.event.projectId, projectId))).toBe(0);
+  const [owner] = await db.select().from(p.resourceOwner).where(eq(p.resourceOwner.projectId, projectId));
+  expect(owner).toMatchObject({ resourceType: "invoice", applicationId: receipt.applicationId, purchaseId: null });
+  const reserve = (change: object) => result(partnerOffer(key, "reserve", { ...request, ...change }));
+  expect([await reserve({ checkoutId: "b", codeId: b.codeId }), await reserve({ checkoutId: "again" }),
+    await reserve({ checkoutId: "other", customerExternalId: "other" })]).toEqual(["ok", "conflict", "ok"]);
+  expect(await reserve({ consentId: "new" })).toBe("conflict");
+  expect(await result(partnerOffer(key, "settle", { ...zero, evidenceId: "misc" }))).toBe("conflict");
+});
+
+it("fullPaid: one authenticated invoice, exact stacked commissions, replay after intake closes", async () => {
+  const { key, request, bind, settle, release, b } = await offerFixture(db, world, "full", true);
+  for (const paidHistory of ["unknown", "paid"]) {
+    expect(await result(partnerOffer(key, "reserve", { ...request, paidHistory }))).toBe("conflict");
+  }
+  const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  expect(await result(partnerOffer(key, "reserve", { ...request, checkoutId: "other", codeId: b.codeId }))).toBe("conflict");
+  const invoice = bind(reservationId, "1010");
+  await run(partnerOffer(key, "bind", invoice));
+  expect(await run(partnerOffer(key, "bind", invoice))).toMatchObject({ reservationId, state: "bound" });
+  expect(await result(partnerOffer(key, "bind", { ...invoice, invoiceId: "other" }))).toBe("conflict");
+  expect(await result(partnerOffer(key, "settle", settle(reservationId, "1000")))).toBe("conflict");
+  const input = settle(reservationId, "1010");
+  const receipt = await run(partnerOffer(key, "settle", input));
+  expect(receipt.purchase?.rewards.map(r => r.amountMinor)).toEqual(["101", "51"]);
+  await db.update(p.offerAdmission).set({ enabled: false }).where(eq(p.offerAdmission.projectId, key.grant.projectId));
+  expect(await run(partnerOffer({ ...key, id: "rotated" }, "settle", input))).toEqual({ ...receipt, duplicate: true });
+  expect(await result(partnerOffer(key, "release", release(reservationId)))).toBe("conflict");
+  expect(await db.$count(p.firstClaim, eq(p.firstClaim.projectId, key.grant.projectId))).toBe(1);
+  expect(await db.$count(p.commission, eq(p.commission.projectId, key.grant.projectId))).toBe(2);
+});
+
+it("racing reservations and invoices: no timeout release or reuse of a closed invoice", async () => {
+  const { key, request, b, bind, release, settle } = await offerFixture(db, world, "races");
+  const race = await Promise.all(["x", "y"].map(checkoutId => result(partnerOffer(key, "reserve", { ...request, checkoutId }))));
+  expect(race.sort()).toEqual(["conflict", "ok"]);
+  const [a] = await db.select().from(p.reservation).where(and(eq(p.reservation.projectId, request.productId), eq(p.reservation.codeId, request.codeId)));
+  const other = await run(partnerOffer(key, "reserve", { ...request, checkoutId: "b", codeId: b.codeId }));
+  const ids = [a!.id, other.reservationId];
+  const bound = await Promise.all(ids.map(id => result(partnerOffer(key, "bind", bind(id, "5")))));
+  const winner = ids[bound.indexOf("ok")]!;
+  expect([...bound].sort()).toEqual(["conflict", "ok"]);
+  const close = release(winner);
+  expect(await result(partnerOffer(key, "release", { ...close, noLiveLink: false }))).toBe("invalid");
+  expect(await run(partnerOffer(key, "release", close))).toEqual({ reservationId: winner, state: "released" });
+  expect(await result(partnerOffer(key, "release", close))).toBe("ok");
+  expect(await result(partnerOffer(key, "settle", settle(winner, "5")))).toBe("conflict");
+  expect(await result(partnerOffer(key, "bind", bind(ids[bound.indexOf("conflict")]!, "5")))).toBe("conflict");
+  expect(await db.$count(p.application, eq(p.application.projectId, request.productId))).toBe(0);
+});
+
+it("closedInvoice: the exact benefit period can consume one final zero invoice instead of a grant", async () => {
+  const { key, scope, request, bind, settle } = await offerFixture(db, world, "closedinvoice", false, true);
+  const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  const periodEnd = endsAt(request.periodStart, "P1M")!;
+  const invoice = { ...bind(reservationId, "0"), periodEnd };
+  expect(await result(partnerOffer(key, "bind", { ...invoice, agreedMinor: "1" }))).toBe("conflict");
+  expect(await result(partnerOffer(key, "bind", invoice))).toBe("ok");
+  expect(await result(partnerOffer(key, "settle", settle(reservationId, "1")))).toBe("conflict");
+  const zero = settle(reservationId, "0");
+  const receipt = await run(partnerOffer(key, "settle", zero));
+  expect(receipt).toMatchObject({ kind: "zero", duplicate: false, purchase: null });
+  expect(await run(partnerOffer(key, "settle", zero))).toEqual({ ...receipt, duplicate: true });
+  expect(await result(partnerOffer(key, "grant", { ...scope, reservationId, closedPlanRef: "closed", assignmentId: "grant",
+    evidenceId: "assigned", startsAt: request.periodStart, endsAt: periodEnd }))).toBe("conflict");
+  expect(await db.$count(p.application, eq(p.application.projectId, request.productId))).toBe(1);
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, request.productId))).toBe(0);
+});
+
+it("closedPlan: neither a trial, wrong duration nor expired entitlement can consume a code", async () => {
+  const { key, scope, request, bind } = await offerFixture(db, world, "access", false, true);
+  const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  const input = { ...scope, reservationId, closedPlanRef: "closed", assignmentId: "grant", evidenceId: "plan-assigned",
+    startsAt: request.periodStart, endsAt: endsAt(request.periodStart, "P1M") };
+  expect(await result(partnerOffer(key, "grant", { ...input, trial: true }))).toBe("invalid");
+  expect(await result(partnerOffer(key, "grant", { ...input, endsAt: endsAt(input.startsAt, "P2M") }))).toBe("conflict");
+  expect(await result(partnerOffer(key, "bind", bind(reservationId, "0")))).toBe("conflict");
+  const receipt = await run(partnerOffer(key, "grant", input));
+  expect(receipt).toMatchObject({ kind: "grant", duplicate: false, purchase: null });
+  expect(await run(partnerOffer(key, "grant", input))).toEqual({ ...receipt, duplicate: true });
+  const old = "2020-01-01T00:00:00Z";
+  const other = await run(partnerOffer(key, "reserve", { ...request, checkoutId: "past", customerExternalId: "other", periodStart: old }));
+  expect(await result(partnerOffer(key, "grant", { ...input, reservationId: other.reservationId, customerExternalId: "other",
+    startsAt: old, endsAt: endsAt(old, "P1M"), assignmentId: "expired" }))).toBe("conflict");
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, request.productId))).toBe(0);
+});

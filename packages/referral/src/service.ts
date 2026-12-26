@@ -21,7 +21,7 @@ export type Principal = { workspaceId: string } & (
       /** The Projects of the key; absent is every Project of its environment. */
       projectIds?: readonly string[];
     }
-  | { kind: "system"; id: Exclude<SystemPrincipal, "seed" | "webhook"> }
+  | { kind: "system"; id: Exclude<SystemPrincipal, "seed" | "webhook" | "transfer"> }
 );
 
 /**
@@ -56,6 +56,7 @@ export class ReferralError extends Data.TaggedError("ReferralError")<{
     | "conflict"
     | "facts_conflict"
     | "unknown_event_type"
+    | "unavailable"
     | "rate_limited";
   message: string;
   details?: ApiErrorDetail[];

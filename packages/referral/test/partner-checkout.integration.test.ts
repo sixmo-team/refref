@@ -12,6 +12,9 @@ import { acceptClassic, archivePartnerProgram, createPartnerProgram, createPartn
   getPartnerProgram, recordMinorPurchase, resolveReferralCode, reviewEconomics, savePartnerProgram,
   setPartnerCodeActive } from "../src/index.js";
 import type { ReferralError } from "../src/service.js";
+import { buyerFor } from "../src/partner/checkout.js";
+import { definitionId } from "../src/partner/events.js";
+import { lockOrder } from "../src/partner/order.js";
 
 let cluster: Awaited<ReturnType<typeof startPostgres>>, world: TenantWorld, db: DBType;
 beforeAll(async () => {
@@ -97,6 +100,43 @@ it("commitThenLostResponse: concurrent callbacks preserve one receipt and the ex
   expect(buyer).toMatchObject({ kind: "group", email: "later@example.test" });
   expect(await db.$count(p.identity, and(eq(p.identity.participantId, first.participantId), eq(p.identity.origin, "tenant")))).toBe(1);
   expect(await counted()).toEqual({ purchases: 1, claims: 1, commissions: 2, referrals: 1 });
+});
+
+it.each([false, true])("previouslyPaidAck: preserve F decisions but reject repricing (%s)", async (drift) => {
+  const key = drift ? "reprice" : "delivered";
+  const { actor, body, purchase, scope, counted } = await setup(key, true);
+  const { projectId } = scope;
+  const { userId, orderId, currency, referralSnapshot } = body.payload;
+  const { attribution: a, commission } = referralSnapshot;
+  const eventId = `${key}-event`, referralId = `${key}-ref`;
+  const ids = [`${key}-one`, `${key}-two`];
+  await db.transaction(async tx => {
+    const { buyer } = await buyerFor(tx, actor, projectId, userId);
+    const { sourceNamespaceId } = await lockOrder(tx, projectId, orderId);
+    const definition = await definitionId(tx, projectId, "purchase");
+    const [label] = await tx.select({ name: p.eventDefinition.name }).from(p.eventDefinition)
+      .where(eq(p.eventDefinition.id, definition));
+    await tx.insert(p.referral).values({ ...scope, id: referralId, externalId: userId,
+      referrerId: a.referrerParticipantId, codeId: a.codeId, appliedCode: a.codeValue });
+    await tx.insert(p.event).values({ ...scope, id: eventId, codeId: a.codeId, referralId, participantId: buyer.id,
+      definitionId: definition, mode: "frozen", profile: "partner", transport: "api", status: "processed", outcome: "processed",
+      businessKey: orderId, occurredAt: new Date(body.timestamp),
+      metadata: { schemaVersion: 2, source: "api", orderId, orderAmountMinor: 101, currency, referralSnapshot },
+      ruleSnapshot: { revision: 1, rules: commission.rules, inputTimestamp: body.timestamp } });
+    await tx.insert(p.purchase).values({ ...scope, id: eventId, buyerId: buyer.id, eventId, sourceNamespaceId,
+      resourceType: "order", externalResourceId: orderId, paidMinor: 101n, currency, mode: "frozen", firstPaidOnly: true });
+    await tx.insert(p.firstClaim).values({ projectId, buyerId: buyer.id, eventId });
+    await tx.insert(p.commission).values(commission.rules.map(({ ruleId }, i) => ({
+      ...scope, id: ids[i]!, eventId, ruleId, participantId: a.referrerParticipantId, type: "cash", currency,
+      amountMinor: i ? 2n : drift ? 4n : 3n, initialStatus: i ? "approved" : "disbursed",
+      disbursedAt: i ? null : new Date(body.timestamp), metadata: { schemaVersion: 1, notes: `Generated from ${label!.name} event` },
+    })));
+  });
+  if (drift) expect(await result(purchase(body))).toBe("conflict");
+  else expect(await run(purchase(body))).toMatchObject({ eventId, referralId, duplicate: true, rewardIds: ids });
+  expect(await counted()).toEqual({ purchases: 1, claims: 1, commissions: 2, referrals: 1 });
+  const awards = await db.select().from(p.commission).where(eq(p.commission.projectId, projectId));
+  expect(awards.map(row => row.initialStatus).sort()).toEqual(["approved", "disbursed"]);
 });
 
 it("approvedAtAcceptance: neither a known rule ID nor acceptedAt permits repricing or inventing an older order", async () => {

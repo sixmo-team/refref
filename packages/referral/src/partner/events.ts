@@ -29,7 +29,7 @@ type Intake = {
   referrals: Referral[];
   metadata: NonNullable<Manual["metadata"]>;
 } & ({ transport: "web"; profile: "partner" } | {
-  transport: "api"; profile: "direct" | "partner"; timestamp: string; currency?: string;
+  transport: "api"; profile: "direct" | "partner"; timestamp?: string; currency?: string;
 });
 
 // PostgreSQL cannot store NUL; a lone UTF-16 surrogate would become a
@@ -96,6 +96,13 @@ async function checkParties(tx: Transaction, policy: Policy, party: Participant 
   }
 }
 
+export function admitsClassicEvents(program: typeof p.program.$inferSelect) {
+  const config = settingsOf(program.config);
+  return program.mode === "classic" && !program.serverTracking && !config.serverTracking &&
+    !settingsOf(config.rewardConfig).firstPaidOnly &&
+    !(config.rewardConfig != null && program.templateId === "double-sided");
+}
+
 async function record(tx: Transaction, policy: Policy, input: Intake) {
   const { projectId } = policy;
   const { eventType, programId, participant, referrals, metadata, transport, profile } = input;
@@ -131,12 +138,8 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
   const linkedId = programId ?? referral?.programId;
   const linked = linkedId ? await readProgram(tx, projectId, linkedId, "share") : null;
   const receivedAt = await serverNow(tx);
-  if (linked) {
-    const config = settingsOf(linked.config);
-    if (!activeAt(linked, receivedAt) || linked.mode !== "classic" || linked.serverTracking || config.serverTracking ||
-      settingsOf(config.rewardConfig).firstPaidOnly || (config.rewardConfig != null && linked.templateId === "double-sided"))
-      fail("forbidden", "Program does not admit classic events.");
-  }
+  if (linked && (!activeAt(linked, receivedAt) || !admitsClassicEvents(linked)))
+    fail("forbidden", "Program does not admit classic events.");
   const selected = await definition(tx, policy, eventType);
   const rules = programId ? await tx.select().from(p.rule).where(and(
     eq(p.rule.projectId, projectId), eq(p.rule.programId, programId),
@@ -147,13 +150,36 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
   const eventId = randomUUID();
   await tx.insert(p.event).values({ ...facts, id: eventId, mode: "classic", definitionId: selected.id,
     referralId, codeId: referral?.codeId, businessKey, occurredAt: receivedAt,
-    ruleSnapshot: input.transport === "api" ? { ...snapshot, inputTimestamp: input.timestamp } : snapshot });
+    ruleSnapshot: input.transport === "api" && input.timestamp ? { ...snapshot, inputTimestamp: input.timestamp } : snapshot });
   if (order && businessKey) await tx.insert(p.purchase).values({
     id: randomUUID(), projectId, eventId, mode: "classic", programId, buyerId: participantId,
     sourceNamespaceId: order.sourceNamespaceId, resourceType: "order", externalResourceId: businessKey,
     currency: input.transport === "api" ? input.currency : null,
   });
   return eventId;
+}
+
+async function bindSignup(tx: Transaction, projectId: string, code: typeof p.code.$inferSelect,
+  externalId: string, name?: string, email?: string): Promise<Referral> {
+  // Code ownership is immutable. Recheck the mutable flag under R3 before binding.
+  await lockCodeOwners(tx, projectId, [code.participantId]);
+  const [locked] = await tx.select({ active: p.code.isActive }).from(p.code)
+    .where(and(eq(p.code.projectId, projectId), eq(p.code.id, code.id))).for("share");
+  if (!locked?.active) fail("forbidden", "Invalid referral code.");
+  const referral = { id: randomUUID(), externalId, programId: code.programId, codeId: code.id, referrerId: code.participantId };
+  await tx.insert(p.referral).values({ ...referral, projectId, appliedCode: code.code, name, email });
+  return referral;
+}
+
+// Widget intake has already locked and created the first subject. It always
+// knows the program, including on B, and has no client event timestamp.
+export async function recordWidgetSignup(tx: Transaction, profile: "direct" | "partner",
+  participant: Participant, code: typeof p.code.$inferSelect, contact: { name?: string; email?: string }) {
+  const { projectId, externalId } = participant;
+  const policy = await policyFor(tx, projectId);
+  const referral = await bindSignup(tx, projectId, code, externalId, contact.name, contact.email);
+  return record(tx, policy, { transport: "api", profile, eventType: "signup", programId: code.programId,
+    participant, referrals: [referral], metadata: { schemaVersion: 1, source: "auto", reason: "Widget initialization with referral code" } });
 }
 
 async function signup(tx: Transaction, principal: Principal, policy: Policy, profile: "direct" | "partner", body: ClassicSignup) {
@@ -180,17 +206,7 @@ async function signup(tx: Transaction, principal: Principal, policy: Policy, pro
     await tx.insert(p.identity).values({ projectId, participantId: participant.id, kind, externalId, origin: "classic" });
     if (name !== undefined || email !== undefined) await updateParticipantProfile(tx, projectId, participant.id, { name, email });
   }
-  const referrals: Referral[] = [];
-  if (code) {
-    // Code ownership is immutable. Recheck the mutable flag under R3 before binding.
-    await lockCodeOwners(tx, projectId, [code.participantId]);
-    const [locked] = await tx.select({ active: p.code.isActive }).from(p.code)
-      .where(and(eq(p.code.projectId, projectId), eq(p.code.id, code.id))).for("share");
-    if (!locked?.active) fail("forbidden", "Invalid referral code.");
-    const referral = { id: randomUUID(), externalId, programId: code.programId, codeId: code.id, referrerId: code.participantId };
-    await tx.insert(p.referral).values({ ...referral, projectId, appliedCode: code.code, name, email });
-    referrals.push(referral);
-  }
+  const referrals = code ? [await bindSignup(tx, projectId, code, externalId, name, email)] : [];
   return record(tx, policy, { transport: "api", profile, eventType: "signup", timestamp: body.timestamp,
     programId: body.programId ?? (profile === "partner" ? referrals[0]?.programId : null) ?? null,
     participant, referrals, metadata: { schemaVersion: 1, source: "api" } });

@@ -106,7 +106,7 @@ export async function buildApp(options: {
   await app.register(healthRoutes);
 
   // Register OpenAPI spec route
-  await app.register(openapiRoutes);
+  await app.register(openapiRoutes, { env });
 
   await app.register(partnerRoutes, { prefix: "/tracking/v1", env });
 

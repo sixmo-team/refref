@@ -2,12 +2,17 @@ import { partnerSchema as p } from "@refref/coredb";
 import { and, eq, sql } from "drizzle-orm";
 import { apiSource, fail, type Transaction } from "../service.js";
 
+export async function lockResource(tx: Transaction, projectId: string, sourceNamespaceId: string,
+  resourceType: "order" | "invoice", id: string) {
+  const key = JSON.stringify([`partner.${resourceType}`, projectId, sourceNamespaceId, id]);
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+}
+
 /** R4, after the participant locks. All partner checkout modes use api/default.
  * The common resource PK also arbitrates a racing native purchase/adjustment. */
 export async function lockOrder(tx: Transaction, projectId: string, orderId: string) {
   const { id: sourceNamespaceId } = await apiSource(tx, projectId);
-  const key = JSON.stringify(["partner.order", projectId, sourceNamespaceId, orderId]);
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  await lockResource(tx, projectId, sourceNamespaceId, "order", orderId);
   const { resourceOwner: o, purchase: b, event: e } = p;
   const [held] = await tx.select({ purchase: b, event: e }).from(o)
     .leftJoin(b, and(eq(o.engine, "partner"), eq(b.projectId, o.projectId), eq(b.id, o.purchaseId),

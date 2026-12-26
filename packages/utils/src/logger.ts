@@ -30,7 +30,7 @@ const codes = [
   "ERR_INVALID_URL", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN",
   "EADDRINUSE", "ENOENT", "EACCES", "ENOTFOUND", "FST_ERR_VALIDATION",
   "authentication", "unavailable", "invalid", "not_found", "forbidden",
-  "environment_mismatch", "conflict", "facts_conflict", "unknown_event_type", "rate_limited",
+  "environment_mismatch", "conflict", "facts_conflict", "unknown_event_type", "rate_limited", "unavailable",
 ];
 
 /** Never serialize an exception, even at trace. A stack includes its message;

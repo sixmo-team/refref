@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { consoleContracts, type ConsoleRequest, type PartnerRewardConfig } from "@refref/api-contracts/apps/v1";
-import { partnerSchema as p } from "@refref/coredb";
+import { partnerSchema as p, schema } from "@refref/coredb";
 import { legacyWidgetDefaults } from "@refref/types";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { lockLinkProject } from "../link-destinations.js";
 import { serverNow } from "../programs.js";
 import { fail, type Transaction } from "../service.js";
 import { admin, member, project, readProgram, scope } from "./admission.js";
+import { initialDesign } from "./design.js";
 import { verifiedLandingPage } from "./landing.js";
 import { partnerEffectiveRules, partnerTermsFingerprint } from "./membership.js";
 import { freezeEconomics, periodOf, reviewOf, settingsOf } from "./program-policy.js";
@@ -38,7 +39,7 @@ export const createPartnerProgram = member(consoleContracts["partner.create"].re
       .where(eq(p.projectPolicy.projectId, projectId));
     if (!policy) fail("conflict", "This project has no partner policy.");
     const [created] = await tx.insert(programs).values({ id: randomUUID(), projectId, name, templateId,
-      mode: "classic", status: "pending_setup", config: { schemaVersion: 1, widgetConfig: legacyWidgetDefaults } })
+      mode: "classic", status: "pending_setup", config: { schemaVersion: 1 } })
       .onConflictDoNothing({ target: [programs.projectId, programs.templateId] }).returning(result);
     if (!created) fail("conflict", "This template is already in use, including archived programs.");
     return created;
@@ -49,10 +50,12 @@ export const getPartnerProgram = member(consoleContracts["partner.get"].request.
   const config = settingsOf(row.config);
   const all = await allRules(tx, input);
   const shape = consoleContracts["partner.get"].response;
+  const design = shape.shape.widgetConfig.safeParse(config.widgetConfig).data;
+  const brand = shape.shape.brandConfig.safeParse(config.brandConfig).data;
   return shape.parse({ ...stamp(row), templateId: row.templateId, name: row.name, mode: row.mode,
     serverTracking: row.serverTracking, ...reviewOf(row, all), rules: all,
-    brandConfig: shape.shape.brandConfig.safeParse(config.brandConfig).data ?? null,
-    widgetConfig: shape.shape.widgetConfig.safeParse(config.widgetConfig).data ?? null });
+    brandConfig: brand && verifiedLandingPage(brand.landingPageUrl, [brand.landingPageUrl]) ? brand : null,
+    widgetConfig: design ? { ...design, referralLink: "" } : null });
 });
 
 export const updatePartnerProgram = member(consoleContracts["partner.update"].request.extend(project), async (tx, input) => {
@@ -68,10 +71,15 @@ export const updatePartnerProgram = member(consoleContracts["partner.update"].re
   }
   const row = await lock(tx, input);
   const config = settingsOf(row.config);
+  const design = widgetConfig && settingsOf(config.widgetConfig);
   const [changed] = await tx.update(programs).set({ name, revision: row.revision + 1, updatedAt: sql`clock_timestamp()`,
-    config: { ...config, ...(brandConfig && { brandConfig }), ...(widgetConfig && { widgetConfig: {
-      ...legacyWidgetDefaults, ...settingsOf(config.widgetConfig), ...widgetConfig,
-    } }) },
+    config: { ...config,
+      ...(brandConfig && { brandConfig: { ...settingsOf(config.brandConfig), ...brandConfig } }),
+      ...(widgetConfig && design && { widgetConfig: {
+        ...legacyWidgetDefaults, ...design, ...widgetConfig,
+        ...(widgetConfig.cssVariables && { cssVariables: { ...settingsOf(design.cssVariables), ...widgetConfig.cssVariables } }),
+      } }),
+    },
   }).where(scope(projectId, programId)).returning(result);
   return changed!;
 });
@@ -124,8 +132,11 @@ export const savePartnerProgram = admin(consoleContracts["partner.configure"].re
     fail("conflict", "Reconcile invalid historical rules before changing program terms.");
   let diff: ReturnType<typeof templateChanges>;
   try {
-    const cash = input.cash === undefined && input.firstPaidOnly !== undefined && draft.rewardConfig.referrer
-      ? draft.rewardConfig.referrer : input.cash;
+    // Changing the policy can replace a live template, but never recreate a
+    // template which the merchant converted to a custom rule or retired.
+    const updateTemplate = input.cash === undefined && input.firstPaidOnly !== undefined &&
+      all.some(rule => rule.isActive && rule.origin === "template" && rule.type === "referrer_purchase_reward");
+    const cash = updateTemplate ? draft.rewardConfig.referrer : input.cash;
     diff = templateChanges(row, all, { ...input, cash, currency: draft.currency ?? undefined, firstPaidOnly: draft.firstPaidOnly });
   } catch (error) {
     if (error instanceof RangeError) fail("invalid", "Invalid reward precision.");
@@ -145,6 +156,13 @@ export const savePartnerProgram = admin(consoleContracts["partner.configure"].re
   if (retire.size) await tx.update(rules).set({ isActive: false, updatedAt: sql`clock_timestamp()` }).where(and(
     eq(rules.projectId, projectId), eq(rules.programId, programId), inArray(rules.id, diff.retire)));
   if (additions.length) await tx.insert(rules).values(additions);
+  // Only a new shell has no design. Later reward saves, including reviews
+  // of imported programs, must never regenerate a merchant's copy or colors.
+  if (row.status === "pending_setup" && config.widgetConfig == null) {
+    const [product] = await tx.select({ name: schema.project.name }).from(schema.project).where(eq(schema.project.id, projectId));
+    const color = settingsOf(config.brandConfig).primaryColor;
+    config.widgetConfig = initialDesign(product!.name, draft.rewardConfig, typeof color === "string" ? color : undefined);
+  }
   const [changed] = await tx.update(programs).set({
     revision: row.revision + 1, version: row.version + 1, updatedAt: sql`clock_timestamp()`,
     status: serverTracking ? "pending_approval" : row.status === "pending_setup" ? "active" : row.status,

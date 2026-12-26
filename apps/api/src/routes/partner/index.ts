@@ -1,5 +1,11 @@
 import { Database } from "@refref/coredb/effect";
 import { readPartnerProgram, resolveReferralCode } from "@refref/referral";
+import { partnerOfferAction, partnerOfferContracts, type PartnerOfferOperation } from "@refref/api-contracts/v1";
+import type { PartnerAction } from "@refref/types";
+import { registerPartnerWidget } from "./embed.js";
+import { classicPaths, classicProfile } from "./profile.js";
+import { readLandingContext } from "./landing-context.js";
+import { offerHandler } from "./offer.js";
 import { Effect } from "effect";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ApiEnv } from "../../env.js";
@@ -8,31 +14,31 @@ import { refused, track } from "./track.js";
 export default async function partnerRoutes(app: FastifyInstance, { env }: { env: ApiEnv }) {
   if (!env.PARTNER_ORIGIN) return;
   const partner = new URL(env.PARTNER_ORIGIN).host;
-  const direct = env.CLASSIC_API_ORIGIN && new URL(env.CLASSIC_API_ORIGIN).host;
+
   const origin = (allowClassic: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
     reply.header("cache-control", "private, no-store");
     // The gateway fixes Host. Neither browser Origin nor forwarded headers
     // choose a surface, even where Fastify trusts a proxy for client IPs.
-    const host = request.headers.host;
-    if (!host || (host !== partner && !(allowClassic && host === direct))) {
+    const profile = classicProfile(request.headers.host, env);
+    if (!profile || (!allowClassic && profile !== "partner")) {
       reply.callNotFound();
       return reply;
     }
   };
 
-  const json = (action: "classic" | "resolve") => ({
+  const json = (action: PartnerAction) => ({
     bodyLimit: 256 * 1024,
     onRequest: [
       origin(action === "classic"),
       app.authenticatePartnerKey(action),
       async (request: FastifyRequest, reply: FastifyReply) => {
         if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
-          return refused(reply, 415, "UNSUPPORTED_MEDIA_TYPE", "JSON content type required", request.headers.host === direct);
+          return refused(reply, 415, "UNSUPPORTED_MEDIA_TYPE", "JSON content type required", classicProfile(request.headers.host, env) === "direct");
       },
     ],
     errorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply) {
       // Parser failures must not expose Fastify's message, input or native details.
-      const legacy = request.headers.host === direct;
+      const legacy = classicProfile(request.headers.host, env) === "direct";
       if (error instanceof Error && "statusCode" in error && (error.statusCode === 400 || error.statusCode === 413))
         return refused(reply, error.statusCode, "INVALID_REQUEST", "Invalid request body", legacy);
       request.log.error("Partner referral request failed");
@@ -41,13 +47,19 @@ export default async function partnerRoutes(app: FastifyInstance, { env }: { env
     },
   });
 
-  app.post("/track/signup", json("classic"), track("signup", partner));
-  app.post("/track/purchase", {
+  registerPartnerWidget(app, env);
+  app.post(classicPaths.landing, json("landing:read"), readLandingContext);
+  app.post(classicPaths.adjust, json("adjust"), offerHandler("adjust"));
+  for (const action of Object.keys(partnerOfferContracts) as PartnerOfferOperation[]) {
+    app.post(classicPaths.offer(action), json(partnerOfferAction(action)), offerHandler(action));
+  }
+  app.post(classicPaths.signup, json("classic"), track("signup", partner));
+  app.post(classicPaths.purchase, {
     ...json("classic"),
     config: { frozenPurchaseHost: partner },
   }, track("purchase", partner));
 
-  app.post("/referrals/resolve", json("resolve"), async (request, reply) => Effect.runPromise(resolveReferralCode(request.partnerKey!, request.body).pipe(
+  app.post(classicPaths.resolve, json("resolve"), async (request, reply) => Effect.runPromise(resolveReferralCode(request.partnerKey!, request.body).pipe(
     Effect.provideService(Database, request.db),
     Effect.match({
       onSuccess: resolution => resolution,
@@ -68,7 +80,7 @@ export default async function partnerRoutes(app: FastifyInstance, { env }: { env
     }),
   )));
 
-  app.get<{ Params: { id: string } }>("/programs/:id", {
+  app.get<{ Params: { id: string } }>(classicPaths.program, {
     exposeHeadRoute: false,
     bodyLimit: 256 * 1024,
     onRequest: [origin(true), app.authenticatePartnerKey("classic")],
