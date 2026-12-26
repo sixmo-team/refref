@@ -1,17 +1,6 @@
+import { allowedDomain } from "../cookie-domain.js";
 import { CODE_KEY, MAX_AGE } from "./constants.js";
 import type { CookieOptions } from "./types.js";
-
-// Only the current DNS host or an explicit parent, never a sibling, IP or TLD.
-// The browser's cookie jar also enforces its public suffix list (e.g. co.uk).
-function allowedDomain(value: unknown, hostname: string): value is string {
-  if (typeof value !== "string" || value.length > 254) return false;
-  const domain = value.toLowerCase().replace(/^\./, "");
-  return (
-    (hostname === domain || hostname.endsWith(`.${domain}`)) &&
-    domain.includes(".") && !/^\d+(?:\.\d+)*$/.test(domain) &&
-    domain.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-  );
-}
 
 export class CookieManager {
   private readonly scope: string;
@@ -64,10 +53,10 @@ export class CookieManager {
     }
   }
 
-  set(code: string): number {
+  set(code: string, deferWrite: boolean): number {
     const until = this.expiresAt ?? Date.now() + this.lifetime;
     if (until <= Date.now()) this.delete();
-    else this.write(code, this.expiry);
+    else if (!deferWrite) this.write(code, this.expiry);
     return until;
   }
 

@@ -67,7 +67,7 @@ export async function loadActivity() {
   const { session, demo, activity, status, rewardsOnly } =
     widgetStore.getState();
   // Only a Program shown by init has a Rewards tab.
-  if (demo || (status !== "enrolled" && !rewardsOnly)) return;
+  if (demo || activity.state === "ended" || (status !== "enrolled" && !rewardsOnly)) return;
   update(session, {
     state: activity.loadedAt === 0 ? "loading" : activity.state,
   });
@@ -105,17 +105,17 @@ export function refreshActivity() {
 /** Loads the next page of one list and appends it. */
 export async function loadMore(list: "referrals" | "rewards") {
   const { activity, session } = widgetStore.getState();
-  const cursor =
-    list === "referrals" ? activity.referralsCursor : activity.rewardsCursor;
-  if (!cursor) return;
+  const cursorKey = list === "referrals" ? "referralsCursor" : "rewardsCursor";
+  const cursor = activity[cursorKey];
+  if (!cursor || activity.state === "ended") return;
   try {
     const page =
       list === "referrals"
         ? (await fetchPage("referrals", cursor, parseReferrals)).page
         : (await fetchPage("rewards", cursor, parseRewards)).page;
     const current = widgetStore.getState().activity;
-    // A reload of the first pages replaced the list the page continues.
-    if (current.loadedAt !== activity.loadedAt) return;
+    // A reload replaced the list, or another read already consumed the cursor.
+    if (current.loadedAt !== activity.loadedAt || current[cursorKey] !== cursor || current.state === "ended") return;
     update(
       session,
       list === "referrals"

@@ -5,7 +5,7 @@ import { extractRefcodeFromContext } from "./utils/cookie";
 
 export function refrefAnalytics(options: RefRefPluginOptions): BetterAuthPlugin {
   const { productId, programId, cookieName, customSignupTrack } = options;
-  if (!productId) throw new Error("RefRef requires a productId");
+  if (!productId?.trim()) throw new Error("RefRef requires a productId");
   const client = new RefRefAPIClient(options.apiKey, options.apiUrl);
   const id = "refref-analytics";
   return {

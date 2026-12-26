@@ -1,5 +1,5 @@
 import { env } from "node:process";
-import { isBuiltInEventType, sdkApiBase } from "@refref/types";
+import { isBuiltInEventType, referralIdentifierSchema, sdkApiBase } from "@refref/types";
 import {
   eventIntakeMember,
   identifyMember,
@@ -40,6 +40,10 @@ export class RefRefAPIError extends Error {
 }
 
 const attemptTimeoutMs = 3000;
+const receiptSchema = trackResponseSchema.extend({
+  eventId: referralIdentifierSchema,
+  participantId: referralIdentifierSchema,
+});
 // The waits before the second and the third attempt.
 const retryDelaysMs = [100, 400];
 /** No response, a server error, or a rate limit: the same call can succeed later. */
@@ -53,34 +57,29 @@ const transient = (error: unknown) =>
  * to three times, each with a 3-second timeout.
  */
 export class RefRefAPIClient {
-  private readonly apiUrl: string;
-  constructor(
-    private readonly apiKey: string,
-    apiUrl: string,
-  ) {
+  readonly #apiKey: string;
+  readonly #apiUrl: string;
+  constructor(apiKey: string, apiUrl: string) {
     if (!apiKey?.trim()) throw new TypeError("RefRef API key is required");
-    this.apiUrl = sdkApiBase(apiUrl, env.NODE_ENV === "development" || env.NODE_ENV === "test");
+    this.#apiKey = apiKey;
+    this.#apiUrl = sdkApiBase(apiUrl, env.NODE_ENV === "development" || env.NODE_ENV === "test");
   }
   private async attempt<T>(path: string, body: string, schema: z.ZodType<T>) {
     let response: Response;
     try {
-      response = await fetch(`${this.apiUrl}${path}`, {
+      response = await fetch(`${this.#apiUrl}${path}`, {
         method: "POST",
         redirect: "error",
         headers: {
           "Content-Type": "application/json",
-          "X-Api-Key": this.apiKey,
+          "X-Api-Key": this.#apiKey,
         },
         body,
         signal: AbortSignal.timeout(attemptTimeoutMs),
       });
-    } catch (error) {
-      throw new RefRefAPIError(
-        `RefRef ${path} got no response`,
-        undefined,
-        undefined,
-        { cause: error },
-      );
+    } catch {
+      // Transport errors can echo headers (including the API key).
+      throw new RefRefAPIError(`RefRef ${path} got no response`);
     }
     if (!response.ok) {
       const envelope = v1ErrorSchema.safeParse(
@@ -92,7 +91,19 @@ export class RefRefAPIClient {
         envelope?.error.code,
       );
     }
-    return schema.parse(await response.json());
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch (error) {
+      // Headers can arrive before a timeout or disconnect. A complete but
+      // malformed response, unlike a lost body, is not a transient failure.
+      if (!(error instanceof SyntaxError))
+        throw new RefRefAPIError(`RefRef ${path} got no complete response`);
+    }
+    const result = schema.safeParse(data);
+    if (!result.success)
+      throw new RefRefAPIError(`Invalid RefRef ${path} response`, response.status);
+    return result.data;
   }
   private async post<T>(
     path: string,
@@ -115,7 +126,7 @@ export class RefRefAPIClient {
     return this.post(
       "/v1/track/events",
       eventIntakeMember(body).parse(body),
-      trackResponseSchema,
+      receiptSchema,
     );
   }
   trackSignup(payload: SignupIntake) {

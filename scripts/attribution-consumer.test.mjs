@@ -66,8 +66,7 @@ async function consume(dir, specifier, classic) {
     attribution.getCode();`;
   await writeFile(join(dir, "consumer.mts"), `import attribution from '${specifier}';${usage}`);
   await writeFile(join(dir, "consumer.cts"), `import attribution = require('${specifier}');${usage}`);
-  const ts = join(source, "node_modules/typescript");
-  execFileSync(process.execPath, [join(ts, (await manifest(ts)).bin.tsc), "--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext", "consumer.mts", "consumer.cts"], { cwd: dir, stdio: "inherit" });
+  execFileSync(join(source, "node_modules/.bin/tsc"), ["--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext", "consumer.mts", "consumer.cts"], { cwd: dir, stdio: "inherit" });
 
   // Each consumer loads the real packed entry with a fresh DOM. The DOM harness
   // belongs to the test, not to the package or the consumer's module graph.
@@ -143,7 +142,7 @@ async function body(req) {
 
 test("mixed UMD: first owner, duplicate loads and final parser configuration", async (t) => {
   const { chromium } = createRequire(join(root, "apps/api/package.json"))("playwright");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
   t.after(() => browser.close());
   const classic = await readFile(join(source, "dist/classic/attribution-script.umd.js"));
   const native = await readFile(join(source, "dist/attribution-script.umd.js"));
@@ -202,9 +201,47 @@ test("mixed UMD: first owner, duplicate loads and final parser configuration", a
   }
 });
 
+test("Attribution ownership and consent through a real submission", async (t) => {
+  const { chromium } = createRequire(join(root, "apps/api/package.json"))("playwright");
+  const browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
+  t.after(() => browser.close());
+  const bundle = await readFile(join(source, "dist/classic/attribution-script.umd.js"));
+  const submissions = [];
+  const origin = await listen(t, async (req, res) => {
+    if (req.url === "/classic.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle);
+    if (req.method === "POST") {
+      submissions.push(new URLSearchParams(await body(req)).getAll("refcode"));
+      return res.writeHead(204).end();
+    }
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
+      <script src="/classic.js" data-refref-consent="false" data-cookie-options='{"Max-Age":60}'></script>
+      <form method="post" action="/submit" data-refref><input type="hidden" name="refcode" value="merchant"></form>`);
+  });
+  const page = await browser.newPage({ serviceWorkers: "block" });
+  await page.clock.install();
+  await page.goto(`${origin}/?refcode=fresh`);
+  async function submit() {
+    const response = page.waitForResponse(`${origin}/submit`);
+    await page.evaluate(() => document.forms[0].submit());
+    await response;
+  }
+  await submit();
+  for (const granted of [true, false, true]) {
+    await page.evaluate(value => window.RefRefAttribution.setConsent(value), granted);
+    await submit();
+  }
+  await page.clock.fastForward(61_000);
+  await page.evaluate(() => {
+    window.RefRefAttribution.teardown();
+    window.RefRefAttribution.restart();
+  });
+  await submit();
+  assert.deepEqual(submissions, [["merchant"], ["fresh"], ["merchant"], ["fresh"], ["merchant"]]);
+});
+
 test("formExtensions: parser-loaded UMD, real Chromium submission and last-moment destination change", async (t) => {
   const { chromium } = createRequire(join(root, "apps/api/package.json"))("playwright");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
   t.after(() => browser.close());
   const context = await browser.newContext({ serviceWorkers: "block" });
   const bundle = await readFile(join(source, "dist/classic/attribution-script.umd.js"));

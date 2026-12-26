@@ -7,12 +7,14 @@ export function extractRefcodeFromRequest(
   request: CookieRequest | CookieHeaders,
   cookieName = "refref-refcode",
 ): string | undefined {
-  const headers = "headers" in request ? request.headers : request;
-  if (!headers || typeof headers === "string") return undefined;
+  // A raw header map may itself contain a header named "headers".
+  const headers = "headers" in request && typeof request.headers !== "string"
+    ? request.headers : request;
+  if (!headers) return undefined;
   const value = headers instanceof Headers
     ? headers.get("cookie")
     : Object.entries(headers).find(([key]) => key.toLowerCase() === "cookie")?.[1];
-  return value ? parseCookies(value).get(cookieName) || undefined : undefined;
+  return typeof value === "string" && value ? parseCookies(value).get(cookieName) || undefined : undefined;
 }
 
 /** A direct Better Auth server call can have effective headers but no Request. */

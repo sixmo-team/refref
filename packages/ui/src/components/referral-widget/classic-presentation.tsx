@@ -8,8 +8,8 @@ import { widgetThemeStyle } from "@refref/ui/lib/widget-theme";
 import {
   ReferralWidgetPresentation,
   type WidgetDisplayConfig,
-} from "./referral-widget-presentation";
-import { widgetImageUrl } from "./referral-widget-panel";
+} from "./referral-widget-presentation.js";
+import { widgetImageUrl } from "./referral-widget-panel.js";
 
 type Channel = keyof LegacyWidgetConfig["enabledPlatforms"];
 

@@ -11,6 +11,7 @@ describe("classic signup attribution", () => {
       expect(extractRefcodeFromRequest(source)).toBe("fresh");
       expect(extractRefcodeFromRequest(source, "refref_refcode")).toBe("old2");
     }
+    expect(extractRefcodeFromRequest({ headers: "unrelated", cookie })).toBe("fresh");
     expect(extractRefcodeFromContext({ request })).toBe("fresh");
     expect(extractRefcodeFromContext({ headers }, "refref_refcode")).toBe("old2");
     expect(extractRefcodeFromContext({ headers: { Cookie: "campaign=abc%2520" } }, "campaign")).toBe("abc%20");

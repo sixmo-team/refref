@@ -107,6 +107,9 @@ async function sdkBoundaries(t, { legacyCjs, legacyEsm, nativeCjs, nativeEsm }) 
   for (const sdk of [legacyCjs, legacyEsm, nativeCjs, nativeEsm]) {
     assert.throws(() => new sdk.RefRefAPIClient(apiKey));
     assert.throws(() => new sdk.RefRefAPIClient(apiKey, `${first.origin}/?token=key`));
+    const client = new sdk.RefRefAPIClient(apiKey, first.origin);
+    assert.ok(!inspect(client).includes(apiKey) && !JSON.stringify(client).includes(apiKey),
+      "SDK diagnostic or serialization exposed the API key");
   }
   const direct = new legacyCjs.RefRefAPIClient(apiKey, first.origin);
   const classic = new legacyEsm.RefRefAPIClient(apiKey, `${first.origin}/tracking/`);
@@ -168,6 +171,12 @@ async function sdkBoundaries(t, { legacyCjs, legacyEsm, nativeCjs, nativeEsm }) 
   const sale = first.calls.pop();
   assert.equal(sale.path, "/v1/track/events");
   assert.deepEqual(JSON.parse(sale.body), { ...purchase, type: "purchase" });
+  for (const json of [{ ...nativeOK, success: false }, { ...nativeOK, eventId: "" }, { message: "private-body" }]) {
+    first.reply = () => ({ json });
+    await assert.rejects(esm.trackPurchase(purchase), error =>
+      error instanceof nativeEsm.RefRefAPIError && error.status === 200 && !inspect(error).includes("private-body"));
+    assert.deepEqual(first.calls.splice(0).map(call => call.path), ["/v1/track/events"]);
+  }
   const fact = { projectId: "shop", participant, type: "custom_joined", occurredAt: timestamp, sourceEventId: "joined:buyer" };
   let attempt = 0;
   first.reply = () => ++attempt === 1 ? { status: 503, json: {} } : { json: nativeOK };

@@ -142,7 +142,7 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
   if (
     !options.apiKey ||
     !options.apiUrl ||
-    !options.projectId ||
+    !options.projectId?.trim() ||
     typeof options.resolveSignup !== "function"
   )
     throw new Error(

@@ -7,7 +7,7 @@ import {
   type WidgetBrand,
   allowedDestination,
 } from "@refref/types";
-import type { WidgetDisplayConfig } from "./referral-widget-presentation";
+import type { WidgetDisplayConfig } from "./referral-widget-presentation.js";
 import {
   HowItWorks,
   hasHowItWorks,
@@ -59,10 +59,21 @@ export interface ReferralWidgetPanelProps {
 /** The badge link. It names only that the visit came from a Widget badge. */
 const badgeHref = "https://refref.ai/?utm_source=widget&utm_medium=badge";
 
+// The UI package also typechecks without a Vite host. Keep import.meta.env
+// intact below so the embedding build substitutes its installation origin.
+declare global {
+  interface ImportMetaEnv {
+    readonly VITE_ASSETS_URL?: string;
+  }
+  interface ImportMeta {
+    readonly env: ImportMetaEnv;
+  }
+}
+
 /** Only the operator's build-time asset origin may load an image. The
  * embedding document's host and URLs received in init grant no permission. */
 export function widgetImageUrl(candidate: string | null): string | null {
-  const origin = (import.meta as ImportMeta & { env: { VITE_ASSETS_URL?: string } }).env.VITE_ASSETS_URL;
+  const origin = import.meta.env.VITE_ASSETS_URL;
   if (!origin || !candidate || !URL.canParse(origin) || new URL(origin).origin !== origin ||
       !/^https:\/\//.test(origin) || /[\\\s]/.test(candidate)) return null;
   return allowedDestination(candidate, [origin]);

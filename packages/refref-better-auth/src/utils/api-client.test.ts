@@ -129,6 +129,31 @@ describe("canonical API client", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it("retries an interrupted success body with the original fact", async () => {
+    const interrupted = new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("disconnected")); },
+    }));
+    const fetcher = stub(interrupted, json(tracked));
+    await expect(client().trackSignup(fact)).resolves.toEqual(tracked);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(sentBody(fetcher)).toEqual({ ...fact, type: "signup" });
+    expect(fetcher.mock.calls[1]?.[1].body).toBe(fetcher.mock.calls[0]?.[1].body);
+  });
+
+  it.each([
+    "private-upstream-body",
+    JSON.stringify({ ...tracked, success: false }),
+    JSON.stringify({ ...tracked, eventId: " " }),
+    JSON.stringify({ ...tracked, participantId: "" }),
+  ])("rejects malformed success receipts without retrying or exposing the body: %s", async (body) => {
+    const fetcher = stub(new Response(body));
+    const error = await client().trackSignup(fact).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RefRefAPIError);
+    expect(error).toMatchObject({ status: 200 });
+    expect(String(error)).not.toContain("private-upstream-body");
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("tries a call again after no response or a server error", async () => {
     const fetcher = stub(
       new TypeError("fetch failed"),

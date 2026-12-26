@@ -96,9 +96,10 @@ export async function packedSDKs(t) {
     new U.RefRefAPIClient(config.apiKey);
   `;
   for (const ext of ["mts", "cts"]) await writeFile(join(dir, `consumer.${ext}`), consumer);
-  const compiler = join(classicDir, "node_modules/typescript");
-  execFileSync(process.execPath, [join(compiler, (await manifest(compiler)).bin.tsc),
+  execFileSync(join(classicDir, "node_modules/.bin/tsc"), [
     "--noEmit", "--strict", "--module", "NodeNext", "--target", "ES2022", "--types", "node",
+    // The Better Auth database union imports bun:sqlite, not Bun's runtime globals.
+    join(classicDir, "node_modules/bun-types/sqlite.d.ts"),
     "consumer.mts", "consumer.cts"], { cwd: dir, stdio: "inherit" });
   const loader = join(dir, "consumer.mjs");
   await writeFile(loader, `

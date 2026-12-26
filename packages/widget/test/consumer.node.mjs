@@ -87,8 +87,7 @@ async function consume(t, dir, specifier, classic) {
       // @ts-expect-error a different protocol cannot be initialized here
       api.init(${classic ? "{token:'wrong'}" : "{productId:'s',participantId:'wrong'}"});
     }`;
-  const ts = join(source, "node_modules/typescript");
-  const tsc = join(ts, (await readJson(join(ts, "package.json"))).bin.tsc);
+  const tsc = join(source, "node_modules/.bin/tsc");
   const env = { ...process.env, NODE_OPTIONS: "", NODE_PATH: "" };
   const shop = await listen(t);
   const api = await listen(t);
@@ -97,7 +96,7 @@ async function consume(t, dir, specifier, classic) {
   for (const esm of [false, true]) {
     const file = esm ? "usage.mts" : "usage.cts";
     await writeFile(join(dir, file), usage);
-    execFileSync(process.execPath, [tsc, "--strict", "--noEmit", "--module", "NodeNext", "--target", "ES2022", "--noUncheckedSideEffectImports", file], { cwd: dir, env, stdio: "inherit" });
+    execFileSync(tsc, ["--strict", "--noEmit", "--module", "NodeNext", "--target", "ES2022", "--noUncheckedSideEffectImports", file], { cwd: dir, env, stdio: "inherit" });
     const loader = esm ? `import { createRequire } from 'node:module'; const load = createRequire(import.meta.url);` : "const load = require;";
     const entry = esm
       ? `assert.ok(import.meta.resolve('${specifier}').endsWith('.es.js')); await import('${specifier}');`
@@ -170,7 +169,7 @@ const design = {
 
 test("browser profiles: real UMD, old queue, corners, shared shadow panel, no redirect or foreign owner", async (t) => {
   const { chromium } = createRequire(join(source, "../../apps/api/package.json"))("playwright");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
   t.after(() => browser.close());
   const readBundle = async (file) => {
     const bytes = await readFile(join(source, "dist", file));

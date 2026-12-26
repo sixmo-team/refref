@@ -41,6 +41,19 @@ function install(queue: RefRefCommand[]) {
   let host: HTMLDivElement | undefined;
   let root: Root | undefined;
 
+  // A later parser-inserted attribution script can deny consent. Deferred
+  // scripts run at "interactive", before DOMContentLoaded, not at "loading".
+  let parsing: Promise<void> | undefined;
+  if (document.readyState === "loading" || (document.readyState === "interactive" &&
+      script instanceof HTMLScriptElement && script.defer && !script.async)) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    parsing = promise;
+    document.addEventListener("DOMContentLoaded", () => {
+      parsing = undefined;
+      resolve();
+    }, { once: true });
+  }
+
   function render() {
     if (!config.referralLink || !document.body || !Object.is(Reflect.get(window, "RefRef"), api)) return;
     if (!root) {
@@ -79,6 +92,10 @@ function install(queue: RefRefCommand[]) {
       const attempt: Attempt = {};
       current = attempt;
       try {
+        if (parsing) {
+          await parsing;
+          if (current !== attempt) return;
+        }
         const refcode = attributionCode();
         const response = await fetch(`${base}/v1/widget/init`, {
           ...privateRequest,

@@ -87,6 +87,24 @@ it("uses only the flat response, query first and a local participant, even with 
   expect(api().getConfig().productName).toBe("Чай");
 });
 
+it("respects the live attribution owner on each init even if the URL and cookie are still present", async () => {
+  history.replaceState(null, "", "/?refcode=fresh");
+  document.cookie = "refref-refcode=stale";
+  let code: string | undefined;
+  Reflect.set(window, "RefRefAttribution", { getCode: () => code });
+  const bodies: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, request: RequestInit) => {
+    bodies.push(JSON.parse(String(request.body)));
+    return ok(config);
+  });
+  try {
+    for (code of [undefined, "granted", undefined]) await act(() => api().init(init));
+    expect(bodies).toEqual([{ productId: "store" }, { productId: "store", refcode: "granted" }, { productId: "store" }]);
+  } finally {
+    Reflect.deleteProperty(window, "RefRefAttribution");
+  }
+});
+
 it("opens the classic portal only after asynchronous configuration and keeps queued edits for that init", async () => {
   const request = Promise.withResolvers<Response>();
   vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(request.promise).mockResolvedValueOnce(ok(config)));

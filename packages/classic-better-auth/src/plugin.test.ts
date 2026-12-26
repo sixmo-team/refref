@@ -112,6 +112,7 @@ it("rejects missing plugin key or product before tracking", () => {
   expect(() => refrefAnalytics({ apiUrl: options.apiUrl, productId: "shop" })).toThrow();
   // @ts-expect-error JavaScript callers may omit the product.
   expect(() => refrefAnalytics({ apiUrl: options.apiUrl, apiKey: options.apiKey })).toThrow();
+  expect(() => refrefAnalytics({ ...options, productId: " " })).toThrow();
 });
 
 it("fails locally for a missing API destination, even with a custom callback", () => {

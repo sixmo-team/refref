@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 beforeEach(() => {
@@ -135,6 +136,50 @@ describe("loadActivity", () => {
         rewards: [reward],
       },
     });
+  });
+
+  it("refreshes both concurrent reads once, including a late 401 for the original token", async () => {
+    for (const late of [false, true]) {
+      const { widgetStore, loadActivity } = await loaded();
+      const getToken = vi.fn(async () => "rotated");
+      widgetStore.setState({ token: "expired", getToken });
+      const requests: string[] = [];
+      const { promise: retried, resolve: release } = Promise.withResolvers<void>();
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        const bearer = new Headers(init.headers).get("authorization")!;
+        requests.push(`${new URL(url).pathname}:${bearer}`);
+        if (bearer === "Bearer expired") {
+          if (late && url.endsWith("/rewards")) await retried;
+          return new Response(null, { status: 401 });
+        }
+        release();
+        return ok({ items: [], nextCursor: null, summary: null });
+      });
+      await loadActivity();
+      expect(getToken).toHaveBeenCalledOnce();
+      expect(requests).toEqual([
+        "/v1/widget/referrals:Bearer expired", "/v1/widget/rewards:Bearer expired",
+        "/v1/widget/referrals:Bearer rotated", "/v1/widget/rewards:Bearer rotated",
+      ]);
+      expect(widgetStore.getState().activity.state).toBe("ready");
+    }
+  });
+
+  it("does not let pagination revive an ended session or append an already consumed cursor", async () => {
+    const { widgetStore, loadMore } = await loaded();
+    widgetStore.setState(({ activity }) => ({ activity: { ...activity, rewardsCursor: "first" } }));
+    const send = vi.fn().mockResolvedValue(ok({ items: [reward], nextCursor: "next", summary }));
+    vi.stubGlobal("fetch", send);
+    await Promise.all([loadMore("rewards"), loadMore("rewards")]);
+    expect(widgetStore.getState().activity.rewards).toEqual([reward]);
+    const getToken = vi.fn(async () => "refreshed");
+    widgetStore.setState({ getToken });
+    send.mockClear().mockResolvedValue(new Response(null, { status: 401 }));
+    await loadMore("rewards");
+    expect(widgetStore.getState().activity.state).toBe("ended");
+    await loadMore("rewards");
+    expect(getToken).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it("does not follow a pagination redirect or append its response", async () => {

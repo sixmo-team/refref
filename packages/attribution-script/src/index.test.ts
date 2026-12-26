@@ -16,7 +16,7 @@ const sent = (fetcher: { mock: { calls: Parameters<Fetch>[] } }) =>
  * public suffix as a browser does. */
 declare const jsdom: {
   reconfigure(options: { url: string }): void;
-  cookieJar: { getCookieStringSync(url: string): string };
+  cookieJar: { getCookieStringSync(url: string): string; removeAllCookiesSync(): void };
 };
 
 let cookieWrites: string[];
@@ -43,6 +43,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   Reflect.deleteProperty(window, "RefRefAttribution");
+  jsdom.cookieJar.removeAllCookiesSync();
   jsdom.reconfigure({ url: "http://localhost:3000/" });
 });
 /** Loads the script as a script tag with these data attributes would. */
@@ -75,7 +76,8 @@ describe("handoff exchange with RefRef", () => {
     expect(window.location.href).toMatch(/\/signup\?keep=1#f$/);
   });
   it("presents the handle that the browser holds and writes the cookie domain", async () => {
-    document.cookie = "refref_handle=hdl_held; Path=/";
+    jsdom.reconfigure({ url: "https://shop.example.test/?refref_handoff=signed-token" });
+    document.cookie = "refref_handle=hdl_held; Path=/; Domain=example.test";
     const fetcher = vi.fn<Fetch>().mockResolvedValue(handled("hdl_held"));
     vi.stubGlobal("fetch", fetcher);
     await (await load({ cookieDomain: "example.test" })).capture();
@@ -83,6 +85,7 @@ describe("handoff exchange with RefRef", () => {
       { handoffToken: "signed-token", handle: "hdl_held" },
     ]);
     expect(cookieWrites.at(-1)).toMatch(/; Domain=example\.test$/);
+    expect(jsdom.cookieJar.getCookieStringSync("https://app.example.test/")).toBe("refref_handle=hdl_held");
   });
   it("shares the handle with every subdomain of the registrable domain", async () => {
     jsdom.reconfigure({
@@ -96,6 +99,46 @@ describe("handoff exchange with RefRef", () => {
       "refref_handle=hdl_1",
     );
   });
+  it.each(["sibling.example.org", "example.org; SameSite=None", "example.org\n"])(
+    "does not accept an unrelated or malformed cookie domain %j", async (cookieDomain) => {
+      jsdom.reconfigure({ url: "https://shop.example.org/?refref_handoff=t" });
+      vi.stubGlobal("fetch", vi.fn<Fetch>().mockResolvedValue(handled("hdl_local")));
+      await (await load({ cookieDomain })).capture();
+      expect(cookieWrites.at(-1)).toBe("refref_handle=hdl_local; Path=/; Max-Age=7776000; SameSite=Lax; Secure");
+      expect(document.cookie).toBe("refref_handle=hdl_local");
+      expect(jsdom.cookieJar.getCookieStringSync("https://sibling.example.org/")).toBe("");
+    },
+  );
+
+  it.each(["bad%20cookie", "truncated=handle", "x".repeat(513)])(
+    "does not let a malformed cookie consume a valid handoff: %s", async (value) => {
+      document.cookie = `refref_handle=${value}; Path=/`;
+      const fetcher = vi.fn<Fetch>().mockResolvedValue(handled("hdl_new"));
+      vi.stubGlobal("fetch", fetcher);
+      await (await load()).capture();
+      expect(sent(fetcher)).toEqual([{ handoffToken: "signed-token" }]);
+      expect(document.cookie).toContain("refref_handle=hdl_new");
+    },
+  );
+
+  it("removes only the processed handoff when the next one is rate limited", async () => {
+    // Start on a clean page so auto-capture cannot race the explicit SPA capture.
+    window.history.replaceState({}, "", "/?keep=1");
+    const fetcher = vi.fn<Fetch>().mockResolvedValueOnce(answer(400)).mockResolvedValueOnce(answer(429));
+    vi.stubGlobal("fetch", fetcher);
+    const api = await load();
+    window.history.replaceState({}, "", "/?refref_handoff=old&refref_handoff=new&keep=1");
+    await api.capture();
+    expect(sent(fetcher)).toEqual([{ handoffToken: "old" }, { handoffToken: "new" }]);
+    expect(window.location.search).toBe("?refref_handoff=new&keep=1");
+
+    fetcher.mockResolvedValue(handled("hdl_retry"));
+    await api.capture();
+    expect(sent(fetcher)).toEqual([{ handoffToken: "old" }, { handoffToken: "new" }, { handoffToken: "new" }]);
+    expect(window.location.search).toBe("?keep=1");
+    expect(document.cookie).toContain("refref_handle=hdl_retry");
+  });
+
   it("sends no request and writes no cookie without a handoff", async () => {
     window.history.replaceState({}, "", "/?refcode=untrusted");
     const fetcher = vi.fn();
@@ -132,6 +175,7 @@ describe("handoff exchange with RefRef", () => {
     ["a server error", () => Promise.resolve(answer(503))],
     ["a redirect", () => Promise.resolve(answer(307))],
     ["an empty handle", () => Promise.resolve(handled(""))],
+    ["an oversized handle", () => Promise.resolve(handled("x".repeat(513)))],
     ["a rate limit", () => Promise.resolve(answer(429))],
     ["a network failure", () => Promise.reject(new TypeError("offline"))],
   ])(
@@ -312,6 +356,39 @@ describe("mobile apps", () => {
     const { replace, fetcher } = await arrive(agents.android, respond());
     expect(fetcher).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
+    expect(interstitial()).toBeNull();
+  });
+
+  it.each([
+    { androidRedirect: "false" }, { playPackageName: "bad package" },
+  ])("requires real Android consent and a valid store package: %j", async (changes) => {
+    const { replace } = await arrive(agents.android, respond(changes));
+    expect(replace).not.toHaveBeenCalled();
+    expect(document.cookie).toContain("refref_handle=hdl_phone");
+  });
+
+  it.each([{ iosInterstitial: "false" }, { appStoreId: "123?track=yes" }])(
+    "requires real iOS consent and a valid store identifier: %j", async (changes) => {
+      await arrive(agents.iPhone, respond(changes));
+      expect(interstitial()).toBeNull();
+    },
+  );
+
+  it("dismisses a stale invitation when a newer handoff is refused", async () => {
+    const { api, fetcher } = await arrive(agents.iPhone, respond());
+    expect(interstitial()).not.toBeNull();
+    window.history.replaceState({}, "", "/?refref_handoff=another");
+    fetcher.mockResolvedValueOnce(answer(403));
+    await api.capture();
+    expect(interstitial()).toBeNull();
+  });
+
+  it("does not open the store after a pending copy if the user chose to stay", async () => {
+    const { assign } = await arrive(agents.iPhone, respond());
+    button("Open the App Store").click();
+    button("Continue on the website").click();
+    await Promise.resolve();
+    expect(assign).not.toHaveBeenCalled();
     expect(interstitial()).toBeNull();
   });
 

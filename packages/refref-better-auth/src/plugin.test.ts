@@ -179,6 +179,7 @@ describe("configuration", () => {
       refrefAnalytics({ ...valid, resolveSignup: undefined! }),
     ).toThrow("participant resolver");
     expect(() => refrefAnalytics({ ...valid, apiUrl: "" })).toThrow("apiUrl");
+    expect(() => refrefAnalytics({ ...valid, projectId: " " })).toThrow("projectId");
     expect(refrefAnalytics(valid).id).toBe("refref-analytics");
   });
 });

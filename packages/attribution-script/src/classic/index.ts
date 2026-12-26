@@ -78,7 +78,7 @@ function createAttribution(): Attribution {
 
   function persist(value: string) {
     window.clearTimeout(timer);
-    expiresAt = cookies.set(value);
+    expiresAt = cookies.set(value, parsing);
     expire();
   }
 
@@ -89,7 +89,8 @@ function createAttribution(): Attribution {
     mode = autoAttachMode();
     const options = lastAttribute("data-cookie-options");
     if (options !== initialOptions) cookies = new CookieManager(cookieOptions(options));
-    if (code) persist(code);
+    const current = getCode();
+    if (current) persist(current);
     if (observing) rescan();
   }
 
@@ -100,7 +101,7 @@ function createAttribution(): Attribution {
     lastQuery = query;
     if (next) {
       code = next;
-      if (!parsing) persist(next);
+      persist(next);
     }
     const current = getCode();
     if (!current) return;
@@ -121,7 +122,9 @@ function createAttribution(): Attribution {
 
   function restart() {
     if (host?.RefRefAttribution !== RefRefAttribution) return;
-    if (!active) lastQuery = undefined;
+    // A restart is not a new click. Once this arrival has expired, only
+    // a different query can replace it, even after consent is re-granted.
+    if (!active && Date.now() < expiresAt) lastQuery = undefined;
     if (parsing) document.addEventListener("DOMContentLoaded", ready, { once: true });
     active = true;
     observing = true;
@@ -148,7 +151,7 @@ function createAttribution(): Attribution {
       if (host?.RefRefAttribution !== RefRefAttribution || permitted === granted) return;
       permitted = granted === true;
       if (permitted) {
-        lastQuery = undefined;
+        if (Date.now() < expiresAt) lastQuery = undefined;
         rescan();
       } else {
         clear();

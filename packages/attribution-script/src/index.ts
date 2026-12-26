@@ -1,3 +1,5 @@
+import { allowedDomain } from "./cookie-domain.js";
+
 /**
  * The landing script: it exchanges the handoff of a referral click with
  * RefRef for the browser's handle, and keeps the handle ID in a first-party
@@ -5,6 +7,7 @@
  * the arrival to the store of the Project's app with the handle.
  */
 const cookieName = "refref_handle";
+const handlePattern = /^[A-Za-z0-9_-]{1,512}$/;
 const probeName = "refref_probe";
 const cookieMaxAge = 90 * 24 * 60 * 60;
 // `document.currentScript` names the loading script only while it runs.
@@ -60,9 +63,10 @@ const handoff = () =>
   new URL(window.location.href).searchParams.get("refref_handoff");
 
 function readCookie(name: string): string | undefined {
+  const prefix = `${name}=`;
   for (const pair of document.cookie.split(";")) {
-    const [key, value] = pair.trim().split("=");
-    if (key === name && value) return value;
+    const item = pair.trim();
+    if (item.startsWith(prefix)) return item.slice(prefix.length) || undefined;
   }
   return undefined;
 }
@@ -74,7 +78,9 @@ function readCookie(name: string): string | undefined {
  * the registrable domain. `localhost` stays host-only.
  */
 function registrableDomain(): string | undefined {
-  const labels = window.location.hostname.split(".");
+  const hostname = window.location.hostname;
+  if (!allowedDomain(hostname, hostname)) return;
+  const labels = hostname.split(".");
   for (let start = labels.length - 2; start >= 0; start--) {
     const domain = labels.slice(start).join(".");
     document.cookie = `${probeName}=1; Path=/; Domain=${domain}`;
@@ -87,7 +93,9 @@ function registrableDomain(): string | undefined {
 }
 
 function writeHandle(handle: string) {
-  const domain = cookieDomain ?? registrableDomain();
+  const domain = cookieDomain === undefined
+    ? registrableDomain()
+    : allowedDomain(cookieDomain, window.location.hostname) ? cookieDomain : undefined;
   // A handle ID has only URL-safe characters, so the cookie value is the ID.
   document.cookie = [
     `${cookieName}=${handle}`,
@@ -103,13 +111,17 @@ function removeHandoff(handoffToken: string) {
   // SPA navigation can replace the arrival while a request is in flight.
   if (handoff() !== handoffToken) return;
   const clean = new URL(window.location.href);
-  clean.searchParams.delete("refref_handoff");
+  clean.searchParams.delete("refref_handoff", handoffToken);
   window.history.replaceState(window.history.state, "", clean);
 }
 
 /** Exchanges one handoff. A failure that a retry can fix keeps the handoff in the URL. */
 async function exchange(handoffToken: string) {
-  const handle = readCookie(cookieName);
+  // A newer arrival, even a refused one, supersedes the last store invitation.
+  arrival = undefined;
+  closeInterstitial?.();
+  const stored = readCookie(cookieName);
+  const handle = stored && handlePattern.test(stored) ? stored : undefined;
   const response = await fetch(`${apiUrl}/v1/capture`, {
     method: "POST",
     credentials: "omit",
@@ -123,10 +135,10 @@ async function exchange(handoffToken: string) {
       handle?: unknown;
       app?: App;
     };
-    if (typeof handle !== "string" || !/^[A-Za-z0-9_-]+$/.test(handle))
+    if (typeof handle !== "string" || !handlePattern.test(handle))
       throw new Error("Referral capture returned no handle.");
     writeHandle(handle);
-    arrival = app && { handle, app };
+    if (app && handoff() === handoffToken) arrival = { handle, app };
   } else if (response.status < 400 || response.status >= 500 || response.status === 429) {
     throw new Error("Referral capture failed. A later capture retries it.");
   }
@@ -149,8 +161,9 @@ function underLock(work: () => Promise<void>) {
 }
 
 /** A script tag value that matches the pattern, else undefined. */
-function override(value: string | undefined, pattern: RegExp) {
-  const trimmed = value?.trim();
+function override(value: unknown, pattern: RegExp) {
+  if (typeof value !== "string") return;
+  const trimmed = value.trim();
   return trimmed && trimmed.length <= 255 && pattern.test(trimmed)
     ? trimmed
     : undefined;
@@ -352,7 +365,7 @@ function showInterstitial(handle: string, appStoreId: string, app: App) {
   };
   primary.addEventListener("click", () => {
     const store = () => {
-      window.location.assign(`https://apps.apple.com/app/id${appStoreId}`);
+      if (host.isConnected) window.location.assign(`https://apps.apple.com/app/id${appStoreId}`);
     };
     const link = `${window.location.origin}/?refref_handle=${encodeURIComponent(handle)}`;
     try {
@@ -382,14 +395,14 @@ function openApp() {
   const { handle, app } = found;
   try {
     const platform = phone();
-    if (platform === "android" && app.androidRedirect) {
-      const pkg = playPackageOverride ?? app.playPackageName;
+    if (platform === "android" && app.androidRedirect === true) {
+      const pkg = playPackageOverride ?? override(app.playPackageName, androidPackageNamePattern);
       if (pkg)
         window.location.replace(
           `https://play.google.com/store/apps/details?id=${encodeURIComponent(pkg)}&referrer=${encodeURIComponent(`refref_handle=${handle}`)}`,
         );
-    } else if (platform === "ios" && app.iosInterstitial) {
-      const id = appStoreIdOverride ?? app.appStoreId;
+    } else if (platform === "ios" && app.iosInterstitial === true) {
+      const id = appStoreIdOverride ?? override(app.appStoreId, appStoreIdPattern);
       if (id) showInterstitial(handle, id, app);
     }
   } catch {

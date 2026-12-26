@@ -209,6 +209,15 @@ describe("Widget canonical enrollment", () => {
     expect(api.getConfig().referralLink).toBe("https://example.com/r/demo");
   });
 
+  it("does not carry branding or a page trigger from the old session into demo", async () => {
+    // Each run loads its own window proxy and matching session store.
+    const api = (await import("./refref")).initRefRef();
+    const { widgetStore } = await import("./store");
+    widgetStore.setState({ showBranding: false, anchor: {} as Element });
+    await api.init({ token: "demo", demo: true });
+    expect(widgetStore.getState()).toMatchObject({ showBranding: true, anchor: null });
+  });
+
   it("never treats a local classic design as a Core launcher", async () => {
     // The test loads the module after resetModules installs this test's proxy.
     const api = (await import("./refref")).initRefRef();

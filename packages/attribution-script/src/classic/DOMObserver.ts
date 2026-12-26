@@ -13,6 +13,10 @@ export class DOMObserver {
     this.getCode = getCode;
   }
 
+  private reconcile(form: HTMLFormElement | null, code: string) {
+    if (form && (this.mode === "all" || form.hasAttribute("data-refref"))) this.forms.attachTo(form, code);
+  }
+
   private ready = () => {
     const code = this.getCode();
     if (code) this.forms.attachToAll(this.mode, code);
@@ -34,18 +38,23 @@ export class DOMObserver {
           if (node instanceof HTMLFormElement) this.forms.detach(node);
           for (const form of node.querySelectorAll("form")) this.forms.detach(form);
         }
-        if (change.type === "attributes" && change.target instanceof Element) {
+        if (change.target instanceof Element && (change.type === "attributes" || change.removedNodes.length)) {
           const form = change.target.closest("form");
-          if (form && (this.mode === "all" || form.hasAttribute("data-refref"))) this.forms.attachTo(form, code);
-          else if (form && change.attributeName === "data-refref") this.forms.detach(form);
+          if (form && change.attributeName === "data-refref" && this.mode !== "all" && !form.hasAttribute("data-refref"))
+            this.forms.detach(form);
+          else this.reconcile(form, code);
+          if (change.target instanceof HTMLInputElement && change.target.form !== form)
+            this.reconcile(change.target.form, code);
         }
         for (const node of change.addedNodes) {
           if (!(node instanceof Element) || !node.isConnected) continue;
           this.forms.attachToAll(this.mode, code, node);
-          const owner = node.closest("form");
-          if (owner && owner !== node && (this.mode === "all" || owner.hasAttribute("data-refref"))) {
-            this.forms.attachTo(owner, code);
-          }
+          if (!(node instanceof HTMLFormElement)) this.reconcile(node.closest("form"), code);
+          // A field with form= need not live inside its owner. Prefer that
+          // merchant field over our generated one, including in inserted trees.
+          if (node instanceof HTMLInputElement && node.hasAttribute("form")) this.reconcile(node.form, code);
+          for (const control of node.querySelectorAll<HTMLInputElement>("input[form]"))
+            this.reconcile(control.form, code);
         }
       }
     });

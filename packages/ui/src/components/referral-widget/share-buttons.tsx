@@ -15,7 +15,7 @@ import {
   FaXTwitter,
 } from "react-icons/fa6";
 import type { widgetSharePlatforms } from "@refref/types";
-import type { WidgetDisplayConfig } from "./referral-widget-presentation";
+import type { WidgetDisplayConfig } from "./referral-widget-presentation.js";
 import { cn } from "@refref/ui/lib/utils";
 import type { WidgetInApp } from "@refref/ui/lib/widget-app";
 

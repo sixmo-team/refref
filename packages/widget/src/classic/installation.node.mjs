@@ -94,6 +94,32 @@ test("classic owner controls init through denial, grant, revocation and expiry",
   ]);
 });
 
+for (const loading of ["", "defer"]) {
+  test(`queued classic init respects a later ${loading || "blocking"} consent owner`, async (t) => {
+    const { page, shop } = await install(t, `<script>window.RefRef = [["init", ${JSON.stringify(params)}]]</script>
+      <script ${loading} src="/widget.js"></script>
+      <script ${loading} src="/attribution.js" data-refref-consent="false"></script>`);
+    await page.getByTestId("refref-widget-trigger").waitFor();
+    assert.deepEqual(shop.posts.map(({ body }) => body), [{ productId: "store" }]);
+    assert.equal(await page.evaluate(() => document.cookie), "");
+  });
+}
+
+test("native reinitialization moves the widget to the current inline target and back to floating", async (t) => {
+  const { page, shop } = await install(t,
+    '<div id="first"></div><div id="second"></div><script src="/native.js"></script>');
+  const demo = { token: "demo", demo: true };
+  for (const mount of ["#first", "#second"]) {
+    await init(page, { ...demo, mount });
+    await page.locator(mount).getByLabel("Your referral link").waitFor();
+    assert.equal(await page.getByLabel("Your referral link").count(), 1);
+  }
+  await init(page, demo);
+  await page.getByTestId("refref-widget-trigger").waitFor();
+  assert.equal(await page.locator("#first > div, #second > div").count(), 0);
+  assert.deepEqual(shop.posts, []);
+});
+
 test("classic ESM refuses an unknown recipient and distinguishes explicit F and B destinations", async (t) => {
   const api = await receiver(t);
   const { page, shop } = await install(t, '<script type="module" src="/widget.es.js"></script>');

@@ -49,6 +49,8 @@ class RefRefImpl implements RefRef {
       initialized: false,
       config: defaultWidgetConfig,
       brand: emptyBrand,
+      showBranding: true,
+      anchor: null,
       apiUrl: undefined,
       participantId: "",
       status: "not_enrolled",

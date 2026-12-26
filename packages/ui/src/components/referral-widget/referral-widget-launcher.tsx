@@ -1,7 +1,7 @@
 import { forwardRef, type CSSProperties } from "react";
 import { Gift, Heart, Star, X, Zap } from "lucide-react";
 import { widgetDefaultLauncherText } from "@refref/types";
-import type { WidgetDisplayConfig } from "./referral-widget-presentation";
+import type { WidgetDisplayConfig } from "./referral-widget-presentation.js";
 import { NewRewardDot } from "@refref/ui/components/referral-widget/referral-widget-panel";
 import { cn } from "@refref/ui/lib/utils";
 

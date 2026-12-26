@@ -151,6 +151,27 @@ describe("classic referral forms", () => {
     expect(values(after)).toEqual([]);
   });
 
+  it("uses a late external form control once and restores its value on withdrawal", async () => {
+    const tagged = form();
+    tagged.id = "signup";
+    const attribution = await load();
+    const external = document.createElement("section");
+    external.innerHTML = '<input form="signup" name="refcode" type="hidden" value="original">';
+    document.body.append(external);
+    await Promise.resolve();
+    expect(values(tagged)).toEqual(["fresh"]);
+    attribution.setConsent(false);
+    expect(values(tagged)).toEqual(["original"]);
+  });
+
+  it("reconnects a marked form after its fields are cleared by an SPA", async () => {
+    const tagged = form();
+    await load();
+    tagged.replaceChildren();
+    await Promise.resolve();
+    expect(values(tagged)).toEqual(["fresh"]);
+  });
+
   it("keeps explicit attachment in false mode including empty values and preserves owner input without a code", async () => {
     const tagged = form();
     const attribution = await load({ autoAttach: "false" });
@@ -339,6 +360,23 @@ describe("classic storage and consent", () => {
     attribution.rescan();
     expect(attribution.getCode()).toBeUndefined();
     expect(values(tagged)).toEqual([]);
+    attribution.teardown();
+    attribution.restart();
+    attribution.setConsent(false);
+    attribution.setConsent(true);
+    expect(attribution.getCode()).toBeUndefined();
+    expect(values(tagged)).toEqual([]);
+    history.replaceState(null, "", "?refcode=next");
+    attribution.rescan();
+    expect(values(tagged)).toEqual(["next"]);
+  });
+
+  it("does not expose an immediately expired code during parsing", async () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    const attribution = await load({ cookieOptions: '{"Max-Age":0}' });
+    expect(attribution.getCode()).toBeUndefined();
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(document.cookie).toBe("");
   });
 
   it.each([{ "Max-Age": 0 }, { Expires: "Thu, 01 Jan 1970 00:00:00 GMT" }])("honors immediate expiry %j", async (options) => {
