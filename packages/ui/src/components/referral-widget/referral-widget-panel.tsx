@@ -264,7 +264,9 @@ export function ReferralWidgetPanel({
         <button
           type="button"
           onClick={() => void copy()}
-          aria-label={copyLabel}
+          aria-label={config.classic
+            ? copied ? "Copied to clipboard" : "Copy referral link to clipboard"
+            : copyLabel}
           disabled={!canShare}
           className="group bg-primary text-primary-foreground focus-visible:ring-ring focus-visible:ring-offset-background relative grid size-9 shrink-0 place-items-center rounded-[min(calc(var(--radius)-4px),8px)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-offset-2"
         >

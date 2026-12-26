@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 /// <reference lib="es2024.promise" />
-import { act } from "react";
+import { act, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { legacyWidgetConfigSchema, validClassicVariable, type LegacyWidgetConfig } from "@refref/types";
+import { legacyWidgetConfigSchema, legacyWidgetDefaults, validClassicVariable, type LegacyWidgetConfig } from "@refref/types";
+import { ClassicPresentation } from "@refref/ui/components/referral-widget/classic-presentation";
 import type { RefRefClient } from "./api";
 
-const init = { productId: "store", participantId: "local-only", token: "token" };
+const init = { productId: "store", participantId: "local-only", token: "token", apiUrl: "/tracking" };
 const config: LegacyWidgetConfig = {
   position: "top-right", icon: "heart", triggerText: "Подарить другу скидку и получить свою награду",
   productName: "Чай", title: "Приглашение", subtitle: "Делитесь ссылкой", logoUrl: "https://outside.example/logo.png",
@@ -85,20 +87,98 @@ it("uses only the flat response, query first and a local participant, even with 
   expect(api().getConfig().productName).toBe("Чай");
 });
 
-it("keeps pushed edits after an in-flight init but not after the next init", async () => {
+it("opens the classic portal only after asynchronous configuration and keeps queued edits for that init", async () => {
   const request = Promise.withResolvers<Response>();
   vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(request.promise).mockResolvedValueOnce(ok(config)));
+  let first!: Promise<void>;
   await act(async () => {
-    const first = api().init(init);
+    first = api().init(init);
     api().push(["setConfig", { triggerText: "Custom" }]);
     api().push(["setConfig", { title: "Local" }]);
+    api().push(["open"]);
+  });
+  expect(document.body.children).toHaveLength(0);
+  await act(async () => {
     request.resolve(ok(config));
     await first;
   });
   expect(trigger().textContent).toBe("Custom");
   expect(api().getConfig()).toEqual({ ...config, title: "Local", triggerText: "Custom" });
+  const dialog = root().querySelector('[data-refref-portal] [role="dialog"]')!;
+  expect(dialog.querySelector("h2")?.textContent).toBe("Local");
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  expect(api().isOpen).toBe(false);
   await act(() => api().init(init));
   expect(api().getConfig()).toEqual(config);
+});
+
+async function mountClassic(title: string) {
+  const host = document.body.appendChild(document.createElement("div"));
+  const shadow = host.attachShadow({ mode: "open" });
+  const view = createRoot(shadow);
+  const changes: boolean[] = [];
+  function Offer() {
+    const [open, setOpen] = useState(false);
+    return <ClassicPresentation config={{ ...config, title }} isOpen={open} onOpenChange={(value) => {
+      changes.push(value);
+      setOpen(value);
+    }} />;
+  }
+  await act(async () => view.render(<Offer />));
+  const launcher = shadow.querySelector<HTMLButtonElement>('[aria-label="Open referral widget"]')!;
+  const portal = shadow.querySelector<HTMLDivElement>("[data-refref-portal]")!;
+  return {
+    launcher, portal, changes,
+    async unmount() {
+      await act(async () => view.unmount());
+      host.remove();
+    },
+  };
+}
+
+it("keeps the surviving classic portal usable through close, Escape and reopen", async () => {
+  const first = await mountClassic("First");
+  const second = await mountClassic("Second");
+  expect(first.portal).not.toBe(second.portal);
+  await act(async () => first.launcher.click());
+  expect(first.portal.querySelector('[role="dialog"] h2')?.textContent).toBe("First");
+  expect(second.portal.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => first.portal.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  expect(first.launcher.getAttribute("aria-expanded")).toBe("false");
+  await first.unmount();
+  expect(first.portal.isConnected).toBe(false);
+  await act(async () => second.launcher.click());
+  const dialog = second.portal.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector("h2")?.textContent).toBe("Second");
+  await act(async () => {
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+  });
+  expect(second.launcher.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => second.launcher.click());
+  expect(second.portal.querySelector('[role="dialog"] input')?.getAttribute("value")).toBe(config.referralLink);
+  await second.unmount();
+});
+
+it("opens once per connected classic launcher activation, including repeats and reattachment", async () => {
+  const { launcher, portal, changes, unmount } = await mountClassic("Classic");
+  const sibling = document.body.appendChild(document.createElement("span"));
+  await act(async () => launcher.click());
+  await act(async () => launcher.click());
+  expect(changes).toEqual([true, true]);
+  expect(launcher.getAttribute("aria-expanded")).toBe("true");
+  expect(portal.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  await act(async () => portal.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  const parent = launcher.parentElement!;
+  launcher.remove();
+  launcher.click();
+  expect(changes).toEqual([true, true, false]);
+  parent.prepend(launcher);
+  await act(async () => launcher.click());
+  expect(changes).toEqual([true, true, false, true]);
+  await unmount();
+  launcher.click();
+  expect(changes).toEqual([true, true, false, true]);
+  sibling.remove();
 });
 
 it("ignores a late response and resets local overrides, even when both participants have the same ID", async () => {
@@ -138,7 +218,12 @@ it("shares the enabled channels in their saved order and confirms Instagram only
   expect(writeText).not.toHaveBeenCalled();
   for (const [platform, field, message] of [["Facebook", "quote", "Вместе & Чай"], ["LinkedIn", "summary", "Вместе & Чай"], ["Telegram", "text", "Вместе & Чай"], ["X", "text", "Вместе & Чай"], ["WhatsApp", "text", `Вместе & Чай ${config.referralLink}`]] as const) {
     act(() => share(platform).click());
-    expect(new URL(String(open.mock.lastCall![0])).searchParams.get(field)).toBe(message);
+    const intent = new URL(String(open.mock.lastCall![0]));
+    expect(intent.searchParams.get(field)).toBe(message);
+    if (platform === "X") {
+      expect(intent.origin + intent.pathname).toBe("https://x.com/intent/post");
+      expect(intent.searchParams.get("url")).toBe(config.referralLink);
+    }
   }
   await act(async () => share("Instagram").click());
   expect(writeText).toHaveBeenCalledWith(`Вместе & Чай ${config.referralLink}`);
@@ -149,14 +234,17 @@ it("shares the enabled channels in their saved order and confirms Instagram only
   expect(open).toHaveBeenCalledTimes(5);
 });
 
-it("never mounts or retains the previous link on an invalid reply or a refusal", async () => {
+it("retains only the last same-scope classic design after an incomplete success or refusal", async () => {
   for (const bad of [ok({ widgetConfig: config }), ok({ ...config, referralLink: "javascript:alert(1)" }), new Response(null, { status: 401 })]) {
     const send = vi.fn().mockResolvedValueOnce(ok(config)).mockResolvedValueOnce(bad);
     vi.stubGlobal("fetch", send);
     await act(() => api().init(init));
     await act(async () => { await expect(api().init(init)).rejects.toThrow(); });
-    expect(api().getConfig().referralLink).toBe("");
+    expect(api().getConfig()).toEqual({ ...config, referralLink: "" });
     expect(document.body.children).toHaveLength(0);
+    expect(send).toHaveBeenCalledTimes(2);
+    await expect(api().init({ ...init, apiUrl: undefined })).rejects.toThrow(/apiUrl/);
+    expect(api().getConfig()).toEqual(legacyWidgetDefaults);
     expect(send).toHaveBeenCalledTimes(2);
   }
 });

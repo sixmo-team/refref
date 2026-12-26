@@ -1,7 +1,6 @@
 import { widgetInitResponseSchema } from "@refref/api-contracts/v1";
 import {
   defaultWidgetConfig,
-  mergeWidgetConfig,
   widgetConfigPatchSchema,
   type WidgetConfigPatch,
   type WidgetConfigType,
@@ -16,6 +15,12 @@ import type { InitParams, RefRef, RefRefClient, RefRefCommand } from "../widget/
 
 /** The sharing link of demo mode. */
 const demoReferralLink = "https://example.com/r/demo";
+
+function applyConfig(input: unknown) {
+  const patch = widgetConfigPatchSchema.safeParse(input);
+  if (!patch.success) return patch.error;
+  widgetStore.getState().setConfig(patch.data);
+}
 
 // Define the store state type
 class RefRefImpl implements RefRef {
@@ -159,10 +164,8 @@ class RefRefImpl implements RefRef {
   }
 
   setConfig(config: WidgetConfigPatch) {
-    const patch = widgetConfigPatchSchema.parse(config);
-    this.store.setState((state) => ({
-      config: mergeWidgetConfig(state.config, patch),
-    }));
+    const error = applyConfig(config);
+    if (error) throw error;
   }
 
   getConfig(): WidgetConfigType {
@@ -192,9 +195,16 @@ function callRefRef(api: RefRef, method: keyof RefRef, args: unknown[]) {
 /** Runs a queued or pushed command. `init` logs its own failure. */
 function runCommand(api: RefRef, command: RefRefCommand) {
   if (!Array.isArray(command)) return;
-  const [method, ...args] = command;
-  const result = callRefRef(api, method, args);
-  if (result instanceof Promise) result.catch(() => undefined);
+  switch (command[0]) {
+    case "init":
+      void api.init(command[1] as InitParams).catch(() => undefined);
+      break;
+    case "setConfig":
+      if (applyConfig(command[1])) console.error("Invalid RefRef configuration");
+      break;
+    case "open": case "close": case "toggle": case "getConfig":
+      api[command[0]]();
+  }
 }
 
 // Store the real API instance and command queue

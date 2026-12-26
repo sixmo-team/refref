@@ -14,7 +14,16 @@ import type { RefRefClient, RefRefCommand } from "./api";
 declare const __CLASSIC_API_ORIGIN__: string | undefined;
 const direct = typeof __CLASSIC_API_ORIGIN__ === "undefined" ? undefined : __CLASSIC_API_ORIGIN__;
 const script = document.currentScript;
-const scriptOrigin = script instanceof HTMLScriptElement && script.src ? new URL(script.src).origin : null;
+const scriptOrigin = script && script instanceof HTMLScriptElement && script.src ? new URL(script.src).origin : null;
+
+function attributionCode(): string | undefined {
+  // Look up the live owner on every init. An absent code is authoritative,
+  // including after revocation or expiry while the URL still has a code.
+  const owner = Reflect.get(window, "RefRefAttribution");
+  if (owner === undefined) return referralCode(location.search, () => document.cookie);
+  const code = owner?.getCode?.();
+  return typeof code === "string" && code ? code : undefined;
+}
 
 function issuedLink(link: string) {
   if (!URL.canParse(link) || /[\s\\<>?#]|%3c|%3e/i.test(link)) return false;
@@ -24,7 +33,9 @@ function issuedLink(link: string) {
 }
 
 function install(queue: RefRefCommand[]) {
-  let current: { participantId: string; pending?: Partial<LegacyWidgetConfig> } | undefined;
+  type Attempt = { participantId?: string; pending?: Partial<LegacyWidgetConfig> };
+  let current: Attempt | undefined;
+  let design: { base: string; productId: string; config: LegacyWidgetConfig } | undefined;
   let config = legacyWidgetDefaults;
   let isOpen = false;
   let host: HTMLDivElement | undefined;
@@ -46,24 +57,29 @@ function install(queue: RefRefCommand[]) {
 
   const api: RefRefClient = {
     async init(params) {
-      if (!params || typeof params.productId !== "string" || !params.productId.trim() ||
-          typeof params.participantId !== "string" || !params.participantId.trim() ||
-          (params.token !== undefined && typeof params.token !== "string") ||
-          "getToken" in params || "mount" in params)
+      if (!params || typeof params !== "object" || "getToken" in params || "mount" in params ||
+          !("productId" in params || "participantId" in params))
         throw new TypeError("Invalid classic RefRef init");
-      // A repeated init (even with the same local ID) supersedes every older
-      // request, open panel and pending clipboard confirmation synchronously.
-      const attempt: NonNullable<typeof current> = { participantId: params.participantId };
-      current = attempt;
+      // Even a locally rejected classic init supersedes the prior identity,
+      // in-flight response, mounted link and pending clipboard confirmation.
+      current = undefined;
       config = legacyWidgetDefaults;
-      host?.remove();
       root?.unmount();
+      host?.remove();
       root = undefined;
       host = undefined;
+      const { token, productId, participantId } = params;
       const base = classicBase(params.apiUrl, direct, location.origin, scriptOrigin);
-      const refcode = referralCode(location.search, () => document.cookie);
-      const { token, productId } = params;
+      if (design?.base === base && design.productId === productId) config = design.config;
+      else design = undefined;
+      if (typeof productId !== "string" || !productId.trim() ||
+          typeof participantId !== "string" || !participantId.trim() ||
+          (token !== undefined && typeof token !== "string"))
+        throw new TypeError("Invalid classic RefRef init");
+      const attempt: Attempt = {};
+      current = attempt;
       try {
+        const refcode = attributionCode();
         const response = await fetch(`${base}/v1/widget/init`, {
           ...privateRequest,
           method: "POST",
@@ -79,13 +95,17 @@ function install(queue: RefRefCommand[]) {
         if (current !== attempt) return;
         if (!result.success || !issuedLink(result.data.referralLink))
           throw new Error("Invalid classic widget response");
-        // Commands may follow init immediately in a parser-time queue.
-        // Apply their local edits only to the response they followed.
+        // Only a validated server design can survive reinitialization. Never
+        // cache the participant's link or carry local edits to the next init.
+        design = { base, productId, config: { ...result.data, referralLink: "" } };
+        attempt.participantId = participantId;
         config = attempt.pending ? { ...result.data, ...attempt.pending } : result.data;
         delete attempt.pending;
         render();
       } catch (error) {
         if (current !== attempt) return;
+        current = undefined;
+        config = design?.config ?? legacyWidgetDefaults;
         // JSON errors may contain the response; never publish them to the host.
         if (error instanceof SyntaxError) throw new Error("Invalid classic widget response");
         throw error;
@@ -102,7 +122,7 @@ function install(queue: RefRefCommand[]) {
           (patch.cssVariables && Object.entries(patch.cssVariables).some(([key, value]) => !validClassicVariable(key, value))))
         throw new TypeError("Invalid classic RefRef configuration");
       config = result.data;
-      if (current && !config.referralLink) {
+      if (current && !current.participantId) {
         const edits = current.pending ??= {};
         for (const key of Object.keys(config) as (keyof LegacyWidgetConfig)[]) {
           if (key !== "referralLink" && Object.hasOwn(patch, key))

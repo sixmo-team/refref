@@ -252,6 +252,22 @@ describe("window.RefRef", () => {
     apiUrl: "https://api.test",
   };
 
+  it("drains native init and open after an invalid launcher patch but rejects direct invalid edits", async () => {
+    const invalid = { launcher: { text: "x".repeat(41) } };
+    window.RefRef.push(["setConfig", invalid]);
+    window.RefRef.push(["init", { token: "demo", demo: true }]);
+    window.RefRef.push(["open"]);
+    // The entry reads the preloaded window queue at module evaluation.
+    const api = (await import("./refref")).initRefRef();
+    expect(api.getConfig().referralLink).toBe("https://example.com/r/demo");
+    expect(api.isOpen).toBe(true);
+    refRef().push(["setConfig", { launcher: { position: "edge-left" } }]);
+    refRef().push(["setConfig", { launcher: { position: "top-left" } }]);
+    refRef().push(["setConfig", { launcher: { text: "Invite" } }]);
+    expect(() => refRef().setConfig(invalid)).toThrow();
+    expect(api.getConfig().launcher).toMatchObject({ text: "Invite", position: "edge-left" });
+  });
+
   it("reads isOpen as the open state before and after init", async () => {
     const { initRefRef } = await import("./refref");
     expect(refRef().isOpen).toBe(false);

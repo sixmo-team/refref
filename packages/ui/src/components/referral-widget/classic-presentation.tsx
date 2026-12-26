@@ -82,11 +82,11 @@ export function ClassicPresentation({ config, isOpen, onOpenChange, preview = fa
         mode="floating"
         isOpen={isOpen}
         onOpenChange={onOpenChange}
-        onLauncherClick={() => onOpenChange(!isOpen)}
+        onLauncherClick={() => onOpenChange(true)}
         container={container}
         showBranding={false}
       />}
-      <div ref={setContainer} />
+      <div ref={setContainer} data-refref-portal="" />
     </div>
   );
 }

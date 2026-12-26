@@ -63,7 +63,7 @@ export const ReferralWidgetLauncher = forwardRef<
     phone && launcher.mobile === "icon" && launcher.style === "pill"
       ? "icon"
       : launcher.style;
-  const Icon = open
+  const Icon = open && !classic
     ? X
     : launcher.icon === "none"
       ? undefined
@@ -81,7 +81,7 @@ export const ReferralWidgetLauncher = forwardRef<
       aria-expanded={open}
       aria-haspopup="dialog"
       aria-label={
-        classic && !label ? "Open referral widget" : style === "pill" && !dot
+        classic ? "Open referral widget" : style === "pill" && !dot
           ? undefined
           : `${label}${dot ? ", new reward" : ""}`
       }

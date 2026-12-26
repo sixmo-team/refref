@@ -26,8 +26,8 @@ export function classicBase(
 ): string {
   const base = apiUrl === undefined ? directOrigin : apiUrl;
   if (base === undefined || base === "/tracking" || base === "/tracking/") {
-    if (base === undefined && scriptOrigin && scriptOrigin !== pageOrigin)
-      throw new TypeError("A cross-origin RefRef installation requires apiUrl");
+    if (base === undefined && scriptOrigin !== pageOrigin)
+      throw new TypeError("RefRef requires apiUrl without a same-origin script");
     return `${apiOrigin(pageOrigin)}/tracking`;
   }
   if (typeof base === "string" && /^https?:\/\/[^/]+\/tracking\/?$/.test(base))
