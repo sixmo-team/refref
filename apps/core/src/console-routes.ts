@@ -46,6 +46,24 @@ import {
   updatePartnerEventStatus,
   listPartnerPrograms,
   partnerSettings,
+  decidePartnerCommission,
+  consoleInvite,
+  type ConsoleInviteConfig,
+  customersDirectory,
+  eventsDirectory,
+  partnerActivity,
+  rewardsDirectory,
+  partnerRewards,
+  partnerCustomer,
+  partnerEvent,
+  partnerReward,
+  partnerBreakdown,
+  partnerPayouts,
+  partnerPerformance,
+  disbursePartnerCommission,
+  claimPartnerPayout,
+  completePartnerPayout,
+  rejectPartnerPayout,
   publishPartnerTerms,
   setPartnerSelfService,
   verifyPartnerOwnership,
@@ -151,9 +169,22 @@ export const consoleServiceRoutes = (
   /** Leaves a Workspace (`leaveWorkspace` of `@refref/auth`). */
   leaveWorkspace: Auth["leaveWorkspace"],
   editWorkspaceMember: Auth["editWorkspaceMember"],
+  invite?: ConsoleInviteConfig,
 ): ConsoleRoutes => ({
   "partner.create": { service: createPartnerProgram },
   "partner.get": { service: getPartnerProgram },
+  "console.invite": { service: (principal, input) => consoleInvite(invite, principal, input) },
+  "customers.directory": { service: customersDirectory },
+  "events.directory": { service: eventsDirectory },
+  "partner.activity": { service: partnerActivity },
+  "rewards.directory": { service: rewardsDirectory },
+  "partner.rewards": { service: partnerRewards },
+  "partner.customer": { service: partnerCustomer },
+  "partner.event": { service: partnerEvent },
+  "partner.reward": { service: partnerReward },
+  "partner.breakdown": { service: partnerBreakdown },
+  "partner.payouts": { admin: true, service: partnerPayouts },
+  "partner.performance": { service: partnerPerformance },
   "partner.update": { service: updatePartnerProgram },
   "partner.configure": { admin: true, service: savePartnerProgram },
   "partner.approve": { admin: true, service: reviewEconomics },
@@ -165,6 +196,11 @@ export const consoleServiceRoutes = (
   "partner.ruleReorder": { admin: true, service: reorderPartnerRules },
   "partner.eventCreate": { admin: true, service: createPartnerEvent },
   "partner.eventStatus": { admin: true, service: updatePartnerEventStatus },
+  "partner.commissionDecision": { admin: true, service: decidePartnerCommission },
+  "partner.commissionDisburse": { admin: true, service: disbursePartnerCommission },
+  "partner.payoutClaim": { admin: true, service: claimPartnerPayout },
+  "partner.payoutComplete": { admin: true, service: completePartnerPayout },
+  "partner.payoutReject": { admin: true, service: rejectPartnerPayout },
   "partner.list": { admin: true, service: listPartnerPrograms },
   "partner.settings": { admin: true, service: partnerSettings },
   "partner.publish": { admin: true, service: publishPartnerTerms },
@@ -363,7 +399,8 @@ function addConsoleRoute<Operation extends ConsoleOperation>(
   fastify.route<AppsV1RouteTypes>({
     method,
     url: path,
-    config: { consoleAdmin: route.admin, consolePartner: operation.startsWith("partner.") },
+    config: { consoleAdmin: route.admin, consoleInvite: operation === "console.invite",
+      consolePartner: operation.startsWith("partner.") || operation === "console.invite" },
     schema: appsV1RouteSchema(
       method,
       path,
@@ -401,12 +438,14 @@ export default async function consoleRoutePlugin(
     webhookTransport: WebhookTransport;
     leaveWorkspace: Auth["leaveWorkspace"];
     editWorkspaceMember: Auth["editWorkspaceMember"];
+    invite?: ConsoleInviteConfig;
   },
 ) {
   const table = consoleServiceRoutes(
     options.webhookTransport,
     options.leaveWorkspace,
     options.editWorkspaceMember,
+    options.invite,
   );
   for (const operation of Object.keys(table) as ConsoleOperation[])
     addConsoleRoute(fastify, operation, table[operation]);

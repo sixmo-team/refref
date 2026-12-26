@@ -7,6 +7,7 @@ import {
   Settings,
   Share2,
   Users,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 
@@ -17,6 +18,7 @@ export interface ConsoleNavItem {
   title: string;
   icon: LucideIcon;
   path?: string;
+  admin?: boolean;
   /** The path prefix that marks the item active; defaults to `path`. */
   section?: string;
   /** Other path prefixes whose pages belong to the item (record pages). */
@@ -57,6 +59,7 @@ export const consoleNav: { groups: ConsoleNavGroup[] } = {
       items: [
         { title: "Referrals", icon: Share2, path: "referrals" },
         { title: "Rewards", icon: Gift, path: "rewards" },
+        { title: "Payouts", icon: Wallet, path: "payouts", admin: true },
       ],
     },
     {

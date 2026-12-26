@@ -100,9 +100,8 @@ const TypeTag = ({ type }: { type: string }) => (
 );
 
 /**
- * The event log: the events core received, newest first, 50 per page. Core
- * has no event filters, so the type and status filters apply
- * to the loaded page only, and the page says so.
+ * The native overview keeps its page-local filters and expandable diagnostics.
+ * All Core records uses the separate project-wide directory.
  */
 export function EventLog({
   projectId,
@@ -297,7 +296,7 @@ export function EventLog({
  * The expanded row: why the event got its decision, the normalized facts,
  * and the processing record.
  */
-function EventDetail({
+export function EventDetail({
   event,
   projectId,
   nameOf,

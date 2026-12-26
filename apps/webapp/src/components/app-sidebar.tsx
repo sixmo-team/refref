@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { SidebarBrand, SidebarNavItem } from "@refref/ui/components/app-shell";
 import { Kbd, KbdGroup } from "@refref/ui/components/ui/kbd";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import {
   Sidebar,
   SidebarContent,
@@ -41,6 +42,7 @@ import { NavUser } from "./nav-user";
  */
 export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
   const workspaceId = useUrlWorkspaceId();
+  const admin = useIsWorkspaceAdmin();
   const { projectId } = useParams({ strict: false });
   const pathname = useLocation({ select: (location) => location.pathname });
   const active = projectId ? navItemOf(pathname, projectId).item : undefined;
@@ -53,6 +55,7 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
   });
 
   const renderItem = (item: ConsoleNavItem) => {
+    if (item.admin && !admin) return null;
     const page =
       projectId && item.path
         ? projectHref(workspaceId, projectId, item.path)

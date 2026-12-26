@@ -11,6 +11,7 @@ import {
 } from "@refref/api-contracts/apps/v1";
 import { partnerSchema as partner, schema, type DBType } from "@refref/coredb";
 import { publishFixture } from "../../../packages/referral/test/partner-portal-fixture.js";
+import { requestPayout } from "../../../packages/referral/src/partner/payouts.js";
 import { defaultProject } from "@refref/referral";
 import { defaultWidgetConfig } from "@refref/types";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
@@ -46,8 +47,11 @@ type Ids = TenantProjectFacts & {
   draftProgramId: string;
   partnerCodeId: string;
   partnerParticipantId: string;
+  payeeId: string;
   partnerTermsId: string;
   partnerFingerprint: string;
+  claimId: string;
+  rejectId: string;
 };
 
 // Native purchase history and partner-only ingress must not share a Project.
@@ -133,6 +137,7 @@ beforeAll(async () => {
   sql = await migratedDatabase(cluster, "console");
   db = drizzle(sql, { schema });
   world = await createTenantWorld(sql);
+  vi.stubEnv("PAYOUT_MANUAL_EXECUTION_NAMESPACE", "isolated-manual-account");
   app = await buildApp({
     webhookTransport: isolatedTransport,
     sendEmail: testEmailSender,
@@ -153,6 +158,7 @@ beforeAll(async () => {
   const initial = (own: TenantProjectFacts) => ({
     ...own, draftProgramId: "", partnerCodeId: `${own.key}-partner-code`,
     partnerParticipantId: `${own.key}-partner`, partnerTermsId: "", partnerFingerprint: "",
+    payeeId: `${own.key}-withdrawal`, claimId: "", rejectId: "",
   });
   ids = { p1: initial(facts.p1), p2: initial(facts.p2), p3: initial(facts.p3) };
   for (const own of Object.values(ids)) {
@@ -201,12 +207,32 @@ beforeAll(async () => {
     await db.insert(partner.code).values({ id: own.partnerCodeId, projectId, programId, participantId, code: `peer${own.key}` });
     await db.insert(partner.referral).values({ id: own.referralId, projectId, programId: own.draftProgramId,
       referrerId: participantId, externalId: `incoming-${own.key}` });
-    await db.insert(partner.event).values({ id: own.signupEventId, projectId, programId: own.draftProgramId,
-      participantId, definitionId: "known-signup", mode: "classic", profile: "partner", transport: "web", status: "pending",
+    const buyer = `${own.key}-new-customer`;
+    await db.insert(schema.participant).values({ id: buyer, projectId, kind: "individual",
+      externalId: `incoming-${own.key}`, provenance: { principal: "system:seed", operation: "historical" } });
+    await db.insert(partner.event).values({ id: own.signupEventId, projectId, programId: own.draftProgramId, referralId: own.referralId,
+      participantId: buyer, definitionId: "known-signup", mode: "classic", profile: "partner", transport: "web", status: "pending",
       outcome: "processed", occurredAt: new Date("2024-01-01T00:00:00Z"), ruleSnapshot: { revision: 1, rules: [] } });
+    const payee = own.payeeId;
+    const userId = world.users.memberA.userId;
+    await db.insert(schema.participant).values({ id: payee, projectId, kind: "individual", externalId: "withdrawal",
+      provenance: { principal: "system:seed", operation: "historical" } });
+    await db.insert(partner.owner).values({ projectId, participantId: payee, userId, verifiedBy: publisher.userId });
+    await db.insert(partner.commission).values([
+      { projectId, programId, participantId: payee, id: `earned-${own.key}`, currency: "RUB", amountMinor: 300n,
+        type: "cash", initialStatus: "approved" },
+      { projectId, programId: own.draftProgramId, participantId, id: own.earnedRewardId, eventId: own.signupEventId,
+        type: "discount", currency: "RUB", amountMinor: 100n, initialStatus: "pending_disbursal" },
+    ]);
+    const reserve = (idempotencyKey: string) => db.transaction(tx => requestPayout(tx, userId, {
+      projectId, idempotencyKey, currency: "RUB", amountMinor: "100", recipient: { name: "Fixture", details: "local bank" },
+    }));
+    own.claimId = (await reserve("complete")).id;
+    own.rejectId = (await reserve("reject")).id;
   }
 }, 60_000);
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await app.close();
   await cluster?.close();
 }, 15_000);
@@ -326,7 +352,27 @@ const period = {
 };
 
 // Routes that answer NOT_FOUND when the ID belongs to another Project.
+const directoryPage = { page: 1, pageSize: 10, direction: "desc", sort: "createdAt" };
+const settlementRequests = {
+  "partner.commissionDecision": (o: Ids) => ({ id: o.earnedRewardId, status: "approved" }),
+  "partner.commissionDisburse": (o: Ids) => ({ id: o.earnedRewardId }),
+  "partner.payoutClaim": (o: Ids) => ({ id: o.claimId }),
+  "partner.payoutComplete": (o: Ids) => ({ id: o.claimId, currency: "RUB", amountMinor: "100",
+    externalReference: `bank-${o.key}`, idempotencyKey: `confirmation-${o.key}`,
+    paymentAndNoRefundVerified: true, completedAt: new Date().toISOString() }),
+  "partner.payoutReject": (o: Ids) => ({ id: o.rejectId, reason: "Not executed", transferNotExecutedVerified: true }),
+};
+const partnerDetails = {
+  "partner.performance": (o: Ids) => ({ programId: o.draftProgramId }),
+  "partner.customer": (o: Ids) => ({ id: o.partnerParticipantId }),
+  "partner.event": (o: Ids) => ({ id: o.signupEventId }),
+  "partner.reward": (o: Ids) => ({ id: o.earnedRewardId }),
+  "partner.breakdown": (o: Ids) => ({ programId: o.draftProgramId }),
+};
+const scopedEntries = (table: Record<string, (own: Ids) => Request>) =>
+  Object.entries(table).map(([name, request]) => entry(name as ConsoleOperation, request));
 const reads: Entry[] = [
+  ...scopedEntries(partnerDetails),
   entry("partner.get", o => ({ programId: o.programId })),
   entry("partner.settings", (o) => ({ programId: o.programId })),
   entry("program.getById", (o) => ({ id: o.programId })),
@@ -354,6 +400,7 @@ const approval = (o: Ids) => ({ ...editPartner(o), version: 1, termsFingerprint:
   edgeExamplesApproved: true, ownershipPolicyVerified: true });
 const ruleOrder = (o: Ids, rule: Ids) => ({ ...editPartner(o), ruleOrders: [{ ruleId: rule.signupRuleId, priority: 20 }] });
 const writes: Entry[] = [
+  ...scopedEntries(settlementRequests),
   entry("partner.update", o => ({ ...editPartner(o), name: "Foreign" })),
   entry("partner.configure", setup),
   entry("partner.configure", (o, own) => ({ ...setup(own), stackIds: [o.signupRuleId] }), "partner.configure stack"),
@@ -493,6 +540,13 @@ const writes: Entry[] = [
 ];
 // Routes that return only the records of the route's Project for another ID.
 const lists: Entry[] = [
+  entry("partner.payouts", o => ({ participantId: o.payeeId })),
+  entry("rewards.directory", o => ({ ...directoryPage, programId: o.programId })),
+  entry("partner.activity", o => ({ ...directoryPage, programId: o.draftProgramId }), "partner.activity program"),
+  entry("partner.activity", o => ({ ...directoryPage, referralId: o.referralId }), "partner.activity referral"),
+  entry("partner.rewards", o => ({ ...directoryPage, eventId: o.signupEventId }), "partner.rewards event"),
+  entry("partner.rewards", o => ({ ...directoryPage, participantId: o.partnerParticipantId }), "partner.rewards owner"),
+  entry("partner.rewards", o => ({ ...directoryPage, programId: o.draftProgramId }), "partner.rewards program"),
   entry("benefitRules.getByProgram", (o) => ({ programId: o.programId })),
   entry("benefitRules.terms", (o) => ({ ruleId: o.signupRuleId })),
   entry("webhooks.deliveries", (o) => ({ endpointId: o.webhookEndpointId })),
@@ -509,7 +563,8 @@ const lists: Entry[] = [
 const records = (value: unknown): unknown[] =>
   Array.isArray(value)
     ? value
-    : [
+    : value && typeof value === "object" && "items" in value && Array.isArray(value.items) ? value.items
+    : value && typeof value === "object" && "rows" in value && Array.isArray(value.rows) ? value.rows : [
         ...(value as { participants: unknown[] }).participants,
         ...(value as { programs: unknown[] }).programs,
       ];
@@ -627,12 +682,19 @@ describe("Console route table", () => {
       "partner.verifyOwnership ownerUserId", "partner.enrollReferrer ownerUserId",
       // Fixed enum, not a row ID. partner-programs.db.test rejects other templates.
       "partner.create templateId",
+      // Globally shared definitions are tested against the scoped result below.
+      "partner.activity definitionId",
     ];
     expect([...new Set(covered)].sort()).toEqual(fields.sort());
   });
 });
 
 describe("Console isolation on PostgreSQL", () => {
+  it("a shared signup definition never makes another project's activity visible", async () => {
+    const page = await ok(users.adminA, "partner.activity", ids.p1.sandboxProjectId,
+      { ...directoryPage, definitionId: "known-signup" });
+    expect(page.rows.map(row => row.id)).toEqual([ids.p1.signupEventId]);
+  });
   it("keeps workspace member IDs and independent ownership proofs scoped", async () => {
     const [foreign] = await sql`SELECT id FROM workspace_member WHERE workspace_id=${world.workspaceB}`;
     const before = await tableChecksums(sql);
@@ -806,6 +868,8 @@ describe("Console isolation on PostgreSQL", () => {
 // Every Project route, with valid IDs of the Project that the route names. A
 // guard test keeps this table complete.
 const partnerRequests = {
+  "partner.payouts": () => ({}),
+  ...settlementRequests,
   "partner.list": () => ({}),
   "partner.settings": (own: Ids) => ({ programId: own.programId }),
   "partner.publish": review,
@@ -831,6 +895,12 @@ const projectRequests: Partial<
   "partner.create": () => ({ templateId: "double-sided", name: "New" }),
   "partner.update": o => ({ ...editPartner(o), name: "Local" }),
   ...partnerRequests,
+  ...partnerDetails,
+  "partner.activity": () => directoryPage,
+  "partner.rewards": () => directoryPage,
+  "events.directory": () => directoryPage,
+  "customers.directory": () => directoryPage,
+  "rewards.directory": () => directoryPage,
   "analytics.summary": (own) => ({ programId: own.programId }),
   "analytics.period": (own) => ({ ...period, programId: own.programId }),
   "benefitRules.create": (own) => ({
@@ -1062,6 +1132,7 @@ describe("Console Project routes on PostgreSQL", () => {
 // The Workspace routes, with valid requests. With the Project table above,
 // this covers every Console route; a guard test keeps it complete.
 const workspaceRequests: Partial<Record<ConsoleOperation, () => Request>> = {
+  "console.invite": () => ({}),
   "project.getAll": () => ({}),
   "programTemplates.getAll": () => ({}),
   "project.create": () => ({

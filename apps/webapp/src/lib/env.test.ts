@@ -25,6 +25,12 @@ describe("build-time configuration", () => {
     expect(() => webappConfigFromEnv({ VITE_ENABLE_PASSWORD_AUTH: "false" })).toThrow("sign-in method");
     expect(() => webappConfigFromEnv({ VITE_ENABLED_SOCIAL_AUTH: "unknown" })).toThrow("VITE_ENABLED_SOCIAL_AUTH");
   });
+  it("consoleInvite: only the explicit public switch enables installation referrals", () => {
+    expect(webappConfigFromEnv({ VITE_CONSOLE_INVITE_ENABLED: "true" }).consoleInviteEnabled).toBe(true);
+    for (const value of ["", "false"])
+      expect(webappConfigFromEnv({ VITE_CONSOLE_INVITE_ENABLED: value }).consoleInviteEnabled).toBe(false);
+    expect(() => webappConfigFromEnv({ VITE_CONSOLE_INVITE_ENABLED: "1" })).toThrow("VITE_CONSOLE_INVITE_ENABLED");
+  });
   it("uses the local services without build variables", () => {
     expect(webappConfigFromEnv({})).toEqual({
       coreURL: "http://localhost:3004",
@@ -33,6 +39,7 @@ describe("build-time configuration", () => {
       referURL: "http://localhost:3002",
       assetsURL: "http://localhost:3005",
       partnerOrigin: "http://localhost:4310",
+      consoleInviteEnabled: false,
       signInMethods: { password: true, signUp: true, google: false, magicLink: false },
     });
   });

@@ -180,6 +180,12 @@ export interface AuthConfig {
   /** Required, supplied by the process hosting Better Auth. */
   sendEmail: EmailSender;
 
+  /** Only the serving Core opts in. Bootstrap and transfer never supply a sink. */
+  recordDiagnostic?: (event:
+    | { type: "user_sign_up" | "session_created" | "sign_out" }
+    | { type: "workspace_changed"; workspace: string }
+  ) => void;
+
   /**
    * Database instance
    */
@@ -357,7 +363,7 @@ export interface AuthEnv {
  */
 export function authConfigFromEnv(
   env: AuthEnv,
-  runtime: Pick<AuthConfig, "db" | "schema" | "sendEmail" | "logger">,
+  runtime: Pick<AuthConfig, "db" | "schema" | "sendEmail" | "logger" | "recordDiagnostic">,
 ): AuthConfig {
   return {
     ...runtime,
@@ -470,6 +476,15 @@ export function getAuth(config: AuthConfig): Auth {
     invitationLimit = 100,
   } = config;
 
+  const record = config.recordDiagnostic;
+  function diagnostic(event: Parameters<NonNullable<AuthConfig["recordDiagnostic"]>>[0]) {
+    // An optional receiver, including a failed async implementation, cannot
+    // change the outcome of an authentication or membership operation.
+    if (!record) return;
+    void Promise.resolve().then(() => record(event)).catch(() => {
+      logger?.error("Local diagnostics unavailable");
+    });
+  }
   const returns = { trustedOrigins, appURL: config.appURL ?? "" };
   if (!Number.isSafeInteger(invitationLimit) || invitationLimit <= 0)
     throw new Error("Invalid invitation limit");
@@ -1047,6 +1062,7 @@ export function getAuth(config: AuthConfig): Auth {
               );
               throw error;
             }
+            if (record && ctx?.request) diagnostic({ type: "user_sign_up" });
           },
         },
       },
@@ -1058,8 +1074,16 @@ export function getAuth(config: AuthConfig): Auth {
           },
           // The repair for a failed sign-up, or for a user who left the last
           // Workspace. It never blocks sign-in.
-          after: (session) =>
-            repairDefaultOrganization(session.userId, "session creation"),
+          after: async (session, ctx) => {
+            await repairDefaultOrganization(session.userId, "session creation");
+            if (record && ctx?.request) diagnostic({ type: "session_created" });
+          },
+        },
+        delete: {
+          after: async (session, ctx) => {
+            // Expiry, revocation and an already absent session aren't sign-outs.
+            if (record && session?.id && ctx?.path === "/sign-out") diagnostic({ type: "sign_out" });
+          },
         },
         update: {
           // The last-used Workspace follows each change of the active
@@ -1075,6 +1099,14 @@ export function getAuth(config: AuthConfig): Auth {
             await context.context.internalAdapter.updateUser(session.user.id, {
               lastActiveOrganizationId: organizationId,
             });
+          },
+          after: async (updated, ctx) => {
+            if (!record || !ctx?.request) return;
+            const previous = ctx.context.session?.session;
+            const workspace = updated.activeOrganizationId;
+            if (previous?.id === updated.id && typeof workspace === "string" &&
+                previous.activeOrganizationId !== workspace)
+              diagnostic({ type: "workspace_changed", workspace });
           },
         },
       },

@@ -147,8 +147,10 @@ it("Одна покупка — две комиссии: UTC, exact wire amounts
   expect(response.json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ code: "empty10", metrics: [] }),
     expect.objectContaining({ codeId, isActive: false, metrics: [
-      { currency: "RUB", paidPurchases: 1, paidAmountMinor: "1000", approvedMinor: "70", pendingMinor: "30", rejectedMinor: "0", disbursedMinor: "0" },
-      { currency: "USD", paidPurchases: 2, paidAmountMinor: "9007199254740993", approvedMinor: "0", pendingMinor: "0", rejectedMinor: "25", disbursedMinor: "40" },
+      { mode: "frozen", currency: "RUB", paidPurchases: 1, paidAmountMinor: "1000", adjustedPaidMinor: "0", netPaidMinor: "1000",
+        adjustedMinor: "0", netMinor: "100", approvedMinor: "70", pendingMinor: "30", rejectedMinor: "0", disbursedMinor: "0" },
+      { mode: "frozen", currency: "USD", paidPurchases: 2, paidAmountMinor: "9007199254740993", adjustedPaidMinor: "0", netPaidMinor: "9007199254740993",
+        adjustedMinor: "0", netMinor: "65", approvedMinor: "0", pendingMinor: "0", rejectedMinor: "25", disbursedMinor: "40" },
     ] }),
   ]));
 });

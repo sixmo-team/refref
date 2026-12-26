@@ -10,6 +10,11 @@ import {
 } from "../../../../../components/developers/overview";
 import { Skeleton } from "@refref/ui/components/ui/skeleton";
 import { eventStatuses } from "../../../../../lib/search-values";
+import { DirectoryNav, directorySearch, type DirectorySearch } from "../../../../../components/partner/directory";
+
+const ActivityDirectory = lazy(() =>
+  import("../../../../../components/partner/activity").then(({ ActivityDirectory }) => ({ default: ActivityDirectory })),
+);
 
 // Each tool tab is its own chunk, so the first load stays inside the bundle
 // budget; the Overview, the landing tab, is in the route chunk.
@@ -48,7 +53,7 @@ const tabs: readonly { value: DeveloperTab; label: string }[] = [
   { value: "webhooks", label: "Webhooks" },
 ];
 
-interface DevelopersSearch extends EventLogFilters {
+interface DevelopersSearch extends EventLogFilters, DirectorySearch {
   tab?: Exclude<DeveloperTab, "overview">;
 }
 
@@ -60,6 +65,7 @@ export const Route = createFileRoute(
       (option) => option.value !== "overview" && option.value === search.tab,
     )?.value;
     const status = eventStatuses.find((value) => value === search.status);
+    if (tab === "events" && search.directory) return { tab, ...directorySearch(search) };
     return {
       ...(tab && tab !== "overview" && { tab }),
       ...(typeof search.type === "string" &&
@@ -77,8 +83,10 @@ export const Route = createFileRoute(
  */
 function DevelopersPage() {
   const { projectId } = Route.useParams();
+  const { userId } = Route.useRouteContext();
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
+  const change = (next: DirectorySearch) => void navigate({ search: { tab: "events", ...next } });
   const tab: DeveloperTab = search.tab ?? "overview";
   const tabSearch = (value: DeveloperTab) => ({
     tab: value === "overview" ? undefined : value,
@@ -123,7 +131,11 @@ function DevelopersPage() {
         <DevelopersOverview projectId={projectId} tabLink={tabLink} />
       )}
       <Suspense fallback={<Skeleton className="h-64 rounded-xl" />}>
-        {tab === "events" && (
+        {tab === "events" && search.directory && (
+          <ActivityDirectory key={`${userId}:${projectId}`} userId={userId} projectId={projectId} search={search} change={change} />
+        )}
+        {tab === "events" && !search.directory && <DirectoryNav search={search} change={change} />}
+        {tab === "events" && !search.directory && (
           <EventLog
             projectId={projectId}
             filters={{ type: search.type, status: search.status }}

@@ -3,6 +3,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { PartnerTerms } from "./terms";
 
+it("describes the reviewed access period and no-commission policy before consent", () => {
+  const html = renderToStaticMarkup(
+    <PartnerTerms body="" startDate={null} endDate={null} effectiveRules={[]} economics={{
+      validFrom: null, validUntil: null, eligiblePlans: ["annual"], combine: "exclude", minMinor: null,
+      usage: "oncePerTenantCode", buyerOffer: false, firstPaidOnly: false, commission: null,
+      accessGrant: { closedPlanRef: "private", benefitTerm: "P3M" },
+    }} />,
+  );
+  const text = new DOMParser().parseFromString(html, "text/html").body.textContent;
+  expect(text).toContain("annual");
+  expect(text).toContain("private");
+  expect(text).toMatch(/3 (months|мес)/);
+  expect(text).toMatch(/no cash commission|комиссия не предусмотрена/);
+  expect(text).not.toMatch(/All qualifying paid purchases|Учитываются все подходящие/);
+});
+
 it("keeps publisher markup inert and shows every distinct rate without counting the same commission twice", () => {
   const body = 'Use the code.\n<img src="/not-a-tracker">';
   const config = {

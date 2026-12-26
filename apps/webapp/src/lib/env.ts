@@ -9,6 +9,7 @@ export type WebappEnv = Pick<
   | "VITE_REFER_URL"
   | "VITE_ASSETS_URL"
   | "VITE_PARTNER_ORIGIN"
+  | "VITE_CONSOLE_INVITE_ENABLED"
   | "VITE_DOCS_ORIGIN"
   | "VITE_COMMUNITY_URL"
   | "VITE_ENABLE_PASSWORD_AUTH"
@@ -30,6 +31,7 @@ export interface WebappConfig {
   assetsURL: string;
   /** The partner entry point, distinct from native referral redirects. */
   partnerOrigin: string;
+  consoleInviteEnabled: boolean;
   docsOrigin?: string;
   communityURL?: string;
   /** The sign-in methods of core, for the better-auth-ui provider. */
@@ -64,6 +66,9 @@ function origin(name: string, value: string | undefined, fallback: string) {
  * app, because both apps describe the same core.
  */
 export function webappConfigFromEnv(env: WebappEnv): WebappConfig {
+  const invite = env.VITE_CONSOLE_INVITE_ENABLED;
+  if (invite && invite !== "true" && invite !== "false")
+    throw new Error("VITE_CONSOLE_INVITE_ENABLED must be true or false");
   return {
     coreURL: origin(
       "VITE_CORE_URL",
@@ -87,6 +92,7 @@ export function webappConfigFromEnv(env: WebappEnv): WebappConfig {
       "http://localhost:3005",
     ),
     partnerOrigin: origin("VITE_PARTNER_ORIGIN", env.VITE_PARTNER_ORIGIN, "http://localhost:4310"),
+    consoleInviteEnabled: invite === "true",
     docsOrigin: helpURL("VITE_DOCS_ORIGIN", env.VITE_DOCS_ORIGIN),
     communityURL: helpURL("VITE_COMMUNITY_URL", env.VITE_COMMUNITY_URL),
     signInMethods: signInMethodsFromEnv(env),

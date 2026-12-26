@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
 import Fastify, {
   type FastifyInstance,
   type FastifyPluginAsync,
@@ -11,7 +14,7 @@ import {
 import postgres from "postgres";
 import { appsV1Prefix } from "@refref/api-contracts/apps/v1";
 import { authConfigFromEnv, getAuth, type EmailSender } from "@refref/auth";
-import { schema, type DBType } from "@refref/coredb";
+import { consumeRequestLimit, schema, verifiedPerson, type DBType } from "@refref/coredb";
 import {
   webhookTransportFromEnv,
   type WebhookTransport,
@@ -24,7 +27,8 @@ import {
   loggerOptions,
   type RequestLimit,
 } from "@refref/utils";
-import authRoutes from "./auth.js";
+import authRoutes, { privateNoStore } from "./auth.js";
+import { clientCodes, diagnosticsFrame, directory, localDiagnostics } from "./local-diagnostics.js";
 import consoleRoutes from "./console-routes.js";
 import consoleScope from "./console.js";
 import type { CoreEnv } from "./env.js";
@@ -57,6 +61,8 @@ export async function buildApp(options: {
   logStream?: { write(line: string): void };
   /** Required only for explicit in-process test capture. */
   sendEmail?: EmailSender;
+  /** Disposable storage only for the isolated test runner. */
+  diagnosticsDirectory?: string;
 }): Promise<FastifyInstance> {
   const { env } = options;
   let client: postgres.Sql | undefined;
@@ -98,6 +104,14 @@ export async function buildApp(options: {
   });
   await app.register(coredbPlugin, { db });
 
+  const diagnostics = env.REFREF_LOCAL_DIAGNOSTICS && env.REFREF_INSTALLATION_ID
+    ? localDiagnostics({
+        installation: env.REFREF_INSTALLATION_ID,
+        directory: env.NODE_ENV === "test" ? options.diagnosticsDirectory ?? directory : directory,
+      }, () => app.log.warn("Local diagnostics unavailable"))
+    : undefined;
+  if (diagnostics) app.addHook("onClose", async () => diagnostics.close());
+
   // Only Core has the private mail profile. API verifies keys without it.
   const auth = getAuth(
     authConfigFromEnv(env, {
@@ -108,6 +122,7 @@ export async function buildApp(options: {
         error: (message, meta) => app.log.error({ error: meta?.error }, message),
       },
       sendEmail: mailSender(env, options.sendEmail),
+      recordDiagnostic: diagnostics?.record,
     }),
   );
   // Fastify runs onClose in reverse registration order, before pool shutdown.
@@ -125,6 +140,45 @@ export async function buildApp(options: {
     baseURL: env.CORE_URL,
     consoleOrigins: env.TRUSTED_ORIGINS,
   });
+  if (diagnostics) {
+    const path = `${appsV1Prefix}/local-diagnostics`;
+    const script = diagnosticsFrame(env.APP_URL);
+    const hash = createHash("sha256").update(script).digest("base64");
+    app.get(`${path}/frame`, async (request, reply) => {
+      reply.header("cache-control", privateNoStore);
+      if (request.headers["sec-fetch-dest"] !== "iframe" || request.url !== `${path}/frame`)
+        return reply.code(403).send();
+      return reply.type("text/html; charset=utf-8")
+        .header("content-security-policy", `default-src 'none'; script-src 'sha256-${hash}'; connect-src 'self'; frame-ancestors ${env.APP_URL}; base-uri 'none'; form-action 'none'`)
+        .send(`<!doctype html><script>${script}</script>`);
+    });
+    const input = z.strictObject({ code: z.enum(clientCodes) });
+    app.post(path, { bodyLimit: 64 }, async (request, reply) => {
+      reply.header("cache-control", privateNoStore);
+      if (request.headers.origin !== env.CORE_URL || request.headers["sec-fetch-site"] !== "same-origin")
+        return reply.code(403).send();
+      const parsed = input.safeParse(request.body);
+      if (!parsed.success || request.url !== path) return reply.code(400).send();
+      const cookie = request.headers.cookie;
+      const session = cookie ? await auth.api.getSession({ headers: new Headers({ cookie }) }) : null;
+      if (!session) return reply.code(401).send();
+      const userId = session.user.id;
+      if (!await verifiedPerson(app.db, userId)) return reply.code(403).send();
+      const workspace = session.session.activeOrganizationId ?? undefined;
+      if (workspace) {
+        const member = schema.workspaceMember;
+        const membership = await app.db.query.workspaceMember.findFirst({
+          columns: { id: true },
+          where: and(eq(member.workspaceId, workspace), eq(member.userId, userId)),
+        });
+        if (!membership) return reply.code(403).send();
+      }
+      const limit = await consumeRequestLimit(app.db, `diagnostics:${userId}`, 60_000);
+      if (limit.current > 5) return reply.code(429).send();
+      diagnostics.record({ type: "client_error", code: parsed.data.code, workspace });
+      return reply.code(204).send();
+    });
+  }
   // The browser APIs. An unknown path of the prefix gets the not-found answer
   // of this scope, without a guard. The Zod compilers validate each request
   // and serialize each response.
@@ -140,11 +194,15 @@ export async function buildApp(options: {
       };
       await apps.register(partnerScope, browserScope);
       await apps.register(consoleScope, {
+        appOrigin: env.APP_URL,
         ...browserScope,
         routes:
           options.consoleRoutes ??
           (async (scope) => {
             await scope.register(consoleRoutes, {
+              invite: env.CONSOLE_INVITE_PROJECT_ID && env.CONSOLE_INVITE_PROGRAM_ID && env.PARTNER_ORIGIN
+                ? { projectId: env.CONSOLE_INVITE_PROJECT_ID, programId: env.CONSOLE_INVITE_PROGRAM_ID,
+                    partnerOrigin: env.PARTNER_ORIGIN } : undefined,
               webhookTransport,
               leaveWorkspace: auth.leaveWorkspace,
               editWorkspaceMember: auth.editWorkspaceMember,

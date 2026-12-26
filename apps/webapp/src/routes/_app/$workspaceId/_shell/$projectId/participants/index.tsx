@@ -55,6 +55,11 @@ import {
   type CustomersSearch,
 } from "../../../../../../lib/search-values";
 import { programKindLabels } from "@refref/types";
+import { DirectoryNav, directorySearch, type DirectorySearch } from "../../../../../../components/partner/directory";
+
+const CustomerDirectory = lazy(() =>
+  import("../../../../../../components/partner/customer").then(({ CustomerDirectory }) => ({ default: CustomerDirectory })),
+);
 
 // The enroll dialog loads at the first click on its button, so its form and
 // Program menu are not in the first load of the list (the bundle size
@@ -78,7 +83,8 @@ const oneOf = <Value extends string>(
 export const Route = createFileRoute(
   "/_app/$workspaceId/_shell/$projectId/participants/",
 )({
-  validateSearch: (search: Record<string, unknown>): CustomersSearch => {
+  validateSearch: (search: Record<string, unknown>): CustomersSearch & DirectorySearch => {
+    if (search.directory === "native") return directorySearch(search);
     const segment = oneOf(segments, search.segment);
     const sort = oneOf(sorts, search.sort);
     return {
@@ -127,6 +133,18 @@ const sortOptions = sorts.map((item) => ({
 const column = gridColumns<CustomerRow>();
 
 function CustomersPage() {
+  const search = Route.useSearch();
+  const { projectId } = Route.useParams();
+  const { userId } = Route.useRouteContext();
+  const navigate = Route.useNavigate();
+  const change = (next: DirectorySearch) => void navigate({ search: next });
+  if (!search.directory) return <CustomerOverview />;
+  return <Suspense fallback={<p role="status">Loading customers…</p>}>
+    <CustomerDirectory key={`${userId}:${projectId}`} projectId={projectId} userId={userId} search={search} change={change} />
+  </Suspense>;
+}
+
+function CustomerOverview() {
   const workspaceId = useUrlWorkspaceId();
   const { projectId } = Route.useParams();
   // One Program: no Programs column.
@@ -136,6 +154,7 @@ function CustomersPage() {
     lastCustomersSearch.current = search;
   }, [search]);
   const navigate = Route.useNavigate();
+  const views = <DirectoryNav single search={search} change={next => void navigate({ search: next })} />;
   const isAdmin = useIsWorkspaceAdmin();
   // Null until the first click on "Enroll a customer": the dialog loads then.
   const [enrolling, setEnrolling] = useState<boolean | null>(null);
@@ -387,6 +406,7 @@ function CustomersPage() {
           title="Customers"
           description="Who is in your programs, and who brings the most."
         />
+        {views}
         <EmptyState
           icon={<Users />}
           title="No customers yet"
@@ -421,6 +441,7 @@ function CustomersPage() {
         actions={isAdmin && enrollButton}
       />
 
+      {views}
       <DataPanel
         title={segmentTitles[segment]}
         description={

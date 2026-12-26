@@ -34,7 +34,7 @@ export function VoidRewards({
   const mutation = useConsoleMutation("rewards.void", {
     projectId,
     // A void changes the Reward, its net amount, and the Program counts.
-    invalidates: ["rewards.getAll", "referrals.getAll", "analytics.summary", "analytics.period"],
+    invalidates: ["rewards.getAll", "rewards.directory", "rewards.getById", "referrals.getAll", "analytics.summary", "analytics.period"],
   });
   const keyOf = (rewardId: string) => {
     const key = keys.current.get(rewardId) ?? crypto.randomUUID();

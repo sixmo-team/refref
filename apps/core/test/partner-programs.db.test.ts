@@ -1,5 +1,6 @@
 import { partnerSchema as p, schema } from "@refref/coredb";
 import { type ConsoleOperation, consoleContracts } from "@refref/api-contracts/apps/v1";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -50,6 +51,8 @@ it("memberShell: one slot, presentation only, no hidden coupon or status escalat
   const { programId, revision } = shell;
   const edit = (patch: object) => send(member, "partner.update", { programId, revision, ...patch });
   for (const patch of [{ name: "a", actions: [] }, { selfService: true }, { serverTracking: true }, { status: "active" },
+    { widgetConfig: { referralLink: "https://foreign.test/r/injected" } },
+    { widgetConfig: { cssVariables: { "--primary": "url(https://foreign.test)" } } },
     { brandConfig: { primaryColor: "#ffffff", landingPageUrl: "javascript:alert(1)" } }]) expect((await edit(patch)).statusCode).toBe(400);
   expect((await edit({ brandConfig: { primaryColor: "#aa22cc", landingPageUrl: "https://unrelated.example.test/" } })).statusCode).not.toBe(200);
   const saved = await edit({ brandConfig: { primaryColor: "#aa22cc", landingPageUrl: world.p2.landingPageUrl } });
@@ -66,6 +69,24 @@ it("memberShell: one slot, presentation only, no hidden coupon or status escalat
   expect((await send(member, "partner.settings", { programId })).statusCode).toBe(403);
   expect((await send(owner, "partner.get", { programId }, world.p1.sandboxProjectId)).statusCode).toBe(404);
   expect((await send(member, "partner.archive", { programId, revision: single.json().revision })).statusCode).toBe(403);
+  expect(view.json().widgetConfig).toMatchObject({ title: "Earn with every referral", icon: "zap",
+    subtitle: "Earn €0.01 for every successful referral", cssVariables: { "--widget-primary": "#aa22cc" }, referralLink: "" });
+  // An imported extension and a non-renderable CSS declaration are not editable
+  // by this client. Neither disappears when the merchant edits a single color.
+  const legacy = { ...view.json().widgetConfig, extension: "private", referralLink: "https://old.test/r/secret",
+    cssVariables: { "--radius": "1rem", "--unknown": "url(https://old.test)" } };
+  await app.db.update(p.program).set({ config: sql`jsonb_set(${p.program.config}, '{widgetConfig}', ${JSON.stringify(legacy)}::jsonb)` })
+    .where(eq(p.program.id, programId));
+  const patch = await send(member, "partner.update", { programId, revision: single.json().revision,
+    widgetConfig: { title: "Приглашение", cssVariables: { "--primary": "#884422" } } });
+  expect(patch.statusCode).toBe(200);
+  expect((await send(owner, "partner.configure", { programId, revision: patch.json().revision,
+    cash: { valueType: "percentage", currency: "EUR", value: 0.000001 } })).statusCode).toBe(200);
+  const design = (await send(member, "partner.get", { programId })).json().widgetConfig;
+  expect(design).toEqual({ ...view.json().widgetConfig, title: "Приглашение",
+    cssVariables: { ...legacy.cssVariables, "--primary": "#884422" } });
+  const [stored] = await app.db.select({ config: p.program.config }).from(p.program).where(eq(p.program.id, programId));
+  expect(stored?.config).toMatchObject({ widgetConfig: { ...design, referralLink: legacy.referralLink, extension: "private" } });
 });
 
 it("only an untouched shell releases its template slot", async () => {

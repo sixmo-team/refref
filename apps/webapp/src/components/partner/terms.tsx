@@ -50,9 +50,19 @@ function Rate({ config, type, currency }: {
   );
 }
 
+function benefitDuration(term: string) {
+  const count = Number(term.slice(1, -1));
+  const unit = term.endsWith("D") ? "day" : term.endsWith("M") ? "month" : "year";
+  return new Intl.NumberFormat(tr("ru-RU", "en-US"), { style: "unit", unit, unitDisplay: "long" }).format(count);
+}
+
 export function PartnerTerms({ body, startDate, endDate, economics, effectiveRules }: TermsProps) {
-  const { currency, commission, buyerDiscount: discount, firstPaidOnly } = economics ?? {};
-  const basis = commission?.basis ?? economics?.basis;
+  const offer = economics?.usage ? economics : null;
+  const legacy = economics?.usage ? null : economics;
+  const { commission, firstPaidOnly } = economics ?? {};
+  const currency = offer ? "RUB" : legacy?.currency;
+  const discount = legacy?.buyerDiscount;
+  const basis = commission?.basis ?? legacy?.basis;
   const heading = tr("Условия программы", "Program terms");
   // Preserve the server's review order, then show any frozen-only commissions.
   const effectiveIds = commission?.rules.length ? new Set(effectiveRules.map(rule => rule.id)) : null;
@@ -63,7 +73,20 @@ export function PartnerTerms({ body, startDate, endDate, economics, effectiveRul
         <p>{tr("Период программы", "Program period")}: {startDate ? formatPartnerDate(startDate) : tr("без даты начала", "no start date")} – {endDate ? formatPartnerDate(endDate) : tr("без даты окончания", "no end date")}</p>
         {!economics && <p>{tr("Финансовые условия ещё не утверждены.", "The financial terms have not been approved yet.")}</p>}
         {currency && <p>{tr("Валюта", "Currency")}: {currency}</p>}
-        {firstPaidOnly !== undefined && <p>{firstPaidOnly
+        {offer && <>
+          {offer.accessGrant && <p>{tr("Доступ к закрытому тарифу", "Closed plan access")}: <strong>{offer.accessGrant.closedPlanRef}</strong>
+            {" — "}{benefitDuration(offer.accessGrant.benefitTerm)}</p>}
+          {offer.buyerOffer && <p>{tr("Для покупателя предусмотрено специальное предложение.", "A special offer applies to the buyer.")}</p>}
+          {offer.validFrom && <p>{tr("Предложение действует с", "Offer valid from")} {formatPartnerDate(new Date(offer.validFrom))}</p>}
+          {offer.validUntil && <p>{tr("Действует до (не включительно)", "Offer ends before")} {formatPartnerDate(new Date(offer.validUntil))}</p>}
+          <p>{tr("Подходящие тарифы", "Eligible plans")}: {offer.eligiblePlans?.join(", ") ?? tr("все", "all")}</p>
+          {offer.minMinor !== null && <p>{tr("Минимальная покупка", "Minimum purchase")}: {formatPartnerAmount(BigInt(offer.minMinor), "RUB")}</p>}
+          <p>{tr("Совмещение с другими предложениями", "Combining with other offers")}: {offer.combine === "allow"
+            ? tr("разрешено", "allowed") : offer.combine === "exclude" ? tr("запрещено", "not allowed") : tr("не определено", "unknown")}</p>
+          <p>{tr("Для одного клиента каждый код можно применить только один раз.", "Each customer can use each code only once.")}</p>
+          {offer.firstPaidOnly && <p>{tr("Только для клиентов без предыдущих оплат.", "Only customers with no previous payments qualify.")}</p>}
+        </>}
+        {!offer && firstPaidOnly !== undefined && <p>{firstPaidOnly
           ? tr("Учитывается только первая подходящая подтверждённая оплата плательщика.", "Only the payer’s first qualifying payment counts.")
           : tr("Учитываются все подходящие подтверждённые покупки.", "All qualifying paid purchases count.")}</p>}
         {basis && <p>{tr("База расчёта", "Commission basis")}: {basis === "base_amount"
@@ -73,7 +96,7 @@ export function PartnerTerms({ body, startDate, endDate, economics, effectiveRul
           {discount.kind === "percent" ? `${decimal(Number(discount.percentDecimal))}%` : minorAmount(discount.amountMinor, currency)}
           {discount.minPurchaseAmountMinor !== null && `; ${tr("покупка от", "minimum purchase")} ${minorAmount(discount.minPurchaseAmountMinor, currency)}`}
         </>}</p>}
-        {commission && !commission.rules.length && <p>{tr("Денежная комиссия не предусмотрена.", "There is no cash commission.")}</p>}
+        {(commission === null || commission?.rules.length === 0) && <p>{tr("Денежная комиссия не предусмотрена.", "There is no cash commission.")}</p>}
         {commission && commission.rules.length > 1 && <p>{tr("Подходящие комиссии суммируются.", "All qualifying commissions are added together.")}</p>}
         {(effectiveRules.length > 0 || effectiveIds) && (
           <ul className="list-disc space-y-1 pl-5">

@@ -10,7 +10,7 @@ import { partnerClient } from "../../lib/partner-client";
 import { formatPartnerAmount, formatPartnerDate, tr } from "../../lib/partner-language";
 import { usePortalRefusal } from "./portal-session";
 
-type Read = "memberships" | "summary" | "codeStats" | "participation";
+type Read = "memberships" | "summary" | "codeStats" | "participation" | "wallet" | "commissions";
 type Reload = (notice?: string) => void;
 
 // Keep private results on the mounted page only. A different request (including
@@ -168,7 +168,9 @@ export function PartnerCodeForm({ userId, programId, pending, submit, initial = 
 const noInput = {};
 const selectClass = "max-w-full rounded-lg border bg-background px-2 py-1.5 text-sm";
 
-export function PartnerDashboard({ userId, productId }: { userId: string; productId?: string }) {
+export function PartnerDashboard({ userId, productId, children }: {
+  userId: string; productId?: string; children: (projectId: string) => ReactNode;
+}) {
   const navigate = useNavigate();
   return (
     <div className="min-w-0 space-y-5 text-sm">
@@ -192,6 +194,7 @@ export function PartnerDashboard({ userId, productId }: { userId: string; produc
             </select>
           </div>
           {!selected && productId !== undefined && <p role="alert">{tr("Проект недоступен. Выберите проект из списка.", "Project unavailable. Choose a project from the list.")}</p>}
+          {selected && children(selected.projectId)}
           {selected && <Project key={selected.projectId} projectId={selected.projectId} userId={userId} />}
         </>;
       }}</PortalRead>
@@ -298,19 +301,23 @@ function Statistics({ days, projectId, userId }: { days: number; projectId: stri
       <Table className="tabular-nums">
         <caption className="sr-only">{tr("Подтверждённые покупки и комиссии по коду и валюте", "Paid purchases and commissions by code and currency")}</caption>
         <TableHeader><TableRow>
-          {[tr("Программа и код", "Program and code"), tr("Валюта", "Currency"), tr("Покупки", "Purchases"), tr("Уплачено", "Amount paid"),
+          {[tr("Программа и код", "Program and code"), tr("Основание", "Source"), tr("Валюта", "Currency"), tr("Покупки", "Purchases"), tr("Уплачено", "Amount paid"),
+            tr("Корректировка оплаты", "Payment adjustment"), tr("Оплата после возвратов", "Net paid"),
+            tr("Корректировка комиссий", "Commission adjustment"), tr("Комиссии всех статусов", "Net across all statuses"),
             tr("Ожидает одобрения", "Pending"), tr("Одобрено", "Approved"), tr("Отклонено", "Rejected"), tr("Отмечено выданным", "Disbursed")]
             .map(label => <TableHead scope="col" key={label}>{label}</TableHead>)}
         </TableRow></TableHeader>
         <TableBody>{rows.map(row => {
           const label = <TableHead scope="row">{row.programName} / <code>{row.code}</code></TableHead>;
           return row.metrics.length ? row.metrics.map(metric => (
-            <TableRow key={`${row.codeId}:${metric.currency}`}>
-              {label}<TableCell>{metric.currency}</TableCell><TableCell>{metric.paidPurchases}</TableCell>
-              {[metric.paidAmountMinor, metric.pendingMinor, metric.approvedMinor, metric.rejectedMinor, metric.disbursedMinor]
+            <TableRow key={`${row.codeId}:${metric.mode}:${metric.currency}`}>
+              {label}<TableCell>{metric.mode === "offer" ? tr("Счёт", "Invoice") : tr("Заказ", "Order")}</TableCell>
+              <TableCell>{metric.currency}</TableCell><TableCell>{metric.paidPurchases}</TableCell>
+              {[metric.paidAmountMinor, metric.adjustedPaidMinor, metric.netPaidMinor, metric.adjustedMinor, metric.netMinor,
+                metric.pendingMinor, metric.approvedMinor, metric.rejectedMinor, metric.disbursedMinor]
                 .map((amount, index) => <TableCell key={index}>{formatPartnerAmount(amount, metric.currency)}</TableCell>)}
             </TableRow>
-          )) : <TableRow key={row.codeId}>{label}<TableCell colSpan={7}>{tr("За этот период подтверждённых покупок нет.", "No paid purchases in this period.")}</TableCell></TableRow>;
+          )) : <TableRow key={row.codeId}>{label}<TableCell colSpan={12}>{tr("За этот период подтверждённых покупок нет.", "No paid purchases in this period.")}</TableCell></TableRow>;
         })}</TableBody>
       </Table>
     )}</PortalRead>

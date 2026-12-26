@@ -275,13 +275,15 @@ describe("Console client", () => {
     const signal = new AbortController().signal;
     fetch.mockResolvedValueOnce(json(200, [{
       codeId: "code1", programId: "program1", programName: "Cash", code: "ab123", isActive: true,
-      metrics: [{ currency: "RUB", paidPurchases: 2, paidAmountMinor: "9223372036854775809", approvedMinor: "0",
+      metrics: [{ mode: "frozen", currency: "RUB", paidPurchases: 2, paidAmountMinor: "9223372036854775809", approvedMinor: "0",
+        adjustedPaidMinor: "-1", netPaidMinor: "9223372036854775808", adjustedMinor: "0", netMinor: "0",
         pendingMinor: "0", rejectedMinor: "0", disbursedMinor: "0" }],
     }]));
     const result = await appsRequest({ baseURL: core, fetch }, "codeStats", portalRoutes.codeStats,
       portalContracts.codeStats, { projectId: "p1", from: new Date(at), to: new Date("2026-10-01") },
       { signal, expectedUserId: "viewer-a" });
     expect(result[0]?.metrics[0]?.paidAmountMinor).toBe(9223372036854775809n);
+    expect(result[0]?.metrics[0]?.netPaidMinor).toBe(9223372036854775808n);
     expect(requests()[0]?.url).toBe(`${core}/apps/v1/partner/projects/p1/code-stats?from=${encodeURIComponent(at)}&to=2026-10-01T00%3A00%3A00.000Z`);
     expect(fetch.mock.calls[0]?.[1]).toMatchObject({ signal, credentials: "include", redirect: "error",
       cache: "no-store", headers: { "X-RefRef-User": "viewer-a" } });

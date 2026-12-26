@@ -136,6 +136,23 @@ async function mountClassic(title: string) {
   };
 }
 
+it("never issues, copies or shares a historical referral link in the Console preview", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const view = createRoot(host);
+  try {
+    await act(async () => view.render(<ClassicPresentation preview config={config} isOpen onOpenChange={() => api().close()} />));
+    expect(host.querySelector<HTMLInputElement>("input")!.value).toBe("");
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Copy referral link to clipboard"]')!.disabled).toBe(true);
+    expect(host.querySelector('button[aria-label^="Share on"]')).toBeNull();
+    expect(host.innerHTML).not.toContain(config.referralLink);
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toContain("Unsupported style: --bad");
+  } finally {
+    await act(async () => view.unmount());
+    host.remove();
+  }
+});
+
 it("keeps the surviving classic portal usable through close, Escape and reopen", async () => {
   const first = await mountClassic("First");
   const second = await mountClassic("Second");

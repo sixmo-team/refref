@@ -19,6 +19,7 @@ import { Skeleton } from "@refref/ui/components/ui/skeleton";
 import { Switch } from "@refref/ui/components/ui/switch";
 import { formatCount, formatDay, sumByCurrency } from "@refref/ui/lib/format";
 import { ReportCard } from "../../../../../../components/analytics/report-card";
+import { PartnerAnalytics } from "../../../../../../components/partner/analytics";
 import { FilterSelect } from "../../../../../../components/filter-select";
 import { PageSkeleton } from "@refref/ui/components/page-states";
 import { useHasManyPrograms } from "../../../../../../lib/program-dimension";
@@ -55,6 +56,7 @@ const metrics = [
 type Metric = (typeof metrics)[number]["value"];
 
 interface AnalyticsSearch {
+  partner?: true;
   /** The Program filter of the page header. */
   program?: string;
   period?: Exclude<Period, "30">;
@@ -77,6 +79,7 @@ export const Route = createFileRoute(
     const metric = oneOf(metrics, search.metric);
     const breakdown = oneOf(breakdowns, search.breakdown);
     return {
+      ...(search.partner === true && { partner: true as const }),
       ...(typeof search.program === "string" && { program: search.program }),
       ...(period && period !== "30" && { period }),
       ...(typeof search.compare === "boolean" && { compare: search.compare }),
@@ -86,10 +89,13 @@ export const Route = createFileRoute(
   },
   // A Project of another Workspace shows the not-found view, and a stale
   // Program list loads again before the page reads it.
+  loaderDeps: ({ search }) => ({ partner: search.partner }),
   loader: async ({
     context: { queryClient, workspaceId },
+    deps,
     params: { projectId },
   }) => {
+    if (deps.partner === true) return;
     await queryClient
       .fetchQuery(consoleQuery(workspaceId, "program.getAll", {}, projectId))
       .catch(projectLoadError);
@@ -148,6 +154,14 @@ const Breakdowns = lazy(() =>
 );
 
 function AnalyticsPage() {
+  const { projectId } = Route.useParams();
+  const { userId } = Route.useRouteContext();
+  const { partner, program } = Route.useSearch();
+  return partner ? <PartnerAnalytics key={JSON.stringify([userId, projectId, program])}
+    projectId={projectId} userId={userId} programId={program} /> : <NativeAnalyticsPage />;
+}
+
+function NativeAnalyticsPage() {
   const workspaceId = useUrlWorkspaceId();
   const { projectId } = Route.useParams();
   const search = Route.useSearch();
@@ -178,6 +192,7 @@ function AnalyticsPage() {
   );
 
   const header = (
+    <>
     <PageHeader
       title="Analytics"
       description="Is the program growing, and what drives it?"
@@ -216,6 +231,9 @@ function AnalyticsPage() {
         )
       }
     />
+    <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
+      search={{ partner: true }} className="text-sm underline underline-offset-4">Partner performance</Link>
+    </>
   );
 
   // A Project of loyalty Programs has rewards but no referrals: it shows

@@ -74,7 +74,10 @@ import {
 } from "../../../../../../lib/customer-rows";
 import type { ReferralStage } from "../../../../../../lib/referral-rows";
 
-const tabs = ["overview", "referrals", "rewards", "activity"] as const;
+const tabs = ["overview", "referrals", "rewards", "activity", "partner"] as const;
+const PartnerCustomer = lazy(() =>
+  import("../../../../../../components/partner/customer").then(({ PartnerCustomer }) => ({ default: PartnerCustomer })),
+);
 
 // The Referrals and Rewards tabs load when they open.
 const ReferralsTab = lazy(() =>
@@ -146,6 +149,7 @@ type Referral = Detail["referrals"][number];
 function CustomerPage() {
   const workspaceId = useUrlWorkspaceId();
   const { projectId, id } = Route.useParams();
+  const { userId } = Route.useRouteContext();
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const tab = search.tab ?? "overview";
@@ -454,7 +458,7 @@ function CustomerPage() {
       />
 
       <Tabs value={tab} onValueChange={(value: Tab) => setTab(value)}>
-        <TabsList aria-label="Customer sections">
+        <TabsList className="max-w-full justify-start overflow-x-auto" aria-label="Customer sections">
           {(
             [
               ["overview", "Overview", undefined, false],
@@ -466,6 +470,7 @@ function CustomerPage() {
               ],
               ["rewards", "Rewards", rewards.length, !rewardsComplete],
               ["activity", "Activity", timeline.length, moreEvents || moreReferrals || !rewardsComplete],
+              ["partner", "Partner", undefined, false],
             ] as const
           ).map(([value, label, count, more]) => (
             <TabsTrigger key={value} value={value} className="px-2 text-[13px]">
@@ -481,6 +486,9 @@ function CustomerPage() {
         </TabsList>
       </Tabs>
 
+      {tab === "partner" && <Suspense fallback={<p role="status">Loading partner history…</p>}>
+        <PartnerCustomer key={`${userId}:${projectId}:${id}`} userId={userId} projectId={projectId} id={id} />
+      </Suspense>}
       {tab === "overview" && (
         <>
           <div className="grid grid-cols-1 items-stretch gap-3 xl:grid-cols-3">

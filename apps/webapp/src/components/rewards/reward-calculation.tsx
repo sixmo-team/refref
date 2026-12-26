@@ -141,6 +141,7 @@ export function Calculation({
     // The Program summary totals each unit by fulfillment.
     invalidates: [
       "rewards.getAll" as const,
+      "rewards.directory" as const,
       "rewards.getById" as const,
       "analytics.summary" as const,
     ],
@@ -318,12 +319,13 @@ export function Calculation({
           )}
         >
           {earned && net
-            ? money(
-                // A void takes away the net just before it, as the KPI sums.
-                (reward.void ? voidedNetMoney(row) : net)?.amount ?? 0n,
-                net.currency,
-                net.exponent,
-              )
+            ? reward.void && !row.adjustmentsComplete
+              ? "—"
+              : money(
+                  (reward.void ? voidedNetMoney(row) : net)?.amount ?? 0n,
+                  net.currency,
+                  net.exponent,
+                )
             : nonCashLabel(reward)}
         </div>
         <dl className="mt-auto space-y-1 border-t pt-2 text-[12px]">

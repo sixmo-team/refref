@@ -1,8 +1,10 @@
 import { authEnvSchema, flag } from "@refref/auth";
 import { webhookTransportFromEnv } from "@refref/referral";
+import { originSchema } from "@refref/types";
 import { logLevels } from "@refref/utils";
 import { z } from "zod";
 import { readMailProfile, type MailConfig } from "./mail.js";
+import { installationId } from "./local-diagnostics.js";
 
 /**
  * Every environment variable that the core process reads: the variables of
@@ -29,6 +31,11 @@ function envSchema(production: boolean) {
       // `true` starts the referral worker. Only one core process of a
       // deployment runs the worker; every other core process sets `false`.
       REFERRAL_WORKER_ENABLED: flag("true"),
+      REFREF_LOCAL_DIAGNOSTICS: z.enum(["true", "false"]).transform(value => value === "true").optional(),
+      REFREF_INSTALLATION_ID: z.string().regex(installationId).optional(),
+      PARTNER_ORIGIN: originSchema.optional(),
+      CONSOLE_INVITE_PROJECT_ID: z.string().max(200).regex(/^\S+$/).optional(),
+      CONSOLE_INVITE_PROGRAM_ID: z.string().max(200).regex(/^\S+$/).optional(),
       // `true` when a reverse proxy is in front of core: the client IP then
       // comes from the forwarding headers (Fastify `trustProxy`).
       TRUST_PROXY: flag("false"),
@@ -43,7 +50,17 @@ function envSchema(production: boolean) {
         { message: "Production refuses webhooks to private addresses" },
       ),
     })
-    .and(authEnvSchema(production));
+    .and(authEnvSchema(production))
+    .refine(env => Boolean(env.CONSOLE_INVITE_PROJECT_ID) === Boolean(env.CONSOLE_INVITE_PROGRAM_ID), {
+      path: ["CONSOLE_INVITE_PROGRAM_ID"], message: "Console invite requires an operator project and program",
+    })
+    .refine(env => !env.CONSOLE_INVITE_PROJECT_ID || (env.PARTNER_ORIGIN &&
+      (!production || env.PARTNER_ORIGIN.startsWith("https://"))), {
+      path: ["PARTNER_ORIGIN"], message: "Console invite requires an explicit referral origin",
+    })
+    .refine(env => !env.REFREF_LOCAL_DIAGNOSTICS || env.REFREF_INSTALLATION_ID !== undefined, {
+      path: ["REFREF_INSTALLATION_ID"], message: "Local diagnostics require an installation UUID",
+    });
 }
 
 export type CoreEnv = z.infer<ReturnType<typeof envSchema>> & {

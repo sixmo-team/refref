@@ -14,7 +14,7 @@ describe("consoleNav", () => {
       "Setup",
     ]);
     expect(titles("People")).toEqual(["Customers"]);
-    expect(titles("Activity")).toEqual(["Referrals", "Rewards"]);
+    expect(titles("Activity")).toEqual(["Referrals", "Rewards", "Payouts"]);
   });
 
   it("puts Settings in Setup, after Developers", () => {

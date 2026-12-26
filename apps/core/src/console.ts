@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { Auth } from "@refref/auth";
+import { canProvision, type Auth } from "@refref/auth";
 import { schema, verifiedPerson } from "@refref/coredb";
 import { workspaceProject } from "@refref/referral";
 import {
@@ -37,6 +37,7 @@ declare module "fastify" {
     /** The route requires a Workspace owner or admin. */
     consoleAdmin?: boolean;
     consolePartner?: boolean;
+    consoleInvite?: boolean;
   }
 }
 
@@ -71,11 +72,13 @@ export default async function consoleScope(
   {
     auth,
     trustedOrigins,
+    appOrigin,
     requestLimit,
     routes,
   }: {
     auth: Auth;
     trustedOrigins: string[];
+    appOrigin: string;
     requestLimit: RequestLimit;
     routes: FastifyPluginAsync;
   },
@@ -94,6 +97,9 @@ export default async function consoleScope(
     )
       return sendAppsV1Error(reply, "FORBIDDEN", "Origin not allowed.");
 
+    const invite = request.routeOptions.config.consoleInvite;
+    if (invite && request.headers.origin !== appOrigin)
+      return sendAppsV1Error(reply, "FORBIDDEN", "Console origin required.");
     const headers = new Headers();
     if (request.headers.cookie) headers.set("cookie", request.headers.cookie);
     const session = await auth.api.getSession({ headers });
@@ -106,6 +112,8 @@ export default async function consoleScope(
     if (!(await verifiedPerson(fastify.db, session.user.id)))
       return sendAppsV1Error(reply, "FORBIDDEN", "Verified person required.");
 
+    if (invite && !await canProvision(fastify.db, session.user.id))
+      return sendAppsV1Error(reply, "FORBIDDEN", "Console account required.");
     const { workspaceId, projectId } = scopeParams.parse(request.params);
     if (!workspaceId)
       return sendAppsV1Error(reply, "NOT_FOUND", "Workspace not found.");

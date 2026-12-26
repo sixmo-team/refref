@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@refref/ui/components/ui/button";
 import { PartnerAdmission } from "../../../../../../components/partner/admission";
+import { PartnerEditor } from "../../../../../../components/programs/partner-editor";
+import { PartnerBreakdown, PartnerRules } from "../../../../../../components/partner/rules";
 import { authClient } from "../../../../../../lib/auth-client";
 import { useConsoleQuery } from "../../../../../../lib/console";
 import { tr } from "../../../../../../lib/partner-language";
@@ -16,12 +18,19 @@ export const Route = createFileRoute(
     return (
       <div className="flex-1 overflow-auto p-5">
         <div className="mx-auto max-w-3xl space-y-5 text-sm [overflow-wrap:anywhere]">
-          <Link className="text-muted-foreground underline underline-offset-4"
-            to="/$workspaceId/$projectId/programs" params={{ workspaceId, projectId }}>
-            {tr("К программам", "Back to programs")}
-          </Link>
-          <AdminAccess key={JSON.stringify([userId, workspaceId, projectId, programId])}
-            userId={userId} workspaceId={workspaceId} projectId={projectId} programId={programId} />
+          <nav className="text-muted-foreground flex flex-wrap justify-between gap-3 underline underline-offset-4">
+            <Link to="/$workspaceId/$projectId/programs" params={{ workspaceId, projectId }}>
+              {tr("К программам", "Back to programs")}
+            </Link>
+            <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
+              search={{ partner: true, program: programId }}>{tr("Аналитика", "Analytics")}</Link>
+          </nav>
+          <div className="space-y-5" key={JSON.stringify([userId, workspaceId, projectId, programId])}>
+            <PartnerEditor userId={userId} projectId={projectId} programId={programId} />
+            <PartnerRules userId={userId} projectId={projectId} programId={programId} />
+            <PartnerBreakdown userId={userId} projectId={projectId} programId={programId} />
+            <AdminAccess userId={userId} workspaceId={workspaceId} projectId={projectId} programId={programId} />
+          </div>
         </div>
       </div>
     );

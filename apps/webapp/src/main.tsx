@@ -2,6 +2,11 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App, createAppRouter } from "./router";
 import "./styles.css";
+import { config } from "./lib/config";
+import { listenForClientErrors } from "./lib/local-diagnostics";
+
+if (import.meta.env.VITE_REFREF_LOCAL_DIAGNOSTICS === "true")
+  listenForClientErrors(config.coreURL);
 
 // After a deploy, the server has only the files of the new build, so a tab
 // that was open before it cannot load the chunk of a lazy route. Reload once

@@ -44,6 +44,11 @@ import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { formatMinor, type Money } from "@refref/ui/lib/format";
 import { cn } from "@refref/ui/lib/utils";
 import { DeliveryCell } from "../../../../../components/rewards/delivery-status";
+import { DirectoryNav, directorySearch, type DirectorySearch } from "../../../../../components/partner/directory";
+
+const RewardsDirectory = lazy(() =>
+  import("../../../../../components/partner/rewards").then(({ RewardsDirectory }) => ({ default: RewardsDirectory })),
+);
 import { useHasManyPrograms } from "../../../../../lib/program-dimension";
 import { projectHref, useUrlWorkspaceId } from "../../../../../lib/console";
 import {
@@ -62,7 +67,7 @@ import {
 type RewardTab = "earned" | "voided" | "all";
 const tabs: readonly RewardTab[] = ["earned", "voided", "all"];
 
-interface RewardsSearch {
+interface RewardsSearch extends DirectorySearch {
   /** The Program filter of the page header. */
   program?: string;
   status?: RewardTab;
@@ -74,7 +79,7 @@ interface RewardsSearch {
 export const Route = createFileRoute(
   "/_app/$workspaceId/_shell/$projectId/rewards",
 )({
-  validateSearch: (search: Record<string, unknown>): RewardsSearch => ({
+  validateSearch: (search: Record<string, unknown>): RewardsSearch => search.directory ? directorySearch(search) : ({
     ...(typeof search.program === "string" && { program: search.program }),
     ...(typeof search.status === "string" && {
       status: tabs.find((tab) => tab === search.status),
@@ -141,6 +146,18 @@ const helper = createColumnHelper<DataGridFeatures, RewardRow>();
 const column = gridColumns<RewardRow>();
 
 function RewardsPage() {
+  const search = Route.useSearch();
+  const { projectId } = Route.useParams();
+  const { userId } = Route.useRouteContext();
+  const navigate = Route.useNavigate();
+  if (!search.directory) return <RewardOverview />;
+  return <Suspense fallback={<Skeleton className="h-64 rounded-xl" />}>
+    <RewardsDirectory key={`${userId}:${projectId}`} projectId={projectId} userId={userId} search={search}
+      change={next => void navigate({ search: next })} />
+  </Suspense>;
+}
+
+function RewardOverview() {
   const workspaceId = useUrlWorkspaceId();
   const { projectId } = Route.useParams();
   // One Program: no Program filter.
@@ -385,6 +402,7 @@ function RewardsPage() {
         }
       />
 
+      <DirectoryNav search={search} change={next => void navigate({ search: next })} />
       {rows?.length === 0 ? (
         <EmptyState
           icon={<Gift />}

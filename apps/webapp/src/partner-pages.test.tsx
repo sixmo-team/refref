@@ -95,7 +95,8 @@ it("partner-only URLs never bootstrap a workspace or carry a stale report into a
   expect(pending?.aborted).toBe(true);
   expect(text()).not.toContain("anna10");
   await act(async () => release(response([{ ...code, programName: "Merchant A", metrics: [
-    { currency: "RUB", paidPurchases: 1, paidAmountMinor: "123456", approvedMinor: "0", pendingMinor: "0",
+    { mode: "frozen", currency: "RUB", paidPurchases: 1, paidAmountMinor: "123456", approvedMinor: "0", pendingMinor: "0",
+      adjustedPaidMinor: "0", netPaidMinor: "123456", adjustedMinor: "0", netMinor: "0",
       rejectedMinor: "0", disbursedMinor: "0" },
   ] }])));
   expect(text()).not.toContain("Merchant A");
@@ -109,7 +110,8 @@ it("a refusal on the selected period removes both the previous report and contro
     if (path(input).endsWith("/memberships")) return userA();
     if (path(input).endsWith("/summary")) return summary();
     if (path(input).endsWith("/code-stats")) return denied ? forbidden() : response([{ ...code,
-      programName: "Merchant A", metrics: [{ currency: "RUB", paidPurchases: 1,
+      programName: "Merchant A", metrics: [{ mode: "offer", currency: "RUB", paidPurchases: 1,
+        adjustedPaidMinor: "-1", netPaidMinor: "9007199254740992", adjustedMinor: "0", netMinor: "0",
         paidAmountMinor: "9007199254740993", approvedMinor: "0", pendingMinor: "0", rejectedMinor: "0", disbursedMinor: "0" }] }]);
     return forbidden();
   });

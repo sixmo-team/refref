@@ -702,6 +702,7 @@ describe("Programs", () => {
       find('a[href="/ws_a/prj_acme/programs/program-a"]').textContent,
     ).toContain("Spring referrals");
     expect(text()).toContain("New program");
+    expect(text()).not.toContain("New partner program");
   });
 
   it("opens the selected program's Analytics, not the editor", async () => {
@@ -713,13 +714,23 @@ describe("Programs", () => {
     expect(router.state.location.search).toMatchObject({ program: "program-a" });
   });
 
+  it("offers partner creation on an admitted empty Live project without hiding the native template gallery", async () => {
+    core[`GET ${acmePath}`] = () => ({ ...project, counterpartId: "prj_acme_sandbox", partnerPrograms: true });
+    await open("/ws_a/prj_acme/programs");
+    await waitFor(() => expect(text()).toContain("New partner program"));
+    expect(text()).toContain("New program");
+  });
+
   it("links a partner campaign only through the URL Project's partner settings", async () => {
     core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs"] = () => [{
       programId: "program-a", name: "Merchant program", mode: "frozen", status: "active", version: 1,
-      enabled: false, startDate: null, endDate: null,
+      enabled: false, startDate: null, endDate: null, referralCount: 251,
     }];
     await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("Merchant program"));
+    expect(text()).toContain("251 referrals");
+    const link = find<HTMLAnchorElement>('a[href*="/analytics"][href*="program-a"]');
+    expect(new URL(link.href).searchParams.get("partner")).toBe("true");
     expect(find('a[href="/ws_a/prj_acme/partners/program-a"]').textContent).toContain("Merchant program");
     expect(find('a[href="/ws_a/prj_acme/programs/program-a"]').textContent).toContain("Spring referrals");
   });
@@ -1661,6 +1672,205 @@ describe("Program setup", () => {
   });
 });
 
+describe("Complete project directories", () => {
+  const base = "/ws_a/prj_acme";
+  const programId = "program-a";
+  const partnerReward = {
+    ...record("commission-251"), programId, programName: "Beta", participantId: "participant-a", participantName: "Grace",
+    participantEmail: null, participantExternalId: "ext-grace", eventId: "signup-251", eventType: "signup", ruleId: "bonus",
+    ruleName: "Welcome bonus", rewardType: "discount", status: "approved", payoutManaged: false, legacyDelivery: true, disbursedAt: null,
+    amountMinor: "1000", adjustedMinor: "-200", netMinor: "800", currency: "USD",
+  };
+  it("Строка 251: last page opens the server ledger detail without loading the other pages", async () => {
+    const route = `GET ${acmePath}/rewards/directory`;
+    core[route] = (_, url) => ({ total: 256, rows: url.searchParams.get("page") === "26"
+      ? Array.from({ length: 6 }, (_, index) => ({ ...reward, id: `reward-${251 + index}` })) : [reward] });
+    core[`GET ${acmePath}/rewards/reward-251`] = () => ({ ...reward, id: "reward-251", netAmountMinor: "1234" });
+    const router = await open(`${base}/rewards?directory=native`);
+    await waitFor(() => expect(button("Last").disabled).toBe(false));
+    click(button("Last"));
+    await waitFor(() => expect(text()).toContain("reward-251"));
+    expect(requests(route).map(row => row.query.page)).toEqual(["1", "26"]);
+    click(button("reward-251"));
+    await waitFor(() => expect(text()).toContain("12.34"));
+    expect(router.state.location.search).toMatchObject({ page: 26, detail: "reward-251" });
+    await act(async () => router.history.back());
+    await waitFor(() => expect(router.state.location.search).not.toHaveProperty("detail"));
+    expect(text()).toContain("reward-251");
+  });
+
+  it("Строка 251: private predicates stay in POST, reset the page and survive retry without leaking into history", async () => {
+    const route = `POST ${acmePath}/customers/directory`;
+    core[route] = () => json(400, { error: { code: "INVALID_REQUEST", message: "Invalid search" } });
+    const router = await open(`${base}/participants?directory=native&page=6&size=50`);
+    await waitFor(() => expect(button("Retry")).toBeTruthy());
+    core[route] = () => ({ rows: [listed(251)], total: 256 });
+    click(button("Retry"));
+    await waitFor(() => expect(text()).toContain("ext-participant-251"));
+    enter(field("email"), "private@example.test");
+    enter(field("createdAt"), "2024-02-29");
+    submit(button("Apply filters"));
+    await waitFor(() => expect(requests(route).at(-1)?.body).toMatchObject({
+      page: 1, pageSize: 50, email: "private@example.test", createdAt: "2024-02-29",
+    }));
+    expect(router.state.location.href).toContain("2024-02-29");
+    expect(router.state.location.href).not.toContain("private");
+    const saved = router.state.location.href;
+    await act(async () => { await router.navigate({ href: `${base}/home` }); });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${base}/home`));
+    await act(async () => { await router.navigate({ href: saved }); });
+    await waitFor(() => expect(field("createdAt").value).toBe("2024-02-29"));
+    expect(field("email").value).toBe("");
+    expect(requests(route).at(-1)?.body).toMatchObject({ page: 1, pageSize: 50, createdAt: "2024-02-29" });
+    expect(requests(route).at(-1)?.body).not.toHaveProperty("email");
+  });
+
+  it("Строка 251: Home keeps native referrer actions, custom units and unknown referral history reachable", async () => {
+    core[`GET ${acmePath}/referrals`] = () => [{ ...referral, facts: { referrer, referee, purchaseCount: 0, known: false, revenue: [], rewards: [] } }];
+    const router = await open(`${base}/home`);
+    await waitFor(() => expect(find(`a[href="${base}/participants"]`).textContent).toContain("Customers"));
+    await act(async () => { await router.navigate({ href: `${base}/referrers` }); });
+    await waitFor(() => expect(router.state.location.pathname).toBe(`${base}/participants`));
+    expect(router.state.location.search).toMatchObject({ segment: "referrers" });
+    await act(async () => { await router.navigate({ href: `${base}/referrers/participant-a` }); });
+    await waitFor(() => expect(text()).toContain("Program actions"));
+    await act(async () => { await router.navigate({ href: `${base}/settings/general` }); });
+    await waitFor(() => expect(find("a", "Custom units").getAttribute("href")).toBe(`${base}/settings/custom-units`));
+    click(find("a", "Custom units"));
+    await waitFor(() => expect(text()).toContain("No custom units yet"));
+    await act(async () => { await router.navigate({ href: `${base}/referrals` }); });
+    await waitFor(() => expect(text()).toContain("or later"));
+  });
+
+  it("Два кода: a member can open an active share link but cannot disable a code", async () => {
+    member.role = "member";
+    core[`GET ${acmePath}/partner/customers/participant-a`] = () => ({
+      referralCount: 0, eventsCount: 0, recentReferrals: [], codes: [{ codeId: "first", programId, code: "firstcode", isActive: true }], links: [],
+    });
+    await open(`${base}/participants/participant-a?tab=partner`);
+    await waitFor(() => expect(find(`a[href="${config.partnerOrigin}/r/firstcode"]`).textContent).toContain("firstcode"));
+    expect(text()).not.toContain("Disable firstcode");
+  });
+
+  it("Два кода: the selected code changes without hiding the other vanity link", async () => {
+    let first = true;
+    core[`GET ${acmePath}/partner/customers/participant-a`] = () => ({
+      referralCount: 101, eventsCount: 101, recentReferrals: [],
+      codes: [{ codeId: "first", programId, code: "firstcode", isActive: first },
+        { codeId: "second", programId, code: "secondcode", isActive: true }],
+      links: [{ codeId: "second", productSlug: "beta", slug: "friend" }],
+    });
+    core[`PATCH ${acmePath}/partner/codes/first`] = () => {
+      first = false;
+      return { codeId: "first", isActive: false };
+    };
+    await open(`${base}/participants/participant-a?tab=partner`);
+    await waitFor(() => expect(text()).toContain("101"));
+    click(button("Disable firstcode"));
+    await waitFor(() => expect(button("Enable firstcode")).toBeTruthy());
+    expect(find(`a[href="${config.partnerOrigin}/r/beta/friend"]`).textContent).toContain("friend");
+    expect(document.querySelector(`a[href="${config.partnerOrigin}/r/firstcode"]`)).toBeNull();
+  });
+
+  it("Решение или выплата: a confirmed delivery cannot be submitted twice, managed cash links to payouts", async () => {
+    const deliver = `POST ${acmePath}/partner/commissions/commission-251/disburse`;
+    let delivered = false;
+    const row = () => delivered ? { ...partnerReward, status: "disbursed", disbursedAt: at } : partnerReward;
+    core[`GET ${acmePath}/partner/rewards`] = () => ({ rows: [row(), { ...partnerReward, id: "cash", rewardType: "cash", payoutManaged: true }], total: 2 });
+    core[`GET ${acmePath}/partner/rewards/commission-251`] = row;
+    core[deliver] = () => {
+      delivered = true;
+      return { id: partnerReward.id, status: "disbursed", disbursedAt: at, payoutManaged: false };
+    };
+    vi.stubGlobal("confirm", () => true);
+    await open(`${base}/rewards?directory=partner&detail=commission-251`);
+    await waitFor(() => expect(button("Mark disbursed")).toBeTruthy());
+    expect(find(`a[href="${base}/payouts"]`).textContent).toContain("Payouts");
+    const action = button("Mark disbursed");
+    act(() => { action.click(); action.click(); });
+    await waitFor(() => expect(text()).toContain("disbursed"));
+    await waitFor(() => expect(text()).not.toContain("Mark disbursed"));
+    expect(requests(deliver).map(request => request.body)).toEqual([{}]);
+  });
+
+  it("Статус без повтора: returning a failed event to pending keeps its outcome and reward", async () => {
+    const patch = `PATCH ${acmePath}/partner/events/signup-251`;
+    let status = "failed";
+    const row = () => ({ ...record("signup-251"), programId, programName: "Beta", participantId: "participant-a",
+      participantName: "Grace", participantEmail: null, participantExternalId: "ext-grace", referralId: null,
+      definitionId: "signup", eventName: "Signup", eventType: "signup", status, mode: "classic", transport: "web", source: "api", profile: "partner",
+      outcome: "processed", schemaVersion: 1, orderId: null, orderAmount: null, orderAmountMinor: null, currency: null, occurredAt: at });
+    core[`POST ${acmePath}/partner/activity`] = () => ({ rows: [row()], total: 1, definitions: ["signup", "purchase"] });
+    core[`GET ${acmePath}/partner/activity/signup-251`] = () => ({ ...row(), history: [], rewardIds: ["commission-251"] });
+    core[patch] = () => {
+      status = "pending";
+      return { id: "signup-251", status };
+    };
+    await open(`${base}/developers?tab=events&directory=partner&detail=signup-251`);
+    await waitFor(() => expect(button("Return to pending")).toBeTruthy());
+    enter(field("reason"), "Checked receipt");
+    click(button("Return to pending"));
+    await waitFor(() => expect(button("Mark processed")).toBeTruthy());
+    expect(requests(patch)[0]?.body).toEqual({ status: "pending", reason: "Checked receipt" });
+    expect(text()).toContain("Outcome: processed");
+    expect(text()).toContain("commission-251");
+    expect(requests(`POST ${acmePath}/partner/events`)).toEqual([]);
+  });
+
+  it("Статус без повтора: manual V1 creation validates custom data and leaves transport to the server", async () => {
+    const post = `POST ${acmePath}/partner/events`;
+    core[`POST ${acmePath}/partner/activity`] = () => ({ rows: [], total: 0, definitions: ["signup", "purchase", "Trial"] });
+    core[post] = () => ({ eventId: "trial-1" });
+    core[`GET ${acmePath}/partner/activity/trial-1`] = () => ({
+      ...record("trial-1"), programId: null, programName: null, participantId: null, participantName: null,
+      participantEmail: null, participantExternalId: null, referralId: null, definitionId: "trial", eventName: "Started trial",
+      eventType: "Trial", status: "pending", outcome: "processed", mode: "classic", transport: "web", profile: "partner",
+      source: "auto", schemaVersion: 1, orderId: null, orderAmount: null, orderAmountMinor: null, currency: null,
+      occurredAt: at, history: [], rewardIds: [],
+    });
+    await open(`${base}/developers?tab=events&directory=partner`);
+    await waitFor(() => expect(text()).toContain("Record a V1 event"));
+    click(find("summary", "Record a V1 event"));
+    const form = button("Record event").closest("form");
+    enter(field("eventType", form), "Trial");
+    enter(field("customData", form), "[]");
+    submit(button("Record event"));
+    expect(text()).toContain("Enter a JSON object.");
+    expect(requests(post)).toEqual([]);
+    enter(field("customData", form), '{"privateTrialValue":42}');
+    submit(button("Record event"));
+    await waitFor(() => expect(text()).toContain("Started trial"));
+    expect(requests(post).map(request => request.body)).toEqual([
+      { eventType: "Trial", metadata: { schemaVersion: 1, source: "auto", customData: { privateTrialValue: 42 } } },
+    ]);
+    expect(text()).toContain("Transport: web");
+    expect(text()).not.toContain("privateTrialValue");
+  });
+
+  it("Правило без подмены: stale edits reload the competing revision instead of replaying", async () => {
+    const patch = `PATCH ${acmePath}/partner/rules/bonus`;
+    let revision = 2;
+    core[`GET ${acmePath}/partner/programs/program-a`] = () => ({ programId, name: "Classic", mode: "classic", templateId: "single-sided",
+      version: 1, revision, status: "active", serverTracking: false, currency: null, basis: null, period: { startDate: null, endDate: null },
+      termsFingerprint: "a".repeat(64), reviewFingerprint: "b".repeat(64), rewardConfig: null, widgetConfig: null, brandConfig: null,
+      rules: [{ id: "bonus", origin: "custom", name: revision === 2 ? "Existing bonus" : "Their change", description: null, type: "welcome_bonus",
+        priority: 1, isActive: true, config: { schemaVersion: 1, trigger: { event: "signup" }, participantType: "referee",
+          reward: { type: "cash", amount: 5, currency: "USD" } } }] });
+    core[patch] = () => {
+      revision++;
+      return json(409, { error: { code: "CONFLICT", message: "Reload the program" } });
+    };
+    await open(`${base}/partners/program-a`);
+    await waitFor(() => expect(text()).toContain("Existing bonus"));
+    click(button("Edit Existing bonus"));
+    enter(field("ruleName"), "My change");
+    submit(button("Save rule"));
+    await waitFor(() => expect(text()).toContain("Their change"));
+    expect(requests(patch)).toHaveLength(1);
+    expect(requests(patch)[0]?.body).toEqual({ programId, revision: 2, name: "My change" });
+  });
+});
+
 describe("Participants", () => {
   // The Participants page replaces the Customers and Product users pages.
   it.each(["/ws_a/prj_acme/customers", "/ws_a/prj_acme/product-users"])(
@@ -2363,6 +2573,37 @@ describe("Enrollment at sign-up of a Program", () => {
 });
 
 describe("Analytics", () => {
+  it("Два масштаба: Product is not a conversion rate and a program link never opens the editor", async () => {
+    const path = `GET ${acmePath}/partner/performance`;
+    core[path] = (_, url) => ({ participants: 2, referrals: url.searchParams.has("programId") ? 1 : 3,
+      participantTrend: 0, referralTrend: 50, top: [{ id: "peer", name: "Merchant peer", email: null, referralCount: 1 }],
+      series: [{ date: "2026-10-15", referrals: 1 }] });
+    const router = await open("/ws_a/prj_acme/analytics?partner=true&program=program-a");
+    await waitFor(() => expect(text()).toContain("Merchant peer"));
+    expect(requests(path).at(-1)?.query).toEqual({ programId: "program-a", days: "30" });
+    expect(text()).not.toContain("150.0%");
+    click(find("a", "All partner referrals"));
+    await waitFor(() => expect(text()).toContain("150.0%"));
+    expect(requests(path).at(-1)?.query).toEqual({ days: "30" });
+    expect(router.state.location.pathname).toBe("/ws_a/prj_acme/analytics");
+  });
+  it("Последний день: calendar months use UTC and an empty report differs from an error", async () => {
+    const path = `GET ${acmePath}/partner/performance`;
+    core[path] = () => json(400, { error: { code: "INVALID_REQUEST", message: "Invalid period" } });
+    await open("/ws_a/prj_acme/analytics?partner=true");
+    await waitFor(() => expect(button("Retry")).toBeTruthy());
+    core[path] = () => ({ participants: 0, referrals: 0, participantTrend: 0, referralTrend: 0,
+      top: [], series: [{ date: "2026-09-30", referrals: 0 }] });
+    click(button("Retry"));
+    await waitFor(() => expect(text()).toContain("No referrals in this period"));
+    enter(field("reportRange"), "previous");
+    await waitFor(() => expect(requests(path).at(-1)?.query).toEqual({ startDate: "2026-09-01", endDate: "2026-09-30" }));
+    enter(field("reportRange"), "custom");
+    enter(field("startDate"), "2024-02-28");
+    enter(field("endDate"), "2024-02-29");
+    submit(button("Apply dates"));
+    await waitFor(() => expect(requests(path).at(-1)?.query).toEqual({ startDate: "2024-02-28", endDate: "2024-02-29" }));
+  });
   // The fixtures are of 2026-09-28 and the page shows the last 30 days by
   // default, so the tests fix the date of today; the timers stay real.
   beforeEach(() => {

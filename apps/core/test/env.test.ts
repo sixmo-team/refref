@@ -36,6 +36,14 @@ function parseError(source: NodeJS.ProcessEnv) {
 }
 
 describe("core environment", () => {
+  it("rejects a partial invitation or insecure production destination", () => {
+    const project = { ...production, ...mail, CONSOLE_INVITE_PROJECT_ID: "operator-live" };
+    expect(parseError(project)).toContain("CONSOLE_INVITE_PROGRAM_ID");
+    const both = { ...project, CONSOLE_INVITE_PROGRAM_ID: "classic" };
+    expect(parseError(both)).toContain("PARTNER_ORIGIN");
+    expect(parseError({ ...both, PARTNER_ORIGIN: "http://operator.test" })).toContain("PARTNER_ORIGIN");
+    expect(parseEnv({ ...both, PARTNER_ORIGIN: "https://operator.test" }).PARTNER_ORIGIN).toBe("https://operator.test");
+  });
   it("methodMatrix: accepts magic-only but not an empty or invalid selection", () => {
     const env = { ...mail, DATABASE_URL: databaseUrl, ENABLE_PASSWORD_AUTH: "false" };
     expect(parseEnv({ ...env, ENABLE_MAGIC_LINK_AUTH: "true" })).toMatchObject({
