@@ -4,7 +4,9 @@ export function demoOrigins(env) {
   const urls = {};
   for (const [service, port] of Object.entries(services)) {
     const value = env[`REFREF_${service.toUpperCase()}_URL`] || `http://localhost:${port}`;
-    if (value !== `http://localhost:${port}` && value !== `http://127.0.0.1:${port}`)
+    // Refer and Store are public destinations baked into the seeded links.
+    const transport = service === "core" || service === "api";
+    if (value !== `http://localhost:${port}` && !(transport && value === `http://127.0.0.1:${port}`))
       throw new Error("A demo service has an unexpected origin");
     urls[service] = value;
   }

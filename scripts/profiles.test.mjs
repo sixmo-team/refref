@@ -112,6 +112,10 @@ test("demo refuses cross-origin, credential-bearing and rebound navigation befor
   for (const name of ["API", "CORE", "STORE", "REFER"]) {
     assert.throws(() => demoOrigins({ [`REFREF_${name}_URL`]: "https://external.invalid" }));
   }
+  assert.throws(() => demoOrigins({ REFREF_STORE_URL: "http://127.0.0.1:3003" }));
+  assert.throws(() => demoOrigins({ REFREF_REFER_URL: "http://127.0.0.1:3002" }));
+  assert.equal(demoOrigins({ REFREF_API_URL: "http://127.0.0.1:3001" }).api, "http://127.0.0.1:3001");
+  assert.equal(demoOrigins({ REFREF_CORE_URL: "http://127.0.0.1:3004" }).core, "http://127.0.0.1:3004");
   const urls = demoOrigins({});
   const issued = "http://localhost:3002/acme/valid?ref=q";
   assert.equal(demoDestination(issued, urls.refer).href, issued);
