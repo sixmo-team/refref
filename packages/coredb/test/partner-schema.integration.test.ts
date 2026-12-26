@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { readMigrationFiles, type MigrationConfig, type MigrationMeta } from "drizzle-orm/migrator";
+import { readMigrationFiles, type MigrationConfig } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import type postgres from "postgres";
@@ -7,33 +7,12 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "./disposable-postgres.js";
 import { createTenantWorld, migratedDatabase } from "./tenant-world.js";
 
-const { migrationChains, assertJournal } = createRequire(import.meta.url)("../scripts/migrate.mjs") as {
+const { migrationChains } = createRequire(import.meta.url)("../scripts/migrate.mjs") as {
   migrationChains: (MigrationConfig & { migrationsSchema: string; migrationsTable: string })[];
-  assertJournal(files: MigrationMeta[], rows: unknown[], complete: boolean): void;
 };
 let cluster: Awaited<ReturnType<typeof startPostgres>>;
 beforeAll(async () => { cluster = await startPostgres(); });
 afterAll(async () => { await cluster?.close(); });
-
-// Only these run-owned clones, never the private runner or an arbitrary DSN.
-async function applyToClone(name: "fresh" | "foreign" | "upgrade") {
-  const sql = cluster.connect(name);
-  const [inventory] = await sql`SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS journal`;
-  if (!inventory?.journal && (await tables(sql)).length) throw new Error("Foreign migration lineage");
-  const db = drizzle(sql);
-  const journals = migrationChains.map((chain) => ({
-    chain, files: readMigrationFiles(chain), table: `${chain.migrationsSchema}.${chain.migrationsTable}`,
-  }));
-  for (const { files, table } of journals) {
-    const [journal] = await sql`SELECT to_regclass(${table}) IS NOT NULL AS present`;
-    const rows = journal?.present ? await sql`SELECT hash, created_at FROM ${sql(table)} ORDER BY id` : [];
-    assertJournal(files, rows, false);
-  }
-  for (const { chain, files, table } of journals) {
-    await migrate(db, chain);
-    assertJournal(files, await sql`SELECT hash, created_at FROM ${sql(table)} ORDER BY id`, true);
-  }
-}
 
 function tables(sql: postgres.Sql) {
   return sql`SELECT schemaname, tablename FROM pg_tables
@@ -47,23 +26,52 @@ it("fresh + repeated + foreign lineage", async () => {
   const foreign = cluster.connect("foreign");
   await foreign`CREATE TABLE public.org (id text PRIMARY KEY)`;
   const before = await tables(foreign);
-  await expect(applyToClone("foreign")).rejects.toThrow(/lineage/);
+  await expect(cluster.migrateDatabase("foreign")).rejects.toThrow(/lineage/);
   expect(await tables(foreign)).toEqual(before);
-  await applyToClone("fresh");
+  expect(await foreign`SELECT to_regnamespace('drizzle') AS journal, to_regnamespace('partner') AS partner`)
+    .toMatchObject([{ journal: null, partner: null }]);
+  await expect(cluster.migrateDatabase("unowned")).rejects.toThrow(/owned/);
+  await Promise.all([cluster.migrateDatabase("fresh"), cluster.migrateDatabase("fresh")]);
   const initial = await tables(fresh);
   expect(initial).toEqual(expect.arrayContaining([
     { schemaname: "public", tablename: "program" },
     { schemaname: "partner", tablename: "project_policy" },
     { schemaname: "drizzle", tablename: "partner_migrations" },
   ]));
-  await applyToClone("fresh");
+  await cluster.migrateDatabase("fresh");
   expect(await tables(fresh)).toEqual(initial);
+  for (const chain of migrationChains) {
+    const table = `${chain.migrationsSchema}.${chain.migrationsTable}`;
+    const rows = await fresh`SELECT hash, created_at::text FROM ${fresh(table)} ORDER BY id`;
+    expect([...rows]).toEqual(readMigrationFiles(chain).map(file => ({
+      hash: file.hash, created_at: String(file.folderMillis),
+    })));
+  }
   expect(await fresh`SELECT * FROM partner.event_definition`).toHaveLength(0);
   expect(await fresh`SELECT * FROM partner.project_policy`).toHaveLength(0);
   // Simulate a changed guard in this clone only. A replay must not repair history.
   await fresh`UPDATE drizzle.partner_migrations SET hash='foreign' WHERE id=2`;
-  await expect(applyToClone("fresh")).rejects.toThrow(/lineage/);
+  await expect(cluster.migrateDatabase("fresh")).rejects.toThrow(/lineage/);
   expect(await fresh`SELECT hash FROM drizzle.partner_migrations WHERE id=2`).toMatchObject([{ hash: "foreign" }]);
+});
+
+it("rejects disabled native and partner triggers and crossed journals in a migrated clone", async () => {
+  const sql = await migratedDatabase(cluster, "drift");
+  for (const [table, trigger] of [
+    ["public.project", "project_boundary_guard"],
+    ["public.referral_code", "partner_reserve_code"],
+    ["partner.code", "reserve_code"],
+  ] as const) {
+    await sql`ALTER TABLE ${sql(table)} DISABLE TRIGGER ${sql(trigger)}`;
+    await expect(cluster.migrateDatabase("drift")).rejects.toThrow(/lineage/);
+    await sql`ALTER TABLE ${sql(table)} ENABLE TRIGGER ${sql(trigger)}`;
+  }
+  await cluster.migrateDatabase("drift");
+  await sql`ALTER TABLE partner.console_admission ALTER COLUMN enabled DROP NOT NULL`;
+  await expect(cluster.migrateDatabase("drift")).rejects.toThrow(/lineage/);
+  await sql`ALTER TABLE partner.console_admission ALTER COLUMN enabled SET NOT NULL`;
+  await sql`UPDATE drizzle.partner_migrations SET hash=(SELECT hash FROM drizzle.__drizzle_migrations WHERE id=1) WHERE id=1`;
+  await expect(cluster.migrateDatabase("drift")).rejects.toThrow(/lineage/);
 });
 
 it("reserves already issued native spellings when adding the partner chain", async () => {
@@ -76,7 +84,15 @@ it("reserves already issued native spellings when adding the partner chain", asy
   await sql`INSERT INTO public.referral_code (id,project_id,code,participant_id,program_id) VALUES
     ('upper','p1-project','Before','p1-referee','p1-program'),
     ('lower','p2-project','before','p2-referee','p2-program')`;
-  await applyToClone("upgrade");
+  await sql`ALTER TABLE public.project DISABLE TRIGGER project_boundary_guard`;
+  await expect(cluster.migrateDatabase("upgrade")).rejects.toThrow(/lineage/);
+  expect(await sql`SELECT to_regnamespace('partner') AS partner`).toMatchObject([{ partner: null }]);
+  await sql`ALTER TABLE public.project ENABLE TRIGGER project_boundary_guard`;
+  await cluster.migrateDatabase("upgrade");
+  expect(await sql`SELECT user_id FROM partner.console_admission WHERE enabled EXCEPT SELECT id FROM public."user"`)
+    .toHaveLength(0);
+  expect(await sql`SELECT id FROM public."user" EXCEPT SELECT user_id FROM partner.console_admission WHERE enabled`)
+    .toHaveLength(0);
   expect(await sql`SELECT engine FROM partner.code_key WHERE normalized='before'`).toMatchObject([{ engine: "native" }]);
   expect(await sql`SELECT id FROM public.referral_code WHERE code='Before'`).toMatchObject([{ id: "upper" }]);
   await sql`INSERT INTO partner.project_policy (project_id,ingress,customer_kind) VALUES ('p3-project','partner','individual')`;

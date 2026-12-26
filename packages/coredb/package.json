@@ -1,6 +1,6 @@
 {
   "name": "@refref/coredb",
-  "files": ["dist", "drizzle", "scripts/migrate.mjs"],
+  "files": ["dist", "drizzle", "partner-drizzle", "scripts/migrate.mjs"],
   "version": "0.1.0",
   "private": true,
   "type": "module",

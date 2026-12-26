@@ -17,6 +17,8 @@ CREATE TRIGGER immutable_owner BEFORE UPDATE OR DELETE ON partner.owner FOR EACH
 --> statement-breakpoint
 CREATE TRIGGER immutable_identity BEFORE UPDATE OR DELETE ON partner.identity FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
 --> statement-breakpoint
+CREATE TRIGGER immutable_review BEFORE UPDATE OR DELETE ON partner.program_review FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
+--> statement-breakpoint
 CREATE TRIGGER immutable_terms BEFORE UPDATE OR DELETE ON partner.terms FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
 --> statement-breakpoint
 CREATE TRIGGER immutable_acceptance BEFORE UPDATE OR DELETE ON partner.acceptance FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
@@ -582,20 +584,27 @@ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA partner FROM PUBLIC;
 -- must fail if provisioning did not create it. No schema CREATE, no TRUNCATE,
 -- no policy/evidence/registry writes, no arbitrary audit or terminal updates.
 DO $$
+DECLARE
+  app_role text := CASE current_user
+    WHEN 'refref_migrator' THEN 'refref_app'
+    WHEN 'refref_demo_migrator' THEN 'refref_demo'
+    WHEN 'local_migrator' THEN 'local_app'
+  END;
 BEGIN
-  IF current_user='refref_migrator' THEN
-    GRANT USAGE ON SCHEMA partner TO refref_app;
-    GRANT SELECT ON ALL TABLES IN SCHEMA partner TO refref_app;
-    GRANT INSERT ON partner.event_definition, partner.owner, partner.identity, partner.terms, partner.acceptance,
-      partner.link, partner.referral, partner.event_status_history, partner.purchase, partner.first_claim,
-      partner.commission TO refref_app;
-    GRANT INSERT, UPDATE ON partner.program, partner.rule, partner.code TO refref_app;
-    GRANT DELETE ON partner.program TO refref_app;
-    -- SELECT FOR UPDATE requires an update privilege. The immutable triggers
-    -- reject every actual change, including an attempted no-op update.
-    GRANT UPDATE (verified_at) ON partner.owner TO refref_app;
-    GRANT UPDATE (updated_at) ON partner.terms TO refref_app;
-    GRANT INSERT, UPDATE (outcome,updated_at) ON partner.event TO refref_app;
+  IF app_role IS NOT NULL THEN
+    EXECUTE format('GRANT USAGE ON SCHEMA partner TO %I', app_role);
+    EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA partner TO %I', app_role);
+    EXECUTE format('GRANT INSERT ON partner.event_definition, partner.owner, partner.identity, partner.terms, partner.program_review,
+      partner.acceptance, partner.link, partner.referral, partner.event_status_history, partner.purchase,
+      partner.first_claim, partner.commission TO %I', app_role);
+    EXECUTE format('GRANT INSERT, UPDATE (enabled) ON partner.console_admission TO %I', app_role);
+    EXECUTE format('GRANT INSERT, UPDATE ON partner.program, partner.rule, partner.code TO %I', app_role);
+    EXECUTE format('GRANT DELETE ON partner.program TO %I', app_role);
+    -- SELECT FOR UPDATE requires an update privilege; the immutable triggers
+    -- still reject all changes to the original owner or edition.
+    EXECUTE format('GRANT UPDATE (verified_at) ON partner.owner TO %I', app_role);
+    EXECUTE format('GRANT UPDATE (updated_at) ON partner.terms TO %I', app_role);
+    EXECUTE format('GRANT INSERT, UPDATE (outcome,updated_at) ON partner.event TO %I', app_role);
   END IF;
 END;
 $$;

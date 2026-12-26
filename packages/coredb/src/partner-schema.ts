@@ -157,6 +157,29 @@ export const rule = partner.table("rule", {
     foreignColumns: [program.projectId, program.id] }).onDelete("restrict"),
   check("rule_origin", sql`${t.origin} IN ('template','custom','unresolved')`),
 ]);
+// Approval is a financial fact even when enrollment stays private. Publications
+// and subsequent drafts must not replace the record an order relied upon.
+export const programReview = partner.table("program_review", {
+  projectId: text("project_id").notNull(),
+  programId: text("program_id").notNull(),
+  version: integer("version").notNull(),
+  approvedBy: person("approved_by").notNull(),
+  approvedAt: instant("approved_at").notNull(),
+  startDate: instant("start_date"),
+  endDate: instant("end_date"),
+  digest: text("digest").notNull(),
+  economics: jsonb("economics").notNull(),
+  rewardConfig: jsonb("reward_config").notNull(),
+  effectiveRules: jsonb("effective_rules").notNull(),
+  confirmation: jsonb("confirmation").notNull(),
+}, t => [
+  primaryKey({ columns: [t.projectId, t.programId, t.version] }),
+  foreignKey({ name: "review_program_fk", columns: [t.projectId, t.programId],
+    foreignColumns: [program.projectId, program.id] }).onDelete("restrict"),
+  check("review_valid", sql`${t.version}>0 AND ${t.digest} ~ '^[0-9a-f]{64}$' AND
+    jsonb_typeof(${t.economics})='object' AND jsonb_typeof(${t.rewardConfig})='object' AND
+    jsonb_typeof(${t.effectiveRules})='array' AND jsonb_typeof(${t.confirmation})='object'`),
+]);
 export const terms = partner.table("terms", {
   ...record(),
   projectId: text("project_id").notNull(),

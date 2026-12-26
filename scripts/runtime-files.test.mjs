@@ -5,6 +5,31 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { cleanDeployment } from "./runtime-files.mjs";
 
+test("private migration image requires both journals; the app receives neither chain", t => {
+  const dir = mkdtempSync(join(tmpdir(), "runtime-db-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dependency = "node_modules/@refref/coredb";
+  for (const prefix of ["", dependency]) {
+    mkdirSync(join(dir, prefix, "scripts"), { recursive: true });
+    writeFileSync(join(dir, prefix, "package.json"), JSON.stringify({ name: "@refref/coredb" }));
+    writeFileSync(join(dir, prefix, "scripts/migrate.mjs"), "");
+    for (const chain of ["drizzle", "partner-drizzle"]) {
+      mkdirSync(join(dir, prefix, chain, "meta"), { recursive: true });
+      writeFileSync(join(dir, prefix, chain, "meta/_journal.json"), "{}");
+      writeFileSync(join(dir, prefix, chain, "0000_first.sql"), "select 1;");
+    }
+  }
+  const partner = join(dir, "partner-drizzle/meta/_journal.json");
+  rmSync(partner);
+  assert.throws(() => cleanDeployment(dir, "coredb"), { code: "ENOENT" });
+  writeFileSync(partner, "{}");
+  cleanDeployment(dir, "coredb");
+  for (const chain of ["drizzle", "partner-drizzle"]) {
+    assert.equal(readFileSync(join(dir, chain, "0000_first.sql"), "utf8"), "select 1;");
+    assert.equal(existsSync(join(dir, dependency, chain)), false);
+  }
+});
+
 test("private deployment retains the server and dependencies, never exposes demo setup, source or seed", t => {
   const dir = mkdtempSync(join(tmpdir(), "runtime-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

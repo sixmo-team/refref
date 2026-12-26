@@ -1,13 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { readMigrationFiles } from "drizzle-orm/migrator";
-import { drizzle } from "drizzle-orm/postgres-js";
-import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 
-const { migrationChains } = createRequire(import.meta.url)("../scripts/migrate.mjs") as {
-  migrationChains: { migrationsFolder: string; migrationsSchema: string; migrationsTable: string }[];
-};
+const { migrationChains, migrationSources, migrateTestDatabase, verifyTestServer: verify } =
+  createRequire(import.meta.url)("../scripts/migrate.mjs") as {
+    migrationChains: { migrationsFolder: string; migrationsSchema: string; migrationsTable: string }[];
+    migrationSources(): unknown;
+    migrateTestDatabase(database: string, oid: string, requireComplete?: boolean): Promise<void>;
+    verifyTestServer(admin: postgres.Sql, expected: string): Promise<void>;
+  };
 const options = { connect_timeout: 20, onnotice: () => {} };
 const base = "refref_test";
 /** Allow for clock skew between the test process and the PostgreSQL VM. */
@@ -29,18 +31,6 @@ function marker() {
   if (!value || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value))
     throw new Error("Missing runner installation marker.");
   return value;
-}
-
-async function verify(admin: postgres.Sql, expected: string) {
-  const [server] = await admin`
-    SELECT current_database()='refref_test' AND current_user='refref_test'
-      AND session_user=current_user AND inet_server_addr()='127.0.0.1'::inet
-      AND inet_server_port()=5432 AND current_setting('server_version_num')::int / 10000=16
-      AND current_setting('fsync')='off' AND current_setting('full_page_writes')='off'
-      AND (SELECT marker::text FROM refref_guard.installation)=${expected}
-      AND rolcreatedb AND NOT (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls) AS valid
-    FROM pg_roles WHERE rolname=current_user`;
-  if (!server?.valid) throw new Error("Wrong test server, role, durability or installation marker.");
 }
 
 function databaseUrl(server: string, database: string) {
@@ -65,7 +55,8 @@ export function templateKey(chains = migrationChains) {
   return hash.digest("hex").slice(0, 20);
 }
 
-async function template(admin: postgres.Sql, server: string, expected: string) {
+async function template(admin: postgres.Sql, expected: string) {
+  migrationSources();
   const name = `${base}_template_${templateKey()}`;
   await admin.begin(async (lock) => {
     await lock`SELECT pg_advisory_xact_lock(hashtextextended(${name}, 0))`;
@@ -78,13 +69,9 @@ async function template(admin: postgres.Sql, server: string, expected: string) {
     // Never replace a left-over or another worker's in-progress database.
     const build = `${name}_${randomBytes(6).toString("hex")}`;
     await admin`CREATE DATABASE ${admin(build)}`;
-    const sql = postgres(databaseUrl(server, build), { ...options, max: 1 });
-    try {
-      const db = drizzle(sql);
-      for (const chain of migrationChains) await migrate(db, chain);
-    } finally {
-      await sql.end();
-    }
+    const info = await databaseInfo(admin, build);
+    if (!info?.owned) throw new Error("Untrusted template build.");
+    await migrateTestDatabase(build, info.oid);
     await admin`ALTER DATABASE ${admin(build)} WITH ALLOW_CONNECTIONS false`;
     await admin`ALTER DATABASE ${admin(build)} RENAME TO ${admin(name)}`;
   });
@@ -131,12 +118,22 @@ export async function startPostgres() {
     const info = await databaseInfo(admin, name);
     if (!info?.owned) throw new Error("Not the owner of the created database.");
     created.set(name, info.oid);
+    // A cached template cannot be opened directly. Reject a stale or forged
+    // clone rather than "repairing" an incomplete cache on each run.
+    if (from) await migrateTestDatabase(name, info.oid, true);
     return name;
   };
   return {
     createDatabase: (database: string) => create(database),
+    async migrateDatabase(database: string) {
+      const name = physical(database);
+      const oid = created.get(name);
+      if (!oid) throw new Error("Expected a run-owned database.");
+      await verify(admin, expected);
+      await migrateTestDatabase(name, oid);
+    },
     createMigratedDatabase: async (database: string) =>
-      create(database, await (migrated ??= template(admin, server, expected))),
+      create(database, await (migrated ??= template(admin, expected))),
     url,
     connect(database: string) {
       const sql = connectDatabase(url(database));

@@ -18,10 +18,11 @@ export function cleanDeployment(directory, service) {
       const name = entry.name;
       const file = join(path, name);
       if ((path === root && !["package.json", "node_modules", "dist", "scripts", "LICENSE",
-          service === "coredb" ? "drizzle" : "", service === "api" ? "openapi.yaml" : ""].includes(name)) ||
+          service === "coredb" ? "drizzle" : "", service === "coredb" ? "partner-drizzle" : "",
+          service === "api" ? "openapi.yaml" : ""].includes(name)) ||
           (path === join(root, "scripts") && !scripts[service].includes(name)) ||
           /^(?:\.modules\.yaml|\.npmrc|\.pnpm-workspace-state-v1\.json|\.env(?:\..*)?)$|\.map$/.test(name) ||
-          (/\/node_modules\/@refref\/[^/]+$/.test(path) && /^(src|tests?|scripts|drizzle)$/.test(name)) ||
+          (/\/node_modules\/@refref\/[^/]+$/.test(path) && /^(src|tests?|scripts|drizzle|partner-drizzle)$/.test(name)) ||
           (path.endsWith("/node_modules/@refref/referral/dist") && /^seed\./.test(name))) {
         rmSync(file, { recursive: true });
       } else if (entry.isSymbolicLink()) {
@@ -48,7 +49,7 @@ export function cleanDeployment(directory, service) {
   const required = ["node_modules", ...scripts[service].map(file => `scripts/${file}`)];
   if (service !== "coredb") required.push("dist/app.js", "dist/env.js", "dist/index.js");
   if (service === "api") required.push("openapi.yaml");
-  if (service === "coredb") required.push("drizzle/meta/_journal.json");
+  if (service === "coredb") required.push("drizzle/meta/_journal.json", "partner-drizzle/meta/_journal.json");
   for (const path of required) {
     const entry = lstatSync(join(root, path));
     if (!(path === "node_modules" ? entry.isDirectory() : entry.isFile())) throw new Error("Incomplete deployment");

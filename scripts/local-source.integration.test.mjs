@@ -146,10 +146,13 @@ async function migrate(root, db, run) {
     const journal = db.sql(`SELECT hash,created_at FROM "${schema}"."${table}" ORDER BY id`, "local_migrator");
     assert.equal(journal, readMigrationFiles(chain).map(row => `${row.hash}|${row.folderMillis}`).join("\n"));
   }
-  const schemas = migrationChains.length === 1 ? "public" : "public, partner";
-  db.sql(`GRANT USAGE ON SCHEMA ${schemas} TO local_app;
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${schemas} TO local_app;
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${schemas} TO local_app;`, "local_migrator");
+  // The partner journal grants the same restricted rights as private/demo.
+  db.sql(`GRANT USAGE ON SCHEMA public TO local_app;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO local_app;
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO local_app;`, "local_migrator");
+  assert.equal(db.sql(`SELECT has_schema_privilege('partner','USAGE') AND
+    NOT has_table_privilege('partner.project_policy','UPDATE') AND
+    has_column_privilege('partner.console_admission','enabled','UPDATE')`), "t");
   assert.match(db.sql("\\dt public.*"), /^public\|workspace\|table\|local_migrator$/m);
   assert.equal(db.sql(`SELECT NOT has_schema_privilege('public','CREATE') AND NOT has_schema_privilege('drizzle','USAGE')
     AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)

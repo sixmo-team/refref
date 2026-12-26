@@ -1,13 +1,79 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The private runner and disposable templates use the same ordered list.
-// A second chain needs its own journal and explicit catalog checks here.
-export const migrationChains = [{
-  migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
+const registrations = {
+  drizzle: ["0000_baseline", "0001_guards"],
+  "partner-drizzle": ["0000_partner", "0001_partner_guards", "0002_console_admission"],
+};
+export const migrationChains = Object.freeze(Object.keys(registrations).map(folder => Object.freeze({
+  migrationsFolder: fileURLToPath(new URL(`../${folder}`, import.meta.url)),
   migrationsSchema: "drizzle",
-  migrationsTable: "__drizzle_migrations",
-}];
+  migrationsTable: folder === "drizzle" ? "__drizzle_migrations" : "partner_migrations",
+})));
+
+class MigrationSourceError extends Error {}
+
+export function assertRegistration(folder, journal) {
+  const tags = registrations[folder];
+  if (journal?.dialect !== "postgresql" || journal.version !== "7" || !Array.isArray(journal.entries)) {
+    throw new MigrationSourceError(`Invalid ${folder}/meta/_journal.json`);
+  }
+  for (const [i, tag] of tags.entries()) {
+    const step = journal.entries[i];
+    if (step?.tag !== tag || step.idx !== i || step.version !== journal.version || step.breakpoints !== true ||
+        !Number.isSafeInteger(step.when) || step.when <= (journal.entries[i - 1]?.when ?? 0)) {
+      throw new MigrationSourceError(`Missing or invalid ${folder} registration: ${tag}`);
+    }
+  }
+  if (journal.entries.length !== tags.length) throw new MigrationSourceError(`Unknown ${folder} registration`);
+}
+
+// Check both complete source chains before any DDL, even for an empty database.
+// Importing the runner (including the URL and catalog guards) needs no generated files.
+export function migrationSources() {
+  return Object.entries(registrations).map(([folder, tags], index) => {
+    const { migrationsFolder } = migrationChains[index];
+    function metadata(name) {
+      try {
+        return JSON.parse(readFileSync(join(migrationsFolder, "meta", name), "utf8"));
+      } catch {
+        throw new MigrationSourceError(`Missing or invalid ${folder}/meta/${name} (${tags.join(", ")})`);
+      }
+    }
+    assertRegistration(folder, metadata("_journal.json"));
+    const files = new Set(readdirSync(migrationsFolder).filter(name => name.endsWith(".sql")));
+    let previous = "00000000-0000-0000-0000-000000000000";
+    let baseline;
+    const ids = new Set([previous]);
+    for (const tag of tags) {
+      const sql = `${tag}.sql`;
+      const info = files.delete(sql) && statSync(join(migrationsFolder, sql), { throwIfNoEntry: false });
+      if (!info || !info.isFile() || !info.size) throw new MigrationSourceError(`Missing or invalid ${folder}/${sql}`);
+      const name = `${tag.slice(0, 4)}_snapshot.json`;
+      const snapshot = metadata(name);
+      const tables = Object.keys(snapshot?.tables ?? {});
+      if (snapshot?.dialect !== "postgresql" || snapshot.version !== "7" || snapshot.prevId !== previous ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(snapshot.id) || ids.has(snapshot.id) ||
+          !tables.length || !tables.every(key => {
+            const table = snapshot.tables[key];
+            return key === `${index ? "partner" : "public"}.${table?.name}` &&
+              Object.keys(table?.columns ?? {}).length && Object.values(table.columns).every(column =>
+                column?.name && column.type && typeof column.notNull === "boolean") &&
+              ["compositePrimaryKeys", "uniqueConstraints", "foreignKeys", "checkConstraints"].every(field =>
+                table[field] && typeof table[field] === "object" && !Array.isArray(table[field]));
+          }) ||
+          (index && (!tables.includes("partner.project_policy") || !tables.includes("partner.console_admission")))) {
+        throw new MigrationSourceError(`Invalid ${folder}/meta/${name}`);
+      }
+      ids.add(snapshot.id);
+      previous = snapshot.id;
+      baseline ??= snapshot.tables;
+    }
+    if (files.size) throw new MigrationSourceError(`Unregistered SQL in ${folder}`);
+    return baseline;
+  });
+}
 
 function lineage(valid) {
   if (!valid) throw new Error("Unrecognized migration lineage");
@@ -27,10 +93,10 @@ export function assertJournal(files, rows, complete) {
 // PG16 deparses the U btree expressions with redundant parentheses,
 // implied text casts and default ordering. Keep string literals byte exact.
 function indexShape(definition) {
-  const table = /^CREATE (?:UNIQUE )?INDEX "?\w+"? ON (?:public\.)?"?(\w+)"? USING btree /.exec(definition)?.[1];
-  lineage(table);
-  const tokens = definition.replace(` ON public.${table} `, ` ON ${table} `)
-    .replace(` ON public."${table}" `, ` ON ${table} `)
+  const target = /^CREATE (?:UNIQUE )?INDEX "?\w+"? ON (?:(?:"?(public|partner)"?)\.)?"?(\w+)"? USING btree /.exec(definition);
+  lineage(target);
+  const [, schema = "public", table] = target;
+  const tokens = definition.replace(/ ON .*? USING btree /, ` ON ${schema}.${table} USING btree `)
     .replace(`"${table}".`, "").match(/'(?:''|[^'])*'|"\w+"|"[^"\n]*"|::text\b|\bDESC NULLS FIRST\b|[\w]+|->>|->|[^();\s]/g);
   return JSON.stringify(tokens.filter(token => token !== "::text").map(token => {
     if (token.startsWith("'")) return token;
@@ -47,63 +113,140 @@ export function assertIndexDefinitions(expected, actual) {
   const definitions = actual.map(index => indexShape(index.definition)).sort();
   lineage(expected.map(indexShape).sort().every((def, i) => def === definitions[i]));
 }
-async function checkUpstream(sql, files, complete) {
-  const [catalog] = await sql`
-    SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS journal,
-      NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN
-        ('public','information_schema','pg_catalog','pg_toast','drizzle','refref_guard')
-        AND nspname !~ '^pg_(toast_)?temp_[0-9]+$') AS known_schemas,
-      NOT EXISTS (SELECT FROM pg_extension WHERE extname NOT IN ('plpgsql','btree_gist')) AS known_extensions,
-      NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname='drizzle' AND NOT (
-          (c.relname='__drizzle_migrations' AND c.relkind='r') OR
-          (c.relname='__drizzle_migrations_id_seq' AND c.relkind='S') OR
-          (c.relname='__drizzle_migrations_pkey' AND c.relkind='i'))) AS known_journal,
-      NOT EXISTS (SELECT FROM pg_type WHERE typnamespace='public'::regnamespace
-        AND typtype IN ('d','e','r','m')) AS known_types,
-      EXISTS (SELECT FROM pg_extension WHERE extname='btree_gist') AS gist,
-      EXISTS (SELECT FROM pg_constraint WHERE conname='program_enrollment_no_overlap'
-        AND conrelid=to_regclass('public.program_enrollment') AND contype='x' AND convalidated) AS exclusion`;
-  lineage(catalog.known_schemas && catalog.known_extensions && catalog.known_journal && catalog.known_types);
-  const rows = catalog.journal
-    ? await sql`SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id`
-    : [];
-  assertJournal(files, rows, complete);
-  // Refuse an F database, a journal pasted onto another schema, and dropped
-  // or disabled guards. U's two historical SQL files are never rewritten.
-  const expected = [];
-  const indexes = [];
-  for (const file of files.slice(0, rows.length)) {
-    for (const statement of file.sql) {
+
+// Both current chains have one generated baseline followed by custom guards/data.
+// A partner trigger on public belongs to the partner prefix, not to the U baseline.
+function expectedObjects(files, count, tables, objects, indexes) {
+  if (!count) return;
+  for (const [table, model] of Object.entries(tables)) {
+    for (const column of Object.values(model.columns)) {
+      const type = column.type === "timestamp" ? "timestamp without time zone" : column.type;
+      objects.push(`c:${table}:${column.name}:${type}:${Number(column.notNull)}`);
+      if (column.primaryKey) objects.push(`p:${table}:${model.name}_pkey`);
+    }
+    for (const [key, kind] of [["compositePrimaryKeys", "p"], ["uniqueConstraints", "u"],
+      ["foreignKeys", "f"], ["checkConstraints", "c"]]) {
+      for (const name of Object.keys(model[key])) objects.push(`${kind}:${table}:${name.slice(0, 63)}`);
+    }
+  }
+  const qualified = name => name.includes(".") ? name : `public.${name}`;
+  for (let i = 0; i < count; i++) {
+    for (const statement of files[i].sql) {
       for (const [ddl] of statement.matchAll(/^CREATE (?:UNIQUE )?INDEX [^;]+;/gm)) indexes.push(ddl);
-      for (const [, name] of statement.matchAll(/^CREATE TABLE "(\w+)"/gm)) expected.push(`r:${name}`);
-      for (const [, name] of statement.matchAll(/sequence name "(\w+)"/gi)) expected.push(`S:${name}`);
-      for (const [, name] of statement.matchAll(/^CREATE FUNCTION (\w+)\(/gm)) expected.push(`f:${name}`);
-      for (const [, name, table, fn] of statement.matchAll(/^CREATE (?:CONSTRAINT )?TRIGGER (\w+) .*? ON (\w+) .*? EXECUTE FUNCTION (\w+)\(/gm)) {
-        expected.push(`t:${table}:${name}:${fn}:O`);
+      for (const [, schema = "public", name] of statement.matchAll(/^CREATE TABLE (?:"(\w+)"\.)?"(\w+)"/gm)) {
+        objects.push(`r:${schema}.${name}`);
+      }
+      for (const [, name] of statement.matchAll(/sequence name "(\w+)"/gi)) objects.push(`S:public.${name}`);
+      for (const [, name, lang, options, body] of statement.matchAll(/^CREATE FUNCTION ([\w.]+)\([^]*?\s+LANGUAGE (\w+)(.*?) AS \$\$([^]*?)\$\$;/gm)) {
+        objects.push(`fn:${qualified(name)}:${lang}:${Number(options.includes("SECURITY DEFINER"))}:${options.includes("STABLE") ? "s" : "v"}:${options.includes("SET search_path") ? "search_path=pg_catalog, pg_temp" : ""}:${body}`);
+      }
+      for (const [, name, when, events, table, clauses, fn] of statement.matchAll(/^CREATE (?:CONSTRAINT )?TRIGGER (\w+) (BEFORE|AFTER) (.*?) ON ([\w.]+) (.*?)EXECUTE FUNCTION ([\w.]+)\(/gm)) {
+        const type = 1 | (when === "BEFORE" ? 2 : 0) | (events.includes("INSERT") ? 4 : 0) |
+          (events.includes("DELETE") ? 8 : 0) | (events.includes("UPDATE") ? 16 : 0);
+        const column = /UPDATE OF (\w+)/.exec(events)?.[1];
+        objects.push(`t:${qualified(table)}:${name}:${qualified(fn)}:O:${type}:${Number(clauses.includes("INITIALLY DEFERRED"))}:${Number(clauses.includes("WHEN ("))}${column ? `:${column}` : ""}`);
       }
     }
   }
-  const catalogIndexes = await sql`
-    SELECT pg_get_indexdef(i.indexrelid) AS definition,
-      i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AS valid
-    FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
-    WHERE c.relnamespace = 'public'::regnamespace
-      AND NOT EXISTS (SELECT FROM pg_constraint k WHERE k.conindid=i.indexrelid AND k.contype IN ('p','u','x'))`;
-  assertIndexDefinitions(indexes, catalogIndexes);
-  const objects = await sql`
-    SELECT relkind::text || ':' || relname AS name FROM pg_class
-      WHERE relnamespace='public'::regnamespace AND relkind NOT IN ('i','I')
-    UNION ALL SELECT 'f:' || proname FROM pg_proc p
-      WHERE pronamespace='public'::regnamespace AND NOT EXISTS (
-        SELECT FROM pg_depend WHERE classid='pg_proc'::regclass AND objid=p.oid AND deptype='e')
-    UNION ALL SELECT concat_ws(':','t',c.relname,t.tgname,p.proname,t.tgenabled)
-      FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid
-      WHERE c.relnamespace='public'::regnamespace AND NOT t.tgisinternal`;
-  const actual = objects.map(({ name }) => name).sort();
+}
+
+export function assertMigrationState(chains, rows, catalog, complete = false) {
+  const pending = [];
+  const expected = [];
+  const indexes = [];
+  const upstream = rows[0]?.length ?? 0;
+  lineage(!rows[1] || upstream === chains[0].files.length);
+  lineage(catalog.drizzle === !!rows[0] && catalog.partner === !!rows[1]);
+  lineage(catalog.gist === (upstream >= 2) && catalog.exclusion === catalog.gist);
+  for (const [i, { files, tables }] of chains.entries()) {
+    const applied = rows[i] ?? [];
+    lineage(rows[i] === null || applied.length > 0);
+    assertJournal(files, applied, complete);
+    if (applied.length < files.length) pending.push(i);
+    expectedObjects(files, applied.length, tables, expected, indexes);
+  }
+  assertIndexDefinitions(indexes, catalog.indexes);
+  const actual = catalog.objects.toSorted();
   expected.sort();
   lineage(actual.length === expected.length && actual.every((name, i) => expected[i] === name));
-  lineage(catalog.gist === (rows.length >= 2) && catalog.exclusion === catalog.gist);
+  return pending;
+}
+
+async function checkState(sql, chains, complete = false) {
+  const [catalog] = await sql`
+    SELECT to_regnamespace('drizzle') IS NOT NULL AS drizzle,
+      to_regnamespace('partner') IS NOT NULL AS partner,
+      to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS native_journal,
+      to_regclass('drizzle.partner_migrations') IS NOT NULL AS partner_journal,
+      (SELECT count(*)::int FROM pg_class WHERE relnamespace=to_regnamespace('drizzle')) AS journal_objects,
+      NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN
+        ('public','information_schema','pg_catalog','pg_toast','drizzle','partner','refref_guard')
+        AND nspname !~ '^pg_(toast_)?temp_[0-9]+$') AND NOT EXISTS (
+        SELECT FROM pg_namespace WHERE nspname IN ('partner','drizzle') AND nspowner<>current_user::regrole
+      ) AS known_schemas,
+      NOT EXISTS (SELECT FROM pg_extension WHERE extname NOT IN ('plpgsql','btree_gist')) AS known_extensions,
+      NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='drizzle' AND (c.relowner=current_user::regrole AND (
+          (c.relname IN ('__drizzle_migrations','partner_migrations') AND c.relkind='r'
+            AND NOT c.relhassubclass AND NOT c.relrowsecurity AND NOT c.relhastriggers AND NOT c.relhasrules
+            AND pg_get_serial_sequence('drizzle.'||c.relname,'id')='drizzle.'||c.relname||'_id_seq'
+            AND (SELECT array_agg(a.attname::text||':'||format_type(a.atttypid,a.atttypmod) ORDER BY a.attnum)
+              FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
+              =ARRAY['id:integer','hash:text','created_at:bigint']
+            AND EXISTS (SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary
+              AND i.indisvalid AND i.indnkeyatts=1 AND i.indkey[0]=1)) OR
+          (c.relname IN ('__drizzle_migrations_id_seq','partner_migrations_id_seq') AND c.relkind='S') OR
+          (c.relname IN ('__drizzle_migrations_pkey','partner_migrations_pkey') AND c.relkind='i'))) IS NOT TRUE) AS known_journal,
+      NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname IN ('public','partner') AND (
+          c.relowner<>current_user::regrole OR c.relrowsecurity OR c.relhasrules OR c.relpersistence<>'p')) AS known_relations,
+      NOT EXISTS (SELECT FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
+        WHERE n.nspname IN ('public','partner','drizzle') AND typtype IN ('d','e','r','m')) AS known_types,
+      NOT EXISTS (SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('public','partner')
+          AND (t.tgenabled<>'O' OR (NOT t.tgisinternal AND t.tgdeferrable<>t.tginitdeferred))) AS enabled,
+      EXISTS (SELECT FROM pg_extension WHERE extname='btree_gist' AND extnamespace='public'::regnamespace) AS gist,
+      EXISTS (SELECT FROM pg_constraint k JOIN pg_index i ON i.indexrelid=k.conindid
+        WHERE k.conname='program_enrollment_no_overlap' AND k.conrelid=to_regclass('public.program_enrollment')
+          AND k.contype='x' AND k.convalidated AND i.indisvalid AND i.indisready AND i.indislive) AS exclusion`;
+  lineage(catalog.known_schemas && catalog.known_extensions && catalog.known_journal &&
+    catalog.known_relations && catalog.known_types && catalog.enabled);
+  lineage(catalog.journal_objects === 3 * (Number(catalog.native_journal) + Number(catalog.partner_journal)));
+  const rows = [
+    catalog.native_journal ? await sql`SELECT hash,created_at FROM ONLY drizzle.__drizzle_migrations ORDER BY id LIMIT ${chains[0].files.length + 1}` : null,
+    catalog.partner_journal ? await sql`SELECT hash,created_at FROM ONLY drizzle.partner_migrations ORDER BY id LIMIT ${chains[1].files.length + 1}` : null,
+  ];
+  catalog.indexes = await sql`
+    SELECT pg_get_indexdef(i.indexrelid) AS definition,
+      i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate AS valid
+    FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname IN ('public','partner')
+      AND NOT EXISTS (SELECT FROM pg_constraint k WHERE k.conindid=i.indexrelid AND k.contype IN ('p','u','x'))`;
+  const objects = await sql`
+    WITH relations AS (
+      SELECT c.oid,c.relkind,n.nspname||'.'||c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname IN ('public','partner') AND c.relkind NOT IN ('i','I')
+    )
+    SELECT relkind::text||':'||name AS name FROM relations
+    UNION ALL SELECT concat_ws(':','c',r.name,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull::int)
+      FROM relations r JOIN pg_attribute a ON a.attrelid=r.oid
+      WHERE r.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+    UNION ALL SELECT concat_ws(':',k.contype,r.name,k.conname)
+      FROM relations r JOIN pg_constraint k ON k.conrelid=r.oid
+      WHERE k.contype IN ('p','u','f','c') AND k.convalidated
+    UNION ALL SELECT concat_ws(':','fn',n.nspname||'.'||p.proname,l.lanname,p.prosecdef::int,p.provolatile,
+      coalesce(array_to_string(p.proconfig,','),''),p.prosrc)
+      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_language l ON l.oid=p.prolang
+      WHERE n.nspname IN ('public','partner','drizzle') AND NOT EXISTS (
+        SELECT FROM pg_depend WHERE classid='pg_proc'::regclass AND objid=p.oid AND deptype='e')
+    UNION ALL SELECT concat_ws(':','t',r.name,t.tgname,n.nspname||'.'||p.proname,t.tgenabled,t.tgtype,
+      t.tginitdeferred::int,(t.tgqual IS NOT NULL)::int,a.attname)
+      FROM pg_trigger t JOIN relations r ON r.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid
+      JOIN pg_namespace n ON n.oid=p.pronamespace
+      LEFT JOIN pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=ANY(t.tgattr)
+      WHERE NOT t.tgisinternal`;
+  catalog.objects = objects.map(({ name }) => name);
+  return assertMigrationState(chains, rows, catalog, complete);
 }
 
 export async function migratePrivate(url) {
@@ -113,40 +256,90 @@ export async function migratePrivate(url) {
   return migrateChecked(url, process.env.REFREF_INSTALLATION_ID, "refref", "refref_migrator");
 }
 
-async function migrateChecked(url, marker, database, role) {
+export function testMigrationUrl(server, database) {
+  if (typeof server !== "string" || !/^postgres:\/\/refref_test:[a-f0-9]{64}@127\.0\.0\.1:5432\/refref_test$/.test(server) ||
+      typeof database !== "string" || database.length > 63 ||
+      !/^refref_test_(?:run_[a-f0-9]{20}_[a-z0-9_]+|template_[a-f0-9]{20}_[a-f0-9]{12})$/.test(database)) {
+    throw new Error("Invalid test migration target");
+  }
+  return `${server.slice(0, -"refref_test".length)}${database}`;
+}
+
+export async function verifyTestServer(admin, expected) {
+  const [server] = await admin`
+    SELECT current_database()='refref_test' AND current_user='refref_test'
+      AND session_user=current_user AND inet_server_addr()='127.0.0.1'::inet
+      AND inet_server_port()=5432 AND current_setting('server_version_num')::int / 10000=16
+      AND current_setting('fsync')='off' AND current_setting('full_page_writes')='off'
+      AND (SELECT marker::text FROM refref_guard.installation)=${expected}
+      AND rolcreatedb AND NOT (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls) AS valid
+    FROM pg_roles WHERE rolname=current_user`;
+  if (!server?.valid) throw new Error("Wrong test server, role, durability or installation marker.");
+}
+
+// The test marker lives only in the runner base, never in the template or a clone.
+export async function migrateTestDatabase(database, oid, requireComplete = false) {
+  const server = process.env.TEST_DATABASE_URL;
+  const url = testMigrationUrl(server, database);
+  if (!/^[1-9]\d*$/.test(oid)) throw new Error("Invalid test database OID");
+  return migrateChecked(url, process.env.REFREF_TEST_MARKER, database, "refref_test", { server, oid, requireComplete });
+}
+
+async function migrateChecked(url, marker, database, role, testTarget) {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(marker ?? "") ||
       Object.keys(process.env).some((key) => /^PG[A-Z]/.test(key))) {
     throw new Error("Missing installation marker or inherited PostgreSQL settings");
   }
+  const tables = migrationSources();
   const [{ default: postgres }, { drizzle }, { migrate }, { readMigrationFiles }] = await Promise.all([
     import("postgres"), import("drizzle-orm/postgres-js"),
     import("drizzle-orm/postgres-js/migrator"), import("drizzle-orm/migrator"),
   ]);
-  const sql = postgres(url, { max: 1, connect_timeout: 5, max_lifetime: null, onnotice() {} });
+  const chains = migrationChains.map((config, index) => {
+    const files = readMigrationFiles(config);
+    assertJournal(files, [], false);
+    return { files, tables: tables[index] };
+  });
+  const options = { max: 1, connect_timeout: 5, max_lifetime: null, onnotice() {} };
+  const testing = role === "refref_test";
+  if (testing) {
+    const admin = postgres(testTarget.server, options);
+    try {
+      await verifyTestServer(admin, marker);
+    } finally {
+      await admin.end();
+    }
+  }
+  const sql = postgres(url, options);
   try {
     // Pin the entire run, not just individual DDL statements. A lost session
     // must abort, never reconnect on a pool slot without the advisory lock.
     await sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_lock(hashtextextended('refref:migrate', 0))`;
+      const installation = testing ? tx`
+          inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=5432 AND d.oid::text=${testTarget.oid}
+          AND current_setting('fsync')='off' AND current_setting('full_page_writes')='off' AND rolcreatedb`
+        : tx`
+          current_setting('fsync')='on' AND current_setting('full_page_writes')='on' AND NOT rolcreatedb
+          AND (SELECT marker::text FROM refref_guard.installation)=${marker}
+          AND (SELECT nspowner FROM pg_namespace WHERE nspname='public')=r.oid`;
       const [target] = await tx`
         SELECT current_database()=${database} AND current_user=${role}
           AND session_user=current_user AND current_schema()='public'
           AND current_setting('server_version_num')::int / 10000 = 16
-          AND current_setting('fsync')='on' AND current_setting('full_page_writes')='on'
-          AND (SELECT marker::text FROM refref_guard.installation)=${marker}
-          AND (SELECT datdba FROM pg_database WHERE datname=current_database())=r.oid
-          AND (SELECT nspowner FROM pg_namespace WHERE nspname='public')=r.oid
-          AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AS valid
-        FROM pg_roles r WHERE rolname=current_user`;
-      if (!target?.valid) throw new Error("Wrong private PostgreSQL installation");
+          AND d.datdba=r.oid AND NOT (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls)
+          AND (${installation}) AS valid
+        FROM pg_roles r JOIN pg_database d ON d.datname=current_database() WHERE rolname=current_user`;
+      if (!target?.valid) throw new Error("Wrong PostgreSQL installation or database owner");
+      const pending = await checkState(tx, chains, testTarget?.requireComplete);
+      if (!pending.length) return;
       // Drizzle's postgres-js migrator opens a transaction of its own. Inside
       // postgres.js begin(), the corresponding operation is a savepoint.
       const db = drizzle(Object.assign(tx, { options: sql.options, begin: (fn) => tx.savepoint(fn) }));
-      for (const config of migrationChains) {
-        const files = readMigrationFiles(config);
-        await checkUpstream(tx, files, false);
-        await migrate(db, config);
-        await checkUpstream(tx, files, true);
+      for (const index of pending) {
+        await migrate(db, migrationChains[index]);
+        const remaining = await checkState(tx, chains, index === migrationChains.length - 1);
+        lineage(!remaining.includes(index));
       }
     });
   } finally {
@@ -168,7 +361,8 @@ async function main() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch(() => {
+  main().catch(error => {
+    if (error instanceof MigrationSourceError) console.error(error.message);
     console.error("Migration refused or failed; application startup blocked.");
     process.exitCode = 1;
   });

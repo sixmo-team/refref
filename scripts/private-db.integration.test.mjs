@@ -59,10 +59,22 @@ test("privateDbBoundary: reject foreign lineage, serialize first migration, repl
   const expected = entries.map(({ tag, when }) => `${createHash("sha256").update(readFileSync(new URL(`${tag}.sql`, folder))).digest("hex")}|${when}`);
   assert.deepEqual(admin(journal).split("\n"), expected);
   assert.deepEqual(entries.map((entry) => entry.tag), ["0000_baseline", "0001_guards"]);
+  const extension = new URL("../packages/coredb/partner-drizzle/", import.meta.url);
+  const partnerEntries = JSON.parse(readFileSync(new URL("meta/_journal.json", extension))).entries;
+  const partnerJournal = "SELECT hash, created_at FROM drizzle.partner_migrations ORDER BY id;";
+  assert.deepEqual(partnerEntries.slice(0, 3).map(row => row.tag), ["0000_partner", "0001_partner_guards", "0002_console_admission"]);
+  assert.deepEqual(admin(partnerJournal).split("\n"), partnerEntries.map(({ tag, when }) =>
+    `${createHash("sha256").update(readFileSync(new URL(`${tag}.sql`, extension))).digest("hex")}|${when}`));
+  assert.equal(app(`SELECT has_table_privilege('partner.console_admission','INSERT') AND
+    has_column_privilege('partner.console_admission','enabled','UPDATE') AND
+    NOT has_column_privilege('partner.console_admission','user_id','UPDATE') AND
+    NOT has_table_privilege('partner.account_state','UPDATE') AND
+    NOT has_table_privilege('partner.project_policy','INSERT')`), "t");
   assert.equal(app('SELECT count(*) FROM "user";'), "0");
   assert.equal(app("SHOW statement_timeout; SHOW lock_timeout; SHOW idle_in_transaction_session_timeout;"), "5s\n2s\n10s");
   assert.equal(app("INSERT INTO workspace (id,name) VALUES ('synthetic','test') RETURNING id;"), "synthetic");
-  for (const query of ["CREATE TABLE public.denied (id int);", "CREATE TEMP TABLE denied(id int);", journal,
+  for (const query of ["CREATE TABLE public.denied (id int);", "CREATE TEMP TABLE denied(id int);", journal, partnerJournal,
+    "CREATE TABLE partner.denied (id int);", "UPDATE partner.console_admission SET user_id=user_id;",
     "SET ROLE refref_migrator;", "CREATE DATABASE denied;", "DELETE FROM refref_guard.installation;"]) {
     const denied = psql(docker, id, "refref_app", "refref", query);
     assert.notEqual(denied.status, 0);
