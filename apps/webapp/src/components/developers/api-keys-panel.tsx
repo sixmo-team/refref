@@ -127,8 +127,8 @@ function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
       })),
       column.text("access", "Access", (key) => ({
         primary: (
-          <span className="text-muted-foreground text-xs font-normal">
-            {describeKeyAccess(key.permissions)}
+          <span className="block max-w-sm whitespace-normal break-words text-muted-foreground text-xs font-normal">
+            {describeKeyAccess(key.permissions, key.partnerGrant)}
           </span>
         ),
       })),
@@ -239,12 +239,13 @@ function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         </DataPanel>
       )}
 
-      <CreateApiKeyDialog
-        workspaceId={workspaceId}
-        onCreated={refresh}
-        open={creating}
-        onOpenChange={setCreating}
-      />
+      {creating && (
+        <CreateApiKeyDialog
+          workspaceId={workspaceId}
+          onCreated={refresh}
+          onClose={() => setCreating(false)}
+        />
+      )}
 
       <AlertDialog
         open={!keys.error && revoking !== null}

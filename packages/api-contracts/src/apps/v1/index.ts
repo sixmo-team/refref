@@ -115,6 +115,7 @@ const projectPath = `${workspacePath}/projects/:projectId`;
  * and the webapp calls it there.
  */
 export const consoleRoutes = {
+  "partner.catalog": { method: "GET", path: `${projectPath}/partner/catalog` },
   "partner.create": { method: "POST", path: `${projectPath}/partner/programs` },
   "partner.get": { method: "GET", path: `${projectPath}/partner/programs/:programId` },
   "partner.payouts": { method: "GET", path: `${projectPath}/partner/payouts` },

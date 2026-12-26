@@ -97,6 +97,7 @@ describe("Console contracts", () => {
         "links.update",
         "participants.getAll",
         "participants.getById",
+        "partner.catalog",
         "partner.create",
         "partner.get",
         "partner.update",

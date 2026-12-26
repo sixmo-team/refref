@@ -1,5 +1,8 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
+import type { apiKeyIssueBase, partnerKeyRequest } from "@refref/api-contracts/v1";
+import type { ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { z } from "zod";
 import { Button } from "@refref/ui/components/ui/button";
 import { Input } from "@refref/ui/components/ui/input";
@@ -36,6 +39,8 @@ import {
   projectEnvironments,
   type ApiKeyPreset,
   type ApiKeyResource,
+  type PartnerAction,
+  type PartnerGrant,
   type ProjectEnvironment,
 } from "@refref/types";
 import { authClient } from "../../lib/auth-client";
@@ -47,28 +52,62 @@ export const environmentLabels: Record<ProjectEnvironment, string> = {
   sandbox: "Sandbox",
 };
 
-/** What each permission preset allows. */
-const presetLabels: Record<ApiKeyPreset, string> = {
+const presets = [...apiKeyPresets, "classic", "partner"] as const;
+type Preset = (typeof presets)[number];
+type KeyRequest = z.infer<typeof partnerKeyRequest> | (z.infer<typeof apiKeyIssueBase> & {
+  preset: ApiKeyPreset;
+  permissions?: Record<string, string[]>;
+  projectIds?: string[];
+});
+
+const presetLabels: Record<Preset, string> = {
   integration: "Integration",
   read_only: "Read-only",
   full_access: "Full access",
   custom: "Custom",
+  classic: "Partner classic",
+  partner: "Partner program",
 };
-const presetHelp: Record<ApiKeyPreset, string> = {
+const presetHelp: Record<Preset, string> = {
   integration:
     "For your app backend: send Events, identify, enroll participants, read Programs and Rewards, record fulfillment, and manage webhooks.",
   read_only:
     "Reads Programs, participants, referrals, Rewards, and webhooks. Changes nothing.",
-  full_access: "Every API operation, also Program changes and Reward voids.",
-  custom: "Choose each permission.",
+  full_access: "Every native API operation, including Program changes and Reward voids.",
+  custom: "Choose each native API permission.",
+  classic: "Classic signup, V1 purchases and program reads for one project.",
+  partner: "Choose actions for one program. Use separate resolve and purchase keys for frozen checkout.",
 };
-/**
- * The access of a listed key in a few words: its preset, or
- * "Custom", and its Projects. A key without permissions no longer works.
- */
+
+// The catalog reports public enrollment, not financial review or historical
+// orders. Core checks those and the separate offer and adjustment admissions.
+function programActions(program: ConsoleResponse<"partner.list">[number]): PartnerAction[] {
+  const active = program.status === "active";
+  const actions: PartnerAction[] = [];
+  if (program.mode === "frozen") {
+    if (active) actions.push("resolve");
+    actions.push("purchase");
+  }
+  if (program.mode === "offer") {
+    if (active) actions.push("offer:resolve", "reserve");
+    actions.push("bind", "settle", "release");
+  } else if (active && (program.enabled || program.mode === "classic")) {
+    actions.push("landing:read");
+  }
+  actions.push("adjust");
+  return actions;
+}
+
+const standaloneActions: readonly PartnerAction[] = ["adjust", "landing:read"];
+
 export function describeKeyAccess(
   permissions: Record<string, string[]> | null | undefined,
+  partner?: Pick<PartnerGrant, "projectId" | "actions"> & { programId?: string | null },
 ): string {
+  if (partner) {
+    const { actions, projectId, programId } = partner;
+    return `Partner: ${actions.join(", ")} · Project ${projectId}${programId ? ` · Program ${programId}` : ""}`;
+  }
   const { [apiKeyProjectsField]: projects, ...rest } = permissions ?? {};
   if (!projects || projects.length === 0)
     return "No permissions: create a new key";
@@ -111,10 +150,9 @@ const expiryOptions = [
 const expiryLabels = Object.fromEntries(expiryOptions);
 
 interface CreateApiKeyDialogProps {
-  workspaceId: string | null;
+  workspaceId: string;
   onCreated: () => void;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
 }
 
 /**
@@ -124,49 +162,67 @@ interface CreateApiKeyDialogProps {
 export function CreateApiKeyDialog({
   workspaceId,
   onCreated,
-  open,
-  onOpenChange,
+  onClose,
 }: CreateApiKeyDialogProps) {
+  const userId = useRouteContext({ from: "/_app", select: context => context.userId });
   const [name, setName] = useState("");
   const [environment, setEnvironment] = useState<ProjectEnvironment>("live");
   const [expiresIn, setExpiresIn] = useState("7776000");
-  const [preset, setPreset] = useState<ApiKeyPreset>("integration");
+  const [preset, setPreset] = useState<Preset>("integration");
   const [custom, setCustom] = useState<Record<string, string[]>>({});
-  const [allProjects, setAllProjects] = useState(true);
+  const [allNativeProjects, setAllNativeProjects] = useState(true);
   const [projectIds, setProjectIds] = useState<string[]>([]);
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState("");
+  const [programId, setProgramId] = useState("");
+  const [actions, setActions] = useState<PartnerAction[]>([]);
+  const [created, setCreated] = useState<{ key: string; access: string } | null>(null);
+  const partner = preset === "classic" || preset === "partner";
+
+  const changeProject = (id: string) => {
+    setProjectId(id);
+    setProgramId("");
+    setActions([]);
+  };
 
   // A Live Project and its Sandbox have one name; the key names the Project
   // of its environment.
   const projects = useConsoleQuery("project.getAll", {}, undefined, {
-    enabled: open,
+    enabled: !created, expectedUserId: userId,
   });
-  const environmentProjects = (projects.data ?? []).map((project) => ({
+  const environmentProjects = (projects.isError ? [] : projects.data ?? []).map((project) => ({
     id: environment === "live" ? project.id : project.sandbox.id,
     name: project.name,
-  }));
+  })).filter(project => project.id !== allProjects);
+  const selectedProject = environmentProjects.find(project => project.id === projectId);
+  const programs = useConsoleQuery("partner.list", {}, selectedProject?.id, {
+    enabled: !created && preset === "partner" && !!selectedProject,
+    expectedUserId: userId, staleTime: 0,
+  });
+  const catalog = programs.isError ? [] : programs.data ?? [];
+  const program = catalog.find(item => item.programId === programId && item.programId !== allProjects);
+  const choices = program ? programActions(program) : [];
+  const standalone = actions.some(action => standaloneActions.includes(action));
+  const missingScope = partner && (!selectedProject || (preset === "partner" && (
+    !program || !actions.length || actions.some(action => !choices.includes(action))
+  )));
 
   const createKeyMutation = useMutation({
-    mutationFn: async (input: { name: string; expiresIn?: number }) => {
-      if (!workspaceId) throw new Error("No active workspace");
-      // The key configuration is the key's environment; its permissions and
-      // Projects are set by core.
+    mutationFn: async (body: KeyRequest) => {
       const { key } = z.object({ key: z.string() }).parse(
         await authClient.$fetch("/refref/api-keys", {
           method: "POST",
           throw: true,
-          body: {
-            ...input,
-            configId: environment,
-            organizationId: workspaceId,
-            preset,
-            ...(preset === "custom" && { permissions: custom }),
-            ...(!allProjects && { projectIds }),
-          },
+          body,
         }),
       );
       // Never retain the one-time secret in the QueryClient mutation cache.
-      setCreatedKey(key);
+      const environment = environmentLabels[body.configId];
+      const access = body.preset === "partner"
+        ? `${environment} · ${describeKeyAccess(null, body)}`
+        : `${presetLabels[body.preset]} access to ${body.projectIds
+          ? `${body.projectIds.length} ${environment} ${body.projectIds.length === 1 ? "project" : "projects"}`
+          : `all ${environment} projects of the workspace, also new ones`}`;
+      setCreated({ key, access });
     },
     onSuccess: () => {
       toast.success("API key created successfully");
@@ -178,12 +234,25 @@ export function CreateApiKeyDialog({
   });
 
   const handleCreate = () => {
-    if (!name.trim()) {
-      toast.error("Please enter a name for the API key");
+    if (missingScope || createKeyMutation.isPending) return;
+    if (!name.trim() || name.trim().length > 64) {
+      toast.error("Enter a key name of 1–64 characters");
       return;
     }
-    if (!allProjects && projectIds.length === 0) {
-      toast.error("Choose at least one project");
+    const base = {
+      name: name.trim(), configId: environment, organizationId: workspaceId,
+      ...(expiresIn !== "0" && { expiresIn: Number(expiresIn) }),
+    };
+    if (partner) {
+      createKeyMutation.mutate({
+        ...base, preset: "partner", projectId,
+        actions: preset === "classic" ? ["classic"] : actions,
+        ...(preset === "partner" && { programId }),
+      });
+      return;
+    }
+    if (!allNativeProjects && (projectIds.length === 0 || projectIds.length > 200)) {
+      toast.error("Choose 1–200 projects");
       return;
     }
     if (
@@ -194,45 +263,29 @@ export function CreateApiKeyDialog({
       return;
     }
 
-    // "0" means the key never expires.
-    const seconds = parseInt(expiresIn);
     createKeyMutation.mutate({
-      name,
-      expiresIn: seconds > 0 ? seconds : undefined,
+      ...base, preset,
+      ...(preset === "custom" && { permissions: custom }),
+      ...(!allNativeProjects && { projectIds }),
     });
   };
 
-  const handleClose = () => {
-    setName("");
-    setEnvironment("live");
-    setExpiresIn("7776000");
-    setPreset("integration");
-    setCustom({});
-    setAllProjects(true);
-    setProjectIds([]);
-    setCreatedKey(null);
-    onOpenChange(false);
-  };
-
   // After the creation, the key shows once; only Done closes the dialog.
-  if (createdKey) {
-    const access = allProjects
-      ? `all ${environmentLabels[environment]} projects of the workspace, also new ones`
-      : `${projectIds.length} ${environmentLabels[environment]} ${projectIds.length === 1 ? "project" : "projects"}`;
+  if (created) {
     return (
       <SecretDialog
-        secret={createdKey}
+        secret={created.key}
         title="Save your API key"
-        description={`Copy this key now: it does not show again. ${presetLabels[preset]} access to ${access}. Use it only on your server.`}
+        description={`Copy this key now: it does not show again. ${created.access}. Use it only on your server.`}
         label="API key"
-        onClose={handleClose}
+        onClose={onClose}
       />
     );
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-lg">
+    <Dialog open onOpenChange={open => { if (!open && !createKeyMutation.isPending) onClose(); }}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg" showCloseButton={!createKeyMutation.isPending}>
         <DialogHeader>
           <DialogTitle>Create API key</DialogTitle>
           <DialogDescription>
@@ -242,11 +295,12 @@ export function CreateApiKeyDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <div className="space-y-4 py-4" inert={createKeyMutation.isPending}>
           <div className="space-y-2">
             <Label htmlFor="name">Name *</Label>
             <Input
               id="name"
+              maxLength={64}
               placeholder="e.g., Production API Key"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -266,6 +320,7 @@ export function CreateApiKeyDialog({
                     "live",
                 );
                 setProjectIds([]);
+                changeProject("");
               }}
               items={environmentLabels}
             >
@@ -289,19 +344,19 @@ export function CreateApiKeyDialog({
             <Label htmlFor="permissions">Permissions</Label>
             <Select
               value={preset}
-              onValueChange={(value) =>
-                setPreset(
-                  apiKeyPresets.find((option) => option === value) ??
-                    "integration",
-                )
-              }
+              onValueChange={(value) => {
+                const next = presets.find(option => option === value);
+                if (!next) return;
+                setPreset(next);
+                changeProject("");
+              }}
               items={presetLabels}
             >
               <SelectTrigger id="permissions">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {apiKeyPresets.map((option) => (
+                {presets.map((option) => (
                   <SelectItem key={option} value={option}>
                     {presetLabels[option]}
                   </SelectItem>
@@ -309,7 +364,8 @@ export function CreateApiKeyDialog({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              {presetHelp[preset]} No key reaches secrets or members.
+              {presetHelp[preset]} {!partner && "Native keys cannot call partner tracking. "}
+              No key reaches secrets or members.
             </p>
             {preset === "custom" && (
               <fieldset className="grid gap-1.5 rounded-md border p-3">
@@ -354,11 +410,59 @@ export function CreateApiKeyDialog({
             )}
           </div>
 
+          {partner ? (
+            <div className="space-y-2">
+              <Label htmlFor="key-project">Project</Label>
+              <select id="key-project" name="projectId" className="h-8 w-full rounded-md border bg-background px-2"
+                value={selectedProject?.id ?? ""} onChange={event => changeProject(event.target.value)}>
+                <option value="">{projects.isPending ? "Loading projects…" : environmentProjects.length
+                  ? "Choose one project" : `No ${environmentLabels[environment]} projects`}</option>
+                {environmentProjects.map(({ id, name }) => <option key={id} value={id}>{name} · {id}</option>)}
+              </select>
+              {projects.isError && <p role="alert">Could not load projects. <Button variant="ghost"
+                onClick={() => void projects.refetch()}>Retry</Button></p>}
+              {preset === "partner" && selectedProject && <>
+                <Label htmlFor="key-program">Partner program</Label>
+                <select id="key-program" name="programId" className="h-8 w-full rounded-md border bg-background px-2"
+                  value={program?.programId ?? ""} onChange={event => {
+                    setProgramId(event.target.value);
+                    setActions([]);
+                  }}>
+                  <option value="">{programs.isPending ? "Loading programs…" : catalog.length
+                    ? "Choose one program" : "No partner programs"}</option>
+                  {catalog.map(item => <option key={item.programId} value={item.programId} disabled={item.programId === allProjects}>
+                    {item.name} · {item.mode} · {item.status} · {item.programId}
+                  </option>)}
+                </select>
+                {programs.isError && <p role="alert">Could not load partner programs. <Button variant="ghost"
+                  onClick={() => void programs.refetch()}>Retry</Button></p>}
+                {program && <fieldset className="rounded-md border p-3">
+                  <legend className="px-1 text-xs">Program actions</legend>
+                  <div className="flex flex-wrap gap-3">
+                    {choices.map(action => (
+                      <label key={action} className="flex items-center gap-1.5">
+                        <Checkbox aria-label={action} checked={actions.includes(action)}
+                          disabled={actions.length > 0 && !actions.includes(action) &&
+                            (standalone || standaloneActions.includes(action))}
+                          onCheckedChange={checked => setActions(current => checked
+                            ? [...current, action] : current.filter(item => item !== action))} />
+                        {action}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Landing reads and adjustments each need a separate key. Offers, adjustments and frozen
+                    checkout require approval. Archived purchases require an existing order or receipt.
+                  </p>
+                </fieldset>}
+              </>}
+            </div>
+          ) : (
           <div className="space-y-2">
             <Label>Projects</Label>
             <RadioGroup
-              value={allProjects ? "all" : "selected"}
-              onValueChange={(value) => setAllProjects(value === "all")}
+              value={allNativeProjects ? "all" : "selected"}
+              onValueChange={(value) => setAllNativeProjects(value === "all")}
               className="grid gap-1.5"
             >
               <label className="flex items-center gap-2 text-[13px]">
@@ -373,7 +477,7 @@ export function CreateApiKeyDialog({
                 Only these projects
               </label>
             </RadioGroup>
-            {!allProjects && (
+            {!allNativeProjects && (
               <fieldset className="grid gap-1.5 rounded-md border p-3">
                 <legend className="sr-only">Projects of the key</legend>
                 {environmentProjects.length === 0 && (
@@ -391,6 +495,7 @@ export function CreateApiKeyDialog({
                     <Checkbox
                       aria-label={project.name}
                       checked={projectIds.includes(project.id)}
+                      disabled={projectIds.length >= 200 && !projectIds.includes(project.id)}
                       onCheckedChange={(checked) =>
                         setProjectIds((current) =>
                           checked
@@ -405,6 +510,7 @@ export function CreateApiKeyDialog({
               </fieldset>
             )}
           </div>
+          )}
 
           <div className="space-y-2">
             <Label htmlFor="expiry">Expiry</Label>
@@ -435,10 +541,10 @@ export function CreateApiKeyDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={handleClose}>
+          <Button variant="outline" onClick={onClose} disabled={createKeyMutation.isPending}>
             Cancel
           </Button>
-          <Button onClick={handleCreate} disabled={createKeyMutation.isPending}>
+          <Button onClick={handleCreate} disabled={missingScope || createKeyMutation.isPending}>
             {createKeyMutation.isPending ? "Creating…" : "Create key"}
           </Button>
         </DialogFooter>

@@ -3,7 +3,8 @@ import { consoleContracts, portalLegacyEconomics, portalTermsSnapshot, type Cons
 import { partnerOfferTerms } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { serverNow } from "../programs.js";
 import { matchingApproval } from "./program-policy.js";
@@ -58,11 +59,21 @@ export async function readProgram(tx: Transaction, projectId: string, programId:
   return row;
 }
 
-export const listPartnerPrograms = admin(consoleContracts["partner.list"].request.extend(project),
-  (tx, { projectId }) => tx.select({ ...fields, referralCount: sql<number>`count(${p.referral.id})`.mapWith(Number) })
-    .from(programs).leftJoin(p.referral, and(eq(p.referral.projectId, projectId), eq(p.referral.programId, programs.id)))
+function programRows<T extends SelectedFields>(tx: Transaction, projectId: string, columns: T) {
+  return tx.select(columns).from(programs)
+    .leftJoin(p.referral, and(eq(p.referral.projectId, projectId), eq(p.referral.programId, programs.id)))
     .where(eq(programs.projectId, projectId)).groupBy(programs.id)
-    .orderBy(asc(programs.name), asc(programs.id)));
+    .orderBy(asc(programs.name), asc(programs.id));
+}
+
+export const partnerCatalog = member(consoleContracts["partner.catalog"].request.extend(project),
+  (tx, { projectId }) => programRows(tx, projectId, {
+    id: programs.id, name: programs.name, templateId: programs.templateId, mode: programs.mode,
+    status: programs.status, referrals: count(p.referral.id),
+  }));
+
+export const listPartnerPrograms = admin(consoleContracts["partner.list"].request.extend(project),
+  (tx, { projectId }) => programRows(tx, projectId, { ...fields, referralCount: count(p.referral.id) }));
 
 export function consentEconomics(mode: typeof programs.$inferSelect.mode, economics: unknown) {
   if (mode !== "offer") return portalLegacyEconomics.parse(economics);

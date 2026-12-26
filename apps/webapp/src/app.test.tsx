@@ -702,6 +702,21 @@ describe("Workspace API keys", () => {
     });
   });
 
+  it("Ключи по средам: shows project and program grants instead of missing native permissions", async () => {
+    const key = { permissions: null, createdAt: at, expiresAt: null, lastRequest: null };
+    authClient.$fetch.mockResolvedValue({ items: [
+      { ...key, id: "one", name: "Registration", configId: "sandbox", start: "rr_sandbox_ab",
+        partnerGrant: { workspaceId: "ws_a", environment: "sandbox", projectId: "prj_test", programId: null, actions: ["classic"] } },
+      { ...key, id: "two", name: "Checkout", configId: "live", start: "rr_live_ab",
+        partnerGrant: { workspaceId: "ws_a", environment: "live", projectId: "prj_acme", programId: "frozen-01", actions: ["resolve", "purchase"] } },
+    ] });
+    await open("/ws_a/settings/api-keys");
+    await waitFor(() => expect(text()).toContain("Registration"));
+    expect(text()).toContain("classic · Project prj_test");
+    expect(text()).toContain("resolve, purchase · Project prj_acme · Program frozen-01");
+    expect(text()).not.toContain("No permissions");
+  });
+
   it("are not listed for a member", async () => {
     auth.state.role = "member";
     await open("/ws_a/settings/api-keys");

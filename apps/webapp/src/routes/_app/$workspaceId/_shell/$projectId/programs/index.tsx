@@ -36,16 +36,17 @@ function ProgramsPage() {
       <Plus /> {label}
     </Button>
   );
-  const {
-    data: programs,
-    isLoading,
-    error,
-  } = useConsoleQuery("program.getAll", {}, projectId);
+  const { userId } = Route.useRouteContext();
+  const native = useConsoleQuery("program.getAll", {}, projectId, { expectedUserId: userId });
   const records = useProgramActivity(projectId, 30);
   const isAdmin = useIsWorkspaceAdmin();
-  const { userId } = Route.useRouteContext();
-  const project = useConsoleQuery("project.get", {}, projectId, { enabled: !!isAdmin, expectedUserId: userId });
-  const partners = useConsoleQuery("partner.list", {}, projectId, { enabled: !!isAdmin, staleTime: 0, expectedUserId: userId });
+  const project = useConsoleQuery("project.get", {}, projectId, { expectedUserId: userId });
+  const admitted = project.isSuccess && project.data.partnerPrograms === true;
+  const catalog = useConsoleQuery("partner.catalog", {}, projectId, { enabled: admitted, staleTime: 0, expectedUserId: userId });
+  const partnerQuery = admitted ? catalog : project;
+  const partners = admitted && catalog.isSuccess ? catalog.data : undefined;
+  const programs = native.isSuccess ? native.data : undefined;
+  const total = (programs?.length ?? 0) + (partners?.length ?? 0);
   // Live Programs first; the API returns them oldest first.
   const sorted = [...(programs ?? [])].sort(
     (a, b) => statusOrder[a.status] - statusOrder[b.status],
@@ -55,37 +56,36 @@ function ProgramsPage() {
     <div className="flex-1 space-y-4 overflow-auto p-5">
       <PageHeader
         title="Programs"
-        badge={
-          programs &&
-          programs.length > 0 && <CountBadge>{programs.length}</CountBadge>
-        }
+        badge={native.isSuccess && partnerQuery.isSuccess && total > 0 && <CountBadge>{total}</CountBadge>}
         description="What each Program rewards, and whether it is running."
-        actions={isAdmin && <>
-          {project.data?.partnerPrograms && <PartnerCreate projectId={projectId} userId={userId} />}
-          {newProgram("New program")}
+        actions={<>
+          {partners && <PartnerCreate key={JSON.stringify([userId, workspaceId, projectId])}
+            projectId={projectId} userId={userId} catalog={partners} />}
+          {isAdmin && newProgram("New program")}
         </>}
       />
-      {error && (
+      {native.error && (
         <p role="alert" className="text-danger text-[13px]">
-          {error.message}
+          {native.error.message}{" "}
+          <Button size="sm" variant="outline" onClick={() => void native.refetch()}>Retry</Button>
         </p>
       )}
-      {isAdmin && partners.error && (
+      {partnerQuery.error && (
         <div role="alert" className="space-x-2 text-sm">
           <span>{tr("Не удалось загрузить партнёрские программы.", "Partner programs unavailable.")}</span>
-          <Button size="sm" variant="outline" onClick={() => void partners.refetch()}>{tr("Повторить", "Retry")}</Button>
+          <Button size="sm" variant="outline" onClick={() => void partnerQuery.refetch()}>{tr("Повторить", "Retry")}</Button>
         </div>
       )}
-      {isAdmin && !partners.error && !!partners.data?.length && (
+      {!!partners?.length && (
         <section className="divide-y rounded-xl border px-4" aria-labelledby="partner-programs-title">
           <h2 id="partner-programs-title" className="py-3 text-sm font-medium">{tr("Партнёрские программы", "Partner programs")}</h2>
-          {partners.data.map(({ programId, name, status, referralCount }) => (
+          {partners.map(({ id: programId, name, status, referrals }) => (
             <div key={programId} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
               <Link to="/$workspaceId/$projectId/partners/$programId" params={{ workspaceId, projectId, programId }}
                 className="hover:underline">{name} <span className="text-muted-foreground">{status}</span></Link>
               <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
                 search={{ partner: true, program: programId }} className="underline underline-offset-4 tabular-nums">
-                {referralCount} {tr("направлений", "referrals")} · {tr("Аналитика", "Analytics")}
+                {referrals} {tr("направлений", "referrals")} · {tr("Аналитика", "Analytics")}
               </Link>
             </div>
           ))}
@@ -97,17 +97,17 @@ function ProgramsPage() {
           <Button size="sm" variant="outline" onClick={() => void records.retry()}>Retry report</Button>
         </p>
       )}
-      {isLoading ? (
+      {native.isPending || (partnerQuery.isPending && !programs?.length) ? (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((index) => (
             <Skeleton key={index} className="h-52 rounded-xl" />
           ))}
         </div>
-      ) : programs?.length === 0 ? (
+      ) : native.isSuccess && partnerQuery.isSuccess && total === 0 ? (
         <EmptyState
           icon={<Layers />}
-          title={isAdmin && partners.data?.length ? "No native programs yet" : "No programs yet"}
-          description="A Program says who earns what: a referral Program rewards referrers and the people they bring, a loyalty Program rewards members for their own purchases. Start from a template in a few clicks."
+          title="No programs yet"
+          description="A Program says who earns what: a referral Program rewards referrers and the people they bring, a loyalty Program rewards members for their own purchases."
           action={isAdmin && newProgram("Browse templates")}
         />
       ) : (

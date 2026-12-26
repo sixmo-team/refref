@@ -171,6 +171,7 @@ export {
 export { portalOperation } from "./partner/portal.js";
 export { codeStats } from "./partner/code-stats.js";
 export {
+  partnerCatalog,
   listPartnerPrograms,
   partnerSettings,
   publishPartnerTerms,

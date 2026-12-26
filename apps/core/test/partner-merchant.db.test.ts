@@ -1,5 +1,5 @@
 import { type ConsoleOperation, consoleContracts } from "@refref/api-contracts/apps/v1";
-import { schema } from "@refref/coredb";
+import { partnerSchema as p, schema } from "@refref/coredb";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -119,4 +119,30 @@ it("Снять URL: keep Sandbox, block a dependent link until its destination c
   expect((await point(landingPageUrl)).statusCode).toBe(200);
   expect((await update(projectId, null)).statusCode).toBe(200);
   expect((await point(`${site}/shop`)).statusCode).toBe(400);
+});
+
+it("memberCatalog: only this project's program summaries and referral counts, never admin settings", async () => {
+  const { projectId, sandboxProjectId, programId, referrerParticipantId } = world.p2;
+  await app.db.insert(p.projectPolicy).values([projectId, sandboxProjectId].map(id => ({
+    projectId: id, ingress: "partner" as const, customerKind: "individual" as const,
+  })));
+  await app.db.insert(p.program).values([
+    { projectId, id: programId, name: "Readers", mode: "classic", templateId: "single-sided", status: "active",
+      selfService: true, config: { privateNote: "private" } },
+    { projectId, id: "archive", name: "Archive", mode: "frozen", templateId: "double-sided", status: "archived" },
+    { projectId: sandboxProjectId, id: "sandbox", name: "Sandbox", mode: "classic", templateId: "single-sided", status: "pending_setup" },
+  ]);
+  await app.db.insert(p.referral).values(["a", "b"].map(id => ({
+    id, externalId: id, projectId, programId, referrerId: referrerParticipantId,
+  })));
+  const catalog = await send(member, "partner.catalog", projectId);
+  expect(catalog.statusCode).toBe(200);
+  expect(catalog.json()).toEqual([
+    { id: "archive", name: "Archive", mode: "frozen", templateId: "double-sided", status: "archived", referrals: 0 },
+    { id: programId, name: "Readers", mode: "classic", templateId: "single-sided", status: "active", referrals: 2 },
+  ]);
+  expect((await send(owner, "partner.catalog", sandboxProjectId)).json()).toMatchObject([{ id: "sandbox", referrals: 0 }]);
+  expect((await send(member, "partner.catalog", world.p3.projectId)).statusCode).toBe(404);
+  expect((await send(member, "partner.list", projectId)).statusCode).toBe(403);
+  expect((await send(member, "partner.settings", projectId, { programId })).statusCode).toBe(403);
 });

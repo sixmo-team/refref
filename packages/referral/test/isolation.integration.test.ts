@@ -870,6 +870,7 @@ describe("Workspace and Project isolation of shared services", () => {
         referral.initializeLegacyWidget,
         referral.createPartnerEvent,
         referral.updatePartnerEventStatus,
+        referral.partnerCatalog,
         referral.listPartnerPrograms,
         referral.partnerSettings,
         referral.publishPartnerTerms,

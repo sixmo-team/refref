@@ -44,6 +44,7 @@ import {
   reorderPartnerRules,
   createPartnerEvent,
   updatePartnerEventStatus,
+  partnerCatalog,
   listPartnerPrograms,
   partnerSettings,
   decidePartnerCommission,
@@ -171,6 +172,7 @@ export const consoleServiceRoutes = (
   editWorkspaceMember: Auth["editWorkspaceMember"],
   invite?: ConsoleInviteConfig,
 ): ConsoleRoutes => ({
+  "partner.catalog": { service: partnerCatalog },
   "partner.create": { service: createPartnerProgram },
   "partner.get": { service: getPartnerProgram },
   "console.invite": { service: (principal, input) => consoleInvite(invite, principal, input) },

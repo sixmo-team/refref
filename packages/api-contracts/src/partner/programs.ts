@@ -1,6 +1,6 @@
 import { legacyWidgetConfigSchema, partnerPercentPattern, partnerRewardPattern, validClassicVariable } from "@refref/types";
 import { z } from "zod";
-import { type AppsV1Contract, id, text } from "../apps/v1/common";
+import { type AppsV1Contract, count, id, noInput, text } from "../apps/v1/common";
 import { partnerCurrencySchema as currency } from "./checkout";
 import { portalTermsSnapshot } from "./portal";
 
@@ -20,6 +20,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const date = z.iso.datetime().refine(value => !/\.\d{4,}Z$/.test(value), "Use millisecond precision").nullable();
 const period = z.strictObject({ startDate: date, endDate: date });
 const name = z.string().trim().min(1).max(100);
+const mode = z.enum(["classic", "frozen", "offer"]);
 const change = { programId: id, revision: z.int().positive() };
 const result = z.object({ ...change, version: z.int().positive(), status: text });
 const brand = z.strictObject({ primaryColor: z.string().regex(/^#[0-9a-f]{6}$/i), landingPageUrl: z.url({ protocol: /^https?$/ }) });
@@ -47,10 +48,14 @@ export const partnerRewardConfig = z.strictObject({
 export type PartnerRewardConfig = z.infer<typeof partnerRewardConfig>;
 
 export const partnerProgramContracts = {
+  "partner.catalog": {
+    request: noInput,
+    response: z.array(z.object({ id, name: text, templateId: text, mode, status: text, referrals: count })),
+  },
   "partner.create": { request: z.strictObject({ name, templateId: z.enum(["single-sided", "double-sided"]) }), response: result },
   "partner.get": {
     request: z.strictObject({ programId: id }),
-    response: result.extend({ name: text, templateId: text, mode: z.enum(["classic", "frozen", "offer"]),
+    response: result.extend({ name: text, templateId: text, mode,
       serverTracking: z.boolean(), period, currency: currency.nullable(), basis: basis.nullable(),
       termsFingerprint: hash, reviewFingerprint: hash, rewardConfig: partnerRewardConfig.nullable(),
       rules: z.array(rule), brandConfig: z.object(brand.shape).nullable(), widgetConfig: design.nullable() }),

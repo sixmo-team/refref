@@ -891,6 +891,7 @@ const partnerRequests = {
 const projectRequests: Partial<
   Record<ConsoleOperation, (own: Ids) => Request>
 > = {
+  "partner.catalog": () => ({}),
   "partner.get": o => ({ programId: o.programId }),
   "partner.create": () => ({ templateId: "double-sided", name: "New" }),
   "partner.update": o => ({ ...editPartner(o), name: "Local" }),

@@ -99,7 +99,7 @@ function NewProgramPage() {
       )}
       {isAdmin === false && (
         <p role="alert" className="text-warning text-[13px]">
-          Only a Workspace owner or admin can create a Program.
+          Only a Workspace owner or admin can create a native Program.
         </p>
       )}
       {choosing ? (

@@ -26,27 +26,32 @@ const controls = "flex flex-wrap items-center gap-2";
 const check = "size-4 accent-primary";
 const currencies = ["USD", "EUR", "GBP", "RUB"] as const;
 
-export function PartnerCreate(props: Project) {
+export function PartnerCreate(props: Project & { catalog: ConsoleResponse<"partner.catalog"> }) {
   const workspaceId = useUrlWorkspaceId();
   const navigate = useNavigate();
   const action = usePartnerAction(props);
   const [creating, setCreating] = useState(false);
+  const singleTaken = props.catalog.some(row => row.templateId === "single-sided");
+  const doubleTaken = props.catalog.some(row => row.templateId === "double-sided");
+  if (singleTaken && doubleTaken) return <p className="text-muted-foreground text-sm">
+    {tr("Оба шаблона заняты, включая архив.", "Both partner templates are in use, including archived programs.")}</p>;
   if (!creating) return <Button variant="outline" size="sm" onClick={() => setCreating(true)}>
     {tr("Новая партнёрская программа", "New partner program")}</Button>;
   return <form className="space-y-3 border-y py-4 text-sm" onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const name = String(data.get("name")).trim();
-    const templateId = data.get("templateId") === "double-sided" ? "double-sided" : "single-sided";
-    if (name) void action.run("partner.create", { name, templateId }, ({ programId }) => {
+    const templateId = data.get("templateId");
+    if (!name || (templateId !== "single-sided" && templateId !== "double-sided")) return;
+    void action.run("partner.create", { name, templateId }, ({ programId }) => {
       void navigate({ to: "/$workspaceId/$projectId/partners/$programId", params: { workspaceId, projectId: props.projectId, programId } });
     });
   }}>
     <fieldset disabled={action.busy} className={columns}>
       <label>{tr("Название программы", "Program name")}<input className={inputStyle} name="name" required maxLength={100} pattern=".*\S.*" /></label>
       <label>{tr("Шаблон", "Template")}<select className={inputStyle} name="templateId">
-        <option value="single-sided">Single · {tr("Вознаграждение", "Referral reward")}</option>
-        <option value="double-sided">Double · {tr("Скидка при оплате", "Checkout discount")}</option>
+        {!singleTaken && <option value="single-sided">Single · {tr("Вознаграждение", "Referral reward")}</option>}
+        {!doubleTaken && <option value="double-sided">Double · {tr("Скидка при оплате", "Checkout discount")}</option>}
       </select></label>
     </fieldset>
     <p>{tr("Один слот на шаблон, включая архив. Создание не запускает программу.", "One slot per template, including archived programs. Creation does not activate the program.")}</p>
@@ -99,12 +104,12 @@ export function PartnerEditor(props: Project & { programId: string }) {
     <div hidden={step !== 1} className="space-y-4">
       {mode === "offer" ? <p>{tr("Условия предложения управляются отдельно.", "Offer terms are managed separately.")}</p> : <>
         {!admin && <p>{tr("Награды изменяет владелец или администратор.", "An owner or administrator can change rewards.")}</p>}
-        <fieldset disabled={!admin || locked || busy || status === "paused"}>
+        {admin && <fieldset disabled={locked || busy || status === "paused"}>
           <Rewards program={program} save={(input, done) => void action.run("partner.configure", input, result => {
             done(); setSaved(tr("Награды сохранены.", "Rewards saved."));
             if (result.status !== "pending_approval") setStep(2);
           })} />
-        </fieldset>
+        </fieldset>}
         {admin && status === "pending_approval" && <fieldset disabled={busy}>
           <Approval key={program.reviewFingerprint} program={program} save={input => void action.run("partner.approve", input, () => {
             setSaved(tr("Условия одобрены.", "Terms approved.")); setStep(2);
@@ -131,7 +136,8 @@ function Brand({ program, save }: { program: Program; save: Save<Update> }) {
   const current = draft ?? { revision: program.revision, name: program.name, landingPageUrl: program.brandConfig?.landingPageUrl ?? "",
     primaryColor: program.brandConfig?.primaryColor ?? defaultBrandColor };
   const { revision, name, landingPageUrl, primaryColor } = current;
-  const brandChanged = primaryColor !== program.brandConfig?.primaryColor || landingPageUrl !== program.brandConfig?.landingPageUrl;
+  const brandChanged = primaryColor !== (program.brandConfig?.primaryColor ?? defaultBrandColor) ||
+    landingPageUrl !== (program.brandConfig?.landingPageUrl ?? "");
   return <form className="space-y-3" onSubmit={event => {
     event.preventDefault();
     if (revision !== program.revision || !name.trim()) return;
@@ -139,12 +145,12 @@ function Brand({ program, save }: { program: Program; save: Save<Update> }) {
       ...(brandChanged && { brandConfig: { landingPageUrl, primaryColor } }) }, () => setDraft(undefined));
   }}>
     <div className={columns}>
-      <label>{tr("Название программы", "Program name")}<input required maxLength={100} pattern=".*\S.*" className={inputStyle}
+      <label>{tr("Название программы", "Program name")}<input name="name" required maxLength={100} pattern=".*\S.*" className={inputStyle}
         value={name} onChange={event => setDraft({ ...current, name: event.target.value })} /></label>
       <label>{tr("Цвет бренда", "Brand color")} (#RRGGBB)<input required pattern="#[0-9A-Fa-f]{6}" className={inputStyle}
         value={primaryColor} onChange={event => setDraft({ ...current, primaryColor: event.target.value })} /></label>
     </div>
-    <label className="block">{tr("Целевая страница", "Landing page")}<input type="url" required pattern="https?://.+" className={inputStyle}
+    <label className="block">{tr("Целевая страница", "Landing page")}<input type="url" required={brandChanged} pattern="https?://.+" className={inputStyle}
       value={landingPageUrl} onChange={event => setDraft({ ...current, landingPageUrl: event.target.value })} /></label>
     <p className="text-muted-foreground">{tr("Используйте доверенный адрес проекта без refcode, личных данных или токенов.",
       "Use an approved project URL without refcode, personal details or tokens.")}</p>

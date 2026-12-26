@@ -186,7 +186,8 @@ export function usePartnerAction({ projectId, userId }: Pick<DirectoryProps, "pr
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : tr("Изменение не сохранено.", "Change not saved."));
       if (reason instanceof ConsoleError && reason.status === 409)
-        await client.invalidateQueries({ queryKey: ["console", workspaceId, "partner.get"] });
+        await client.invalidateQueries({ queryKey: ["console", workspaceId,
+          operation === "partner.create" ? "partner.catalog" : "partner.get", { projectId, expectedUserId: userId }] });
       if (reason instanceof ConsoleError && (reason.status === 401 || reason.status === 403))
         await client.invalidateQueries({ queryKey: ["workspace-role", workspaceId] });
     } finally { latch.current = false; setBusy(false); }

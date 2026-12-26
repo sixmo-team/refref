@@ -126,7 +126,7 @@ it("Строка 251: complete tied pages, literal text, UTC dates and numeric t
 it("Два масштаба: total, top and trend stay scoped without dropping zero referrers", async () => {
   const { db, send, projectId, programId, participantId, other } = await fixture("performance");
   await db.insert(p.program).values({ projectId, id: "second", name: "Second", mode: "classic",
-    templateId: "single-sided", status: "active" });
+    templateId: "double-sided", status: "active" });
   await db.insert(p.referral).values([programId, "second", "second"].map((campaign, index) => ({
     id: `ref-${index}`, externalId: `source-${index}`, referrerId: participantId, projectId, programId: campaign,
   })));

@@ -53,9 +53,10 @@ function AdminAccess({ userId, workspaceId, projectId, programId }: {
     }),
     enabled: signedIn, retry: false, staleTime: 0, refetchOnMount: "always",
   });
-  const project = useConsoleQuery("project.get", {}, projectId);
-  const checking = session.isPending || session.isRefetching || role.isFetching || project.isFetching;
   const allowed = role.isFetchedAfterMount && !role.error && (role.data?.role === "admin" || role.data?.role === "owner");
+  const project = useConsoleQuery("project.get", {}, projectId, { expectedUserId: userId, enabled: signedIn && allowed });
+  if (role.isSuccess && role.data?.role === "member") return null;
+  const checking = session.isPending || session.isRefetching || role.isFetching || project.isFetching;
   if (!signedIn || !allowed || denied || project.error || project.data?.id !== projectId || project.data.workspaceId !== workspaceId) {
     if (checking) return <p role="status">{tr("Проверяем доступ…", "Checking access…")}</p>;
     return <section className="space-y-3" role="alert">

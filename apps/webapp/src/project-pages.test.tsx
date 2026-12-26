@@ -566,6 +566,7 @@ beforeEach(() => {
       counterpartId: "prj_acme_sandbox",
     }),
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs": () => [],
+    "GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/catalog": () => [],
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/programs": () => [
       { ...program, enrollmentCount: 3, referralCount: 2 },
     ],
@@ -693,6 +694,12 @@ afterEach(() => {
 });
 
 describe("Programs", () => {
+  const admitted = () => ({ ...project, counterpartId: "prj_acme_sandbox", partnerPrograms: true });
+  const catalog = `GET ${acmePath}/partner/catalog`;
+  const campaign = {
+    id: "program-a", name: "Merchant program", templateId: "single-sided", mode: "frozen", status: "active", referrals: 251,
+  };
+
   it("list the Programs of the Project, and an owner can create one", async () => {
     await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("Spring referrals"));
@@ -715,17 +722,16 @@ describe("Programs", () => {
   });
 
   it("offers partner creation on an admitted empty Live project without hiding the native template gallery", async () => {
-    core[`GET ${acmePath}`] = () => ({ ...project, counterpartId: "prj_acme_sandbox", partnerPrograms: true });
+    core[`GET ${acmePath}`] = admitted;
+    core[`GET ${acmePath}/programs`] = () => [];
     await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("New partner program"));
     expect(text()).toContain("New program");
   });
 
-  it("links a partner campaign only through the URL Project's partner settings", async () => {
-    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs"] = () => [{
-      programId: "program-a", name: "Merchant program", mode: "frozen", status: "active", version: 1,
-      enabled: false, startDate: null, endDate: null, referralCount: 251,
-    }];
+  it("Два program-a: links each program and its analytics through the right catalog", async () => {
+    core[`GET ${acmePath}`] = admitted;
+    core[catalog] = () => [campaign];
     await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("Merchant program"));
     expect(text()).toContain("251 referrals");
@@ -734,12 +740,89 @@ describe("Programs", () => {
     expect(find('a[href="/ws_a/prj_acme/partners/program-a"]').textContent).toContain("Merchant program");
     expect(find('a[href="/ws_a/prj_acme/programs/program-a"]').textContent).toContain("Spring referrals");
   });
-  it("hide Program creation from a member", async () => {
+
+  it("memberCatalog: a member can open a partner-only project and create in its free slot without admin access", async () => {
     member.role = "member";
+    core[`GET ${acmePath}`] = admitted;
+    core[`GET ${acmePath}/programs`] = () => [];
+    core[catalog] = () => [{ ...campaign, status: "archived" }];
+    const post = `POST ${acmePath}/partner/programs`;
+    const shell = { programId: "new-double", status: "pending_setup", version: 1, revision: 1 };
+    core[post] = () => shell;
+    const detail = `GET ${acmePath}/partner/programs/new-double`;
+    core[detail] = () => ({
+      ...shell, name: "Readers", mode: "classic", templateId: "double-sided", serverTracking: false,
+      currency: null, basis: null, period: { startDate: null, endDate: null }, termsFingerprint: "a".repeat(64),
+      reviewFingerprint: "b".repeat(64), rules: [], rewardConfig: null, widgetConfig: null, brandConfig: null,
+    });
+    core[`${detail}/breakdown`] = () => ({ events: [], rewards: [], recentEvents: [] });
+    const router = await open("/ws_a/prj_acme/programs");
+    await waitFor(() => expect(text()).toContain("Merchant program"));
+    expect(find('a[href="/ws_a/prj_acme/partners/program-a"]').textContent).toContain("archived");
+    expect(text()).toContain("251 referrals");
+    expect(text()).not.toMatch(/No programs yet|New program|Browse templates/);
+    expect(requests(`GET ${acmePath}/partner/programs`)).toEqual([]);
+    click(button("New partner program"));
+    expect(field("templateId").value).toBe("double-sided");
+    enter(field("name"), "Readers");
+    submit(button("Create partner program"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_acme/partners/new-double"));
+    await waitFor(() => expect(button("Save brand")).toBeTruthy());
+    expect(requests(post).map(r => r.body)).toEqual([{ name: "Readers", templateId: "double-sided" }]);
+    expect(text()).not.toMatch(/Archive partner program|Save rewards|Approve saved terms|Add rule|Check access/);
+    expect(requests(`${detail}/settings`)).toEqual([]);
+    const rename = `PATCH ${acmePath}/partner/programs/new-double`;
+    core[rename] = () => ({ ...shell, revision: 2 });
+    const save = button("Save brand");
+    enter(field("name", save.form), "Book club");
+    expect(save.form?.checkValidity()).toBe(true);
+    submit(save);
+    await waitFor(() => expect(requests(rename).map(r => r.body)).toEqual([{ name: "Book club", revision: 1 }]));
+  });
+
+  it("memberCatalog: a failed catalog is not empty and retry recovers without replaying a creation conflict", async () => {
+    member.role = "member";
+    core[`GET ${acmePath}`] = admitted;
+    core[`GET ${acmePath}/programs`] = () => [];
+    core[catalog] = () => json(404, { error: { code: "NOT_FOUND", message: "Unavailable" } });
     await open("/ws_a/prj_acme/programs");
-    await waitFor(() => expect(text()).toContain("Spring referrals"));
-    expect(text()).not.toContain("New program");
-    expect(requests("GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs")).toHaveLength(0);
+    await waitFor(() => expect(text()).toContain("Partner programs unavailable."));
+    expect(text()).not.toMatch(/No programs yet|New partner program/);
+    core[catalog] = () => [];
+    click(button("Retry"));
+    await waitFor(() => expect(text()).toContain("No programs yet"));
+    click(button("New partner program"));
+    enter(field("name"), "Already taken");
+    const post = `POST ${acmePath}/partner/programs`;
+    core[post] = () => {
+      core[catalog] = () => [campaign];
+      return json(409, { error: { code: "CONFLICT", message: "Slot in use" } });
+    };
+    submit(button("Create partner program"));
+    await waitFor(() => expect(text()).toContain("Merchant program"));
+    expect(field("templateId").value).toBe("double-sided");
+    expect(text()).toContain("Slot in use");
+    expect(requests(post)).toHaveLength(1);
+  });
+
+  it("memberCatalog: switching to a native-only Sandbox drops the Live catalog and draft", async () => {
+    member.role = "member";
+    core[`GET ${acmePath}`] = admitted;
+    core[catalog] = () => [campaign];
+    core[`GET ${acmePath}_sandbox`] = () => ({
+      ...project, id: "prj_acme_sandbox", environment: "sandbox", liveProjectId: "prj_acme",
+      slug: "acme-sandbox", counterpartId: "prj_acme",
+    });
+    core[`GET ${acmePath}_sandbox/programs`] = () => [];
+    core[`GET ${acmePath}_sandbox/analytics/period`] = periodReport;
+    const router = await open("/ws_a/prj_acme/programs");
+    await waitFor(() => expect(text()).toContain("Merchant program"));
+    click(button("New partner program"));
+    enter(field("name"), "Live draft");
+    await act(() => router.navigate({ href: "/ws_a/prj_acme_sandbox/programs" }));
+    await waitFor(() => expect(text()).toContain("No programs yet"));
+    expect(text()).not.toMatch(/Merchant program|New partner program|Create partner program|New program|Browse templates/);
+    expect(requests(`GET ${acmePath}_sandbox/partner/catalog`)).toEqual([]);
   });
 
   it("tell that the Project has no Program", async () => {
@@ -1060,7 +1143,7 @@ describe("Programs", () => {
       expect(text()).toContain("Only a Workspace owner or admin can create it"),
     );
     expect(text()).toContain(
-      "Only a Workspace owner or admin can create a Program.",
+      "Only a Workspace owner or admin can create a native Program.",
     );
     expect(button("Go live").disabled).toBe(true);
     expect(button("Save as draft").disabled).toBe(true);
@@ -2977,6 +3060,132 @@ describe("Developers", () => {
     ).toEqual([]);
   });
 
+  async function chooseKeyOption(id: string, label: string) {
+    click(find(`#${id}`));
+    await waitFor(() => expect(find("[role='option']", label)).toBeTruthy());
+    click(find("[role='option']", label));
+  }
+
+  async function startPartnerKey(path: string, preset: string) {
+    member.role = "admin";
+    await open(path);
+    await waitFor(() => expect(text()).toContain("Production backend"));
+    click(button("Create key"));
+    await waitFor(() => expect(find("#name")).toBeTruthy());
+    enter(find<HTMLInputElement>("#name"), "Merchant");
+    await chooseKeyOption("permissions", preset);
+    await waitFor(() => expect(find("option[value='prj_acme']")).toBeTruthy());
+    expect(document.querySelector('[aria-label="All projects"]')).toBeNull();
+    enter(field("projectId"), "prj_acme");
+  }
+
+  const createButton = () => find<HTMLButtonElement>('[role="dialog"] button', "Create key");
+  const partnerProgram = {
+    programId: "private", name: "Private checkout", mode: "frozen", status: "active",
+    enabled: false, version: 1, startDate: null, endDate: null, referralCount: 0,
+  };
+
+  it("Ключи по средам: issues a classic key for one sandbox project from Workspace settings", async () => {
+    await startPartnerKey("/ws_a/settings/api-keys", "Partner classic");
+    await chooseKeyOption("environment", "Sandbox");
+    expect(field("projectId").value).toBe("");
+    expect(createButton().disabled).toBe(true);
+    enter(field("projectId"), "prj_acme_sandbox");
+    await chooseKeyOption("expiry", "Never");
+    authClient.$fetch.mockResolvedValueOnce({ key: "classic-only-once" });
+    click(createButton());
+    await waitFor(() => expect(text()).toContain("Save your API key"));
+    expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
+      method: "POST", throw: true, body: {
+        organizationId: "ws_a", configId: "sandbox", name: "Merchant", preset: "partner",
+        projectId: "prj_acme_sandbox", actions: ["classic"],
+      },
+    });
+    expect(requests(`GET ${acmePath}_sandbox/partner/programs`)).toEqual([]);
+    expect(find('[role="dialog"]').textContent).toContain("classic · Project prj_acme_sandbox");
+    click(button("Done"));
+    await waitFor(() => expect(document.querySelector('input[value="classic-only-once"]')).toBeNull());
+  });
+
+  it.each(["resolve", "purchase"])("Ключи по средам: issues a dedicated %s key for private frozen checkout", async action => {
+    core[`GET ${acmePath}/partner/programs`] = () => [partnerProgram];
+    await startPartnerKey("/ws_a/prj_acme/developers?tab=api-keys", "Partner program");
+    await waitFor(() => expect(find("option[value='private']")).toBeTruthy());
+    enter(field("programId"), "private");
+    expect(createButton().disabled).toBe(true);
+    expect(document.querySelector('[aria-label="landing:read"]')).toBeNull();
+    click(find(`[aria-label="${action}"]`));
+    await chooseKeyOption("expiry", "2 years");
+    authClient.$fetch.mockResolvedValueOnce({ key: "checkout-only-once" });
+    click(createButton());
+    await waitFor(() => expect(text()).toContain("Save your API key"));
+    expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
+      method: "POST", throw: true, body: {
+        organizationId: "ws_a", configId: "live", name: "Merchant", expiresIn: 63_072_000,
+        preset: "partner", projectId: "prj_acme", programId: "private", actions: [action],
+      },
+    });
+    expect(find('[role="dialog"]').textContent).toContain(`${action} · Project prj_acme · Program private`);
+    expect(queryClient.getMutationCache().getAll().some(m => JSON.stringify(m.state).includes("checkout-only-once"))).toBe(false);
+  });
+
+  it("Ключи по средам: keeps landing, adjustment and offer actions separate when switching programs", async () => {
+    core[`GET ${acmePath}/partner/programs`] = () => [
+      { ...partnerProgram, programId: "public", enabled: true },
+      { ...partnerProgram, programId: "offer", mode: "offer", enabled: true },
+    ];
+    await startPartnerKey("/ws_a/prj_acme/developers?tab=api-keys", "Partner program");
+    await waitFor(() => expect(find("option[value='public']")).toBeTruthy());
+    enter(field("programId"), "public");
+    click(find('[aria-label="landing:read"]'));
+    click(find('[aria-label="resolve"]'));
+    expect(find('[aria-label="resolve"]').getAttribute("aria-checked")).toBe("false");
+    enter(field("programId"), "offer");
+    expect(createButton().disabled).toBe(true);
+    expect(document.querySelector('[aria-label="resolve"]')).toBeNull();
+    click(find('[aria-label="offer:resolve"]'));
+    click(find('[aria-label="reserve"]'));
+    click(find('[aria-label="adjust"]'));
+    authClient.$fetch.mockResolvedValueOnce({ key: "offer-only-once" });
+    click(createButton());
+    await waitFor(() => expect(text()).toContain("Save your API key"));
+    expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
+      method: "POST", throw: true, body: {
+        organizationId: "ws_a", configId: "live", name: "Merchant", expiresIn: 7_776_000,
+        preset: "partner", projectId: "prj_acme", programId: "offer", actions: ["offer:resolve", "reserve"],
+      },
+    });
+  });
+
+  it("Ключи по средам: resets program actions on environment change and allows historical purchase, not resolve", async () => {
+    core[`GET ${acmePath}/partner/programs`] = () => [partnerProgram];
+    core[`GET ${acmePath}_sandbox/partner/programs`] = () => [
+      { ...partnerProgram, programId: "past", status: "archived" },
+    ];
+    await startPartnerKey("/ws_a/prj_acme/developers?tab=api-keys", "Partner program");
+    await waitFor(() => expect(find("option[value='private']")).toBeTruthy());
+    enter(field("programId"), "private");
+    click(find('[aria-label="resolve"]'));
+    await chooseKeyOption("environment", "Sandbox");
+    expect(createButton().disabled).toBe(true);
+    enter(field("projectId"), "prj_acme_sandbox");
+    await waitFor(() => expect(find("option[value='past']")).toBeTruthy());
+    expect(document.querySelector("option[value='private']")).toBeNull();
+    enter(field("programId"), "past");
+    expect(document.querySelector('[aria-label="resolve"]')).toBeNull();
+    expect(createButton().disabled).toBe(true);
+    click(find('[aria-label="purchase"]'));
+    authClient.$fetch.mockResolvedValueOnce({ key: "historical-only-once" });
+    click(createButton());
+    await waitFor(() => expect(text()).toContain("Save your API key"));
+    expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
+      method: "POST", throw: true, body: {
+        organizationId: "ws_a", configId: "sandbox", name: "Merchant", expiresIn: 7_776_000,
+        preset: "partner", projectId: "prj_acme_sandbox", programId: "past", actions: ["purchase"],
+      },
+    });
+  });
+
   it.each([
     ["2 years", 63_072_000, 503],
     ["Never", undefined, 503],
@@ -2990,17 +3199,16 @@ describe("Developers", () => {
     enter(find<HTMLInputElement>("#name"), "Operations");
     const expiry = find<HTMLButtonElement>("#expiry");
     expect(expiry.textContent).toContain("90 days");
-    if (label !== "90 days") {
-      click(expiry);
-      await waitFor(() => expect(find("[role='option']", label)).toBeTruthy());
-      click(find("[role='option']", label));
-    }
+    if (label !== "90 days") await chooseKeyOption("expiry", label);
     authClient.$fetch.mockResolvedValueOnce({ key: "one-use-value" })
       .mockRejectedValueOnce(Object.assign(new Error("unavailable"), { status }));
-    click(find<HTMLButtonElement>('[role="dialog"] button', "Create key"));
+    click(createButton());
     await waitFor(() => expect(text()).toContain("Could not load API keys"));
     expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", expect.objectContaining({
-      method: "POST", body: expect.objectContaining({ organizationId: "ws_a", expiresIn }),
+      method: "POST", body: {
+        organizationId: "ws_a", name: "Operations", configId: "live", preset: "integration",
+        ...(expiresIn && { expiresIn }),
+      },
     }));
     const visible = () => [...document.querySelectorAll("input")].some(el => el.value === "one-use-value");
     expect(visible()).toBe(status === 503);
@@ -3136,6 +3344,19 @@ describe("Workspace in the URL", () => {
     );
   });
 
+  it.each(["true", "false"])("sourceOffer: direct Console link (flag %s)", async flag => {
+    const previous = import.meta.env.VITE_REFREF_SOURCE_OFFER;
+    try {
+      vi.stubEnv("VITE_REFREF_SOURCE_OFFER", flag);
+      await open("/ws_a/prj_acme/home");
+      await waitFor(() => expect(text()).toContain("Ada"));
+      if (flag === "true") {
+        expect(find("a", "Corresponding source").getAttribute("href")).toBe("/source/");
+      } else {
+        expect(text()).not.toContain("Corresponding source");
+      }
+    } finally { vi.stubEnv("VITE_REFREF_SOURCE_OFFER", previous); }
+  });
   it.each([false, true])("Help keeps navigation opt-in (configured: %s)", async enabled => {
     const { docsOrigin, communityURL } = config;
     try {
