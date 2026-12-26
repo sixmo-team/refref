@@ -78,8 +78,15 @@ export function adjustmentCandidate(
 ) {
   const reversal = fact.reversesExternalOperationId;
   let prior: AdjustmentEntry | undefined;
+  let debit: AdjustmentEntry | undefined;
+  let ambiguousDebit = false;
   for (const row of journal) {
-    if (row.externalOperationId !== fact.externalOperationId || !sameSource(row, fact)) continue;
+    if (!sameSource(row, fact)) continue;
+    if (row.externalOperationId === reversal) {
+      if (debit) ambiguousDebit = true;
+      debit = row;
+    }
+    if (row.externalOperationId !== fact.externalOperationId) continue;
     if (prior) return { state: "review", reason: "invalid_history", duplicate: true } as const;
     prior = row;
   }
@@ -91,6 +98,14 @@ export function adjustmentCandidate(
   }
   const duplicate = prior !== undefined;
   const review = (reason: string) => ({ state: "review", reason, duplicate }) as const;
+  if (fact.amountMinor <= 0n) return review("invalid_amount");
+  const restoring = fact.kind === "restoration";
+  if (restoring) {
+    if (ambiguousDebit) return review("invalid_history");
+    if (!reversal || reversal === fact.externalOperationId ||
+      (debit && (!sameScope(debit, fact) || debit.kind === "restoration" || debit.state === "review")))
+      return review("invalid_reversal");
+  } else if (reversal !== undefined) return review("invalid_reversal");
   if (!purchase) return { state: "pending", reason: "purchase_missing", duplicate } as const;
   if (!sameScope(fact, purchase)) return review("purchase_mismatch");
   if (purchase.paidMinor <= 0n) return review("not_paid");
@@ -98,14 +113,9 @@ export function adjustmentCandidate(
 
   // null marks restorations: they can never themselves be reversed.
   const unrestored = new Map<string, bigint | null>();
-  let debit: AdjustmentEntry | undefined;
   let remaining = purchase.paidMinor;
   let sequence = 0;
   for (const row of journal) {
-    if (row.externalOperationId === reversal && sameSource(row, fact)) {
-      if (debit) return review("invalid_history");
-      debit = row;
-    }
     if (row.state !== "applied" || !sameResource(row, fact)) continue;
     if (row.applicationSequence !== ++sequence || !sameScope(row, fact) ||
       row.amountMinor <= 0n || unrestored.has(row.externalOperationId)) return review("invalid_history");
@@ -124,15 +134,10 @@ export function adjustmentCandidate(
     }
   }
 
-  if (fact.amountMinor <= 0n) return review("invalid_amount");
-  const restoring = fact.kind === "restoration";
   if (restoring) {
-    if (!reversal || reversal === fact.externalOperationId) return review("invalid_reversal");
-    if (debit && (!sameScope(debit, fact) || debit.kind === "restoration" || debit.state === "review"))
-      return review("invalid_reversal");
     if (!debit || debit.state === "pending") return { state: "pending", reason: "debit_missing", duplicate } as const;
-    if (fact.amountMinor > (unrestored.get(reversal) ?? 0n)) return review("exceeds_debit");
-  } else if (reversal !== undefined) return review("invalid_reversal");
+    if (fact.amountMinor > (unrestored.get(debit.externalOperationId) ?? 0n)) return review("exceeds_debit");
+  }
   const remainingPaidMinor = remaining + (restoring ? fact.amountMinor : -fact.amountMinor);
   if (remainingPaidMinor < 0n || remainingPaidMinor > purchase.paidMinor) return review("exceeds_paid");
 

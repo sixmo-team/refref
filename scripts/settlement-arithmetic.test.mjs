@@ -70,6 +70,19 @@ test("pending only until purchase and original debit are known; never replay a r
   assert.equal(reviewed.posting, undefined);
 });
 
+test("absence of a purchase cannot turn an already disqualified reversal into pending work", () => {
+  for (const patch of [{ orderId: "another" }, { currency: "USD" }, { customerExternalId: "other" },
+    { resourceType: "order" }, { programId: "other" }, { kind: "restoration" }, { state: "review" }]) {
+    const debit = { ...applied(loss, 1), ...patch };
+    assert.deepEqual(adjustmentCandidate(restore, null, [debit]),
+      { state: "review", reason: "invalid_reversal", duplicate: false });
+  }
+  for (const patch of [{ sourceNamespaceId: "other" }, { productId: "other" }])
+    assert.deepEqual(adjustmentCandidate(restore, null, [{ ...applied(loss, 1), ...patch }]),
+      { state: "pending", reason: "purchase_missing", duplicate: false });
+  assert.deepEqual(adjustmentCandidate(restore, null, [applied(loss, 1), { ...loss, state: "pending" }]),
+    { state: "review", reason: "invalid_history", duplicate: false });
+});
 test("a replay key is project + source + operation, not order, date, parties, money or evidence", () => {
   for (const changed of [
     { programId: "other" }, { orderId: "different" }, { customerExternalId: "other" }, { resourceType: "order" },
