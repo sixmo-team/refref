@@ -30,7 +30,7 @@ export class RefRefAPIClient {
   constructor(apiKey: string, apiUrl: string) {
     if (!apiKey?.trim()) throw new TypeError("RefRef API key is required");
     this.#apiKey = apiKey;
-    this.#apiUrl = sdkApiBase(apiUrl, env.NODE_ENV !== "production");
+    this.#apiUrl = sdkApiBase(apiUrl, env.NODE_ENV === "development" || env.NODE_ENV === "test");
   }
 
   private async post<T>(

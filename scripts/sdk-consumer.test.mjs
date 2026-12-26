@@ -130,9 +130,10 @@ async function receiver(t) {
     let body = "";
     for await (const chunk of req) body += chunk;
     calls.push({ path: req.url, method: req.method, key: req.headers["x-api-key"], body });
-    const { status = 200, json, headers } = fixture.reply();
+    const { status = 200, json, headers, stall } = fixture.reply();
     res.writeHead(status, { "content-type": "application/json", ...headers });
-    res.end(JSON.stringify(json));
+    if (stall) res.flushHeaders();
+    else res.end(JSON.stringify(json));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -175,6 +176,39 @@ function frozenOrder() {
     })),
   };
   return { order, ack };
+}
+
+async function classicSignup(t, { legacyCjs, legacyEsm }) {
+  const api = await receiver(t);
+  const input = {
+    timestamp: "2024-01-01T00:00:00Z", productId: "prod-123",
+    payload: { userId: "user-789", refcode: "REF123", email: "test@example.com" },
+  };
+  for (const [sdk, prefix] of [[legacyCjs, ""], [legacyEsm, "/tracking"]]) {
+    const client = new sdk.RefRefAPIClient(apiKey, api.origin + prefix);
+    const missing = { timestamp: input.timestamp, payload: { email: input.payload.email } };
+    assert.deepEqual(await client.trackSignup(missing), { success: false, message: "Invalid signup" });
+    assert.equal(api.calls.length, 0);
+    assert.deepEqual(await client.trackSignup(input), { success: true, data: { eventId: "event" } });
+    const [call] = api.calls.splice(0, 1);
+    assert.equal(call.method, "POST");
+    assert.equal(call.path, `${prefix}/v1/track/signup`);
+    assert.equal(call.key, apiKey);
+    assert.deepEqual(JSON.parse(call.body), input);
+    assert.equal(api.calls.length, 0);
+  }
+}
+
+async function signupDeadline(t, { legacyEsm }) {
+  const api = await receiver(t);
+  api.reply = () => ({ stall: true });
+  const client = new legacyEsm.RefRefAPIClient(apiKey, `${api.origin}/tracking`);
+  const started = performance.now();
+  const result = await client.trackSignup({ timestamp, productId: "shop", payload: { userId: "buyer" } });
+  const elapsed = performance.now() - started;
+  assert.equal(result.success, false);
+  assert.ok(elapsed >= 4900 && elapsed < 6500, `signup deadline took ${elapsed} ms`);
+  assert.deepEqual(api.calls.map(call => call.path), ["/tracking/v1/track/signup"]);
 }
 
 async function sdkBoundaries(t, { legacyCjs, legacyEsm, nativeCjs, nativeEsm }) {
@@ -342,6 +376,21 @@ test("packed Better Auth SDK consumers", async (t) => {
     }
   }
   for (const native of [sdk.nativeCjs, sdk.nativeEsm]) assert.equal(typeof native.RefRefAPIError, "function");
+  const previous = process.env.NODE_ENV;
+  t.after(() => {
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
+  });
+  for (const mode of [undefined, "staging", "production"]) {
+    if (mode === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = mode;
+    for (const pkg of [sdk.legacyCjs, sdk.legacyEsm, sdk.nativeCjs, sdk.nativeEsm]) {
+      assert.throws(() => new pkg.RefRefAPIClient(apiKey, "http://127.0.0.1"), TypeError);
+    }
+  }
+  process.env.NODE_ENV = "test";
+  await t.test("direct and partner signup validation", (t) => classicSignup(t, sdk));
+  await t.test("five-second signup deadline", { timeout: 7000 }, (t) => signupDeadline(t, sdk));
   await t.test("sdkBoundaries", (t) => sdkBoundaries(t, sdk));
   await t.test("cookieAndHook", (t) => cookieAndHook(t, sdk));
 });

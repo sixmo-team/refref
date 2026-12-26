@@ -4,7 +4,7 @@ The RefRef plugin for [Better Auth](https://www.better-auth.com). It sends the s
 
 The setup guide is [refref.ai/docs/platform/better-auth](https://refref.ai/docs/platform/better-auth).
 
-This is the **native** protocol. For an installed classic site using a product, `refref-refcode`, `refref_refcode`, or a `/tracking` gateway, use `@refref/better-auth` instead. Do not install two automatic signup hooks or send a manual signup for the same creation. Neither client switches protocols or uses a hosted default. Set `REFREF_API_URL` to your own native API base (for example `https://api.example.org`), not to a browser-provided URL. Base paths are preserved. No URL credentials, query, fragment or redirects are allowed. Use HTTPS in production; HTTP is only for local development or isolated tests on loopback or a private IPv4 address.
+This is the **native** protocol. For an installed classic site using a product, `refref-refcode`, `refref_refcode`, or a `/tracking` gateway, use `@refref/better-auth` instead. Do not install two automatic signup hooks or send a manual signup for the same creation. Neither client switches protocols or uses a hosted default. Set `REFREF_API_URL` to your own native API base (for example `https://api.example.org`), not to a browser-provided URL. Base paths are preserved. No URL credentials, query, fragment or redirects are allowed. HTTPS is required by default, including when `NODE_ENV` is unset. HTTP is allowed only on loopback or a private IPv4 address with `NODE_ENV=development` or `NODE_ENV=test`.
 
 ## Install
 

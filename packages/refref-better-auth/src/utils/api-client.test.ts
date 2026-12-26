@@ -39,10 +39,23 @@ describe("canonical API client", () => {
     expect(() => new RefRefAPIClient("key", base)).toThrow();
   });
 
-  it("does not allow even loopback HTTP in production", () => {
-    vi.stubEnv("NODE_ENV", "production");
+  it.each([undefined, "staging", "production"])("requires HTTPS with NODE_ENV=%s", (mode) => {
+    vi.stubEnv("NODE_ENV", mode);
     try {
-      expect(() => new RefRefAPIClient("key", "http://127.0.0.1")).toThrow();
+      for (const host of ["127.0.0.1", "10.0.0.2"]) {
+        expect(() => new RefRefAPIClient("key", `http://${host}`)).toThrow(TypeError);
+      }
+      expect(client()).toBeInstanceOf(RefRefAPIClient);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["test", "development"])("allows only local HTTP with NODE_ENV=%s", (mode) => {
+    vi.stubEnv("NODE_ENV", mode);
+    try {
+      expect(new RefRefAPIClient("key", "http://127.0.0.1")).toBeInstanceOf(RefRefAPIClient);
+      expect(() => new RefRefAPIClient("key", "http://api.example")).toThrow(TypeError);
     } finally {
       vi.unstubAllEnvs();
     }

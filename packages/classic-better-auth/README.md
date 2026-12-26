@@ -9,7 +9,7 @@ Choose the base **before** sending any data:
 | Direct classic | `https://classic.example.org` | `/v1/track/signup` and `/v1/track/purchase` (major) |
 | Partner gateway | `https://partner.example.org/tracking` | Same paths under `/tracking`, plus `/v1/referrals/resolve` and frozen purchase |
 
-Use the explicit operator URL, not a URL from a request. No credentials in the URL, query, fragment, redirects or hosted default. Use HTTPS in production; HTTP is only for local development or isolated tests on loopback or a private IPv4 address. Keep the key and all callbacks on the server. Select the key for the installation, project, program and operation; a frozen-purchase key is not a classic signup key.
+Use the explicit operator URL, not a URL from a request. No credentials in the URL, query, fragment, redirects or hosted default. HTTPS is required by default, including when `NODE_ENV` is unset. HTTP is allowed only on loopback or a private IPv4 address with `NODE_ENV=development` or `NODE_ENV=test`. Keep the key and all callbacks on the server. Select the key for the installation, project, program and operation; a frozen-purchase key is not a classic signup key.
 
 ## Automatic signup, manual purchase
 

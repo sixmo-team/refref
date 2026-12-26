@@ -59,7 +59,7 @@ export class RefRefAPIClient {
     apiUrl: string,
   ) {
     if (!apiKey?.trim()) throw new TypeError("RefRef API key is required");
-    this.apiUrl = sdkApiBase(apiUrl, env.NODE_ENV !== "production");
+    this.apiUrl = sdkApiBase(apiUrl, env.NODE_ENV === "development" || env.NODE_ENV === "test");
   }
   private async attempt<T>(path: string, body: string, schema: z.ZodType<T>) {
     let response: Response;

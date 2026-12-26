@@ -49,8 +49,9 @@ export async function postJson(
       body: JSON.stringify(payload),
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
-    const data = await readJson(response);
-    if (response.ok) return { success: true, data };
+    if (response.ok) return { success: true, data: await readJson(response) };
+    // A non-JSON error page still carries an authoritative HTTP status.
+    const data = await readJson(response).catch(() => undefined);
     const code = data && typeof data === "object" && "code" in data ? data.code : undefined;
     return {
       success: false,

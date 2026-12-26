@@ -1,6 +1,25 @@
+import { classicSignupSchema } from "@refref/api-contracts/v1";
 import { expect, it } from "vitest";
 import { trackingEventResponseSchema } from "./types";
 import { resolveReferralRequestSchema, referralCodeResolutionSchema } from "./index";
+
+const signup = {
+  timestamp: "2024-01-01T00:00:00Z",
+  productId: "prod-123",
+  payload: { userId: "user-789", refcode: "REF123", email: "test@example.com" },
+};
+
+it("accepts a classic signup with email and refcode without a program", () => {
+  expect(classicSignupSchema.parse(signup)).toStrictEqual(signup);
+});
+
+it("rejects a signup missing productId or userId even with timestamp and email", () => {
+  const { timestamp, productId, payload } = signup;
+  const emailOnly = { email: payload.email };
+  for (const invalid of [{ timestamp, payload: emailOnly }, { timestamp, payload }, { timestamp, productId, payload: emailOnly }]) {
+    expect(classicSignupSchema.safeParse(invalid).success).toBe(false);
+  }
+});
 
 it("does not strip an explicit V1 failure into an event receipt", () => {
   for (const ack of [{ success: false, eventId: "evt" }, { eventId: " " }, { success: true }]) {
