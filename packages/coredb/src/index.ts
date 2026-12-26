@@ -46,6 +46,7 @@ export type DBType = ReturnType<typeof createDb>;
 
 // Export schema for direct imports
 export * as schema from "./schema.js";
+export * as partnerSchema from "./partner-schema.js";
 
 export {
   consumeRequestLimit,
