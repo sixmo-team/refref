@@ -23,7 +23,7 @@ export const Route = createFileRoute(
               {tr("К программам", "Back to programs")}
             </Link>
             <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
-              search={{ partner: true, program: programId }}>{tr("Аналитика", "Analytics")}</Link>
+              search={{ source: "partner", partnerProgramId: programId }}>{tr("Аналитика", "Analytics")}</Link>
           </nav>
           <div className="space-y-5" key={JSON.stringify([userId, workspaceId, projectId, programId])}>
             <PartnerEditor userId={userId} projectId={projectId} programId={programId} />

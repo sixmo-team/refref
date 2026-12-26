@@ -13,9 +13,7 @@ export const Route = createFileRoute("/_app/")({
       redirect({ to: "/no-workspace", replace: true, throw: true });
     else
       redirect({
-        ...(refcode
-          ? { href: `/${encodeURIComponent(workspace.id)}?refcode=${refcode}` }
-          : { to: "/$workspaceId", params: { workspaceId: workspace.id } }),
+        href: `/${encodeURIComponent(workspace.id)}` + (refcode ? `?refcode=${refcode}` : ""),
         replace: true,
         throw: true,
       });

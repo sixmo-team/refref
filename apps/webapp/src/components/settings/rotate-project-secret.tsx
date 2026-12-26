@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { toast } from "@refref/ui/components/toast";
 import {
@@ -10,7 +11,7 @@ import {
   AlertDialogTitle,
 } from "@refref/ui/components/ui/alert-dialog";
 import { Button } from "@refref/ui/components/ui/button";
-import { useConsoleMutation } from "../../lib/console";
+import { useConsoleMutation, useUrlWorkspaceId } from "../../lib/console";
 import { SecretDialog } from "../secret-dialog";
 
 /**
@@ -18,16 +19,21 @@ import { SecretDialog } from "../secret-dialog";
  * or admin. The cut-over is immediate, so a confirmation warns first; the new
  * secret then shows in a dialog that only Done closes.
  */
-export function RotateProjectSecret({ projectId }: { projectId: string }) {
+export function RotateProjectSecret({ projectId, userId, rotating }: {
+  projectId: string; userId: string; rotating: boolean;
+}) {
   const [confirming, setConfirming] = useState(false);
-  const [secret, setSecret] = useState<string | null>(null);
+  const client = useQueryClient();
+  const workspaceId = useUrlWorkspaceId();
+  const credentials = { queryKey: ["console", workspaceId, "projectSecrets.get", { projectId }] };
   const rotate = useConsoleMutation("projectSecrets.rotate", {
-    projectId,
-    invalidates: ["projectSecrets.get"],
-    onSuccess: (secrets) => {
-      setConfirming(false);
-      setSecret(secrets.clientSecret);
-    },
+    projectId, expectedUserId: userId,
+    mutationKey: ["projectSecrets.rotate", workspaceId, projectId, userId],
+    // Cancel late reads before writing. Retire the old value even after a
+    // network failure: the server may already have switched signing keys.
+    onMutate: () => client.cancelQueries(credentials),
+    onSettled: () => client.resetQueries(credentials),
+    onSuccess: () => setConfirming(false),
     onError: (error) => toast.error(error.message),
   });
 
@@ -37,6 +43,7 @@ export function RotateProjectSecret({ projectId }: { projectId: string }) {
         variant="outline"
         size="sm"
         className="shrink-0"
+        disabled={rotating}
         onClick={() => setConfirming(true)}
       >
         <RotateCw />
@@ -63,7 +70,7 @@ export function RotateProjectSecret({ projectId }: { projectId: string }) {
             </Button>
             <Button
               variant="destructive"
-              disabled={rotate.isPending}
+              disabled={rotating || rotate.isPending}
               onClick={() => rotate.mutate({})}
             >
               Rotate secret
@@ -73,11 +80,11 @@ export function RotateProjectSecret({ projectId }: { projectId: string }) {
       </AlertDialog>
 
       <SecretDialog
-        secret={secret}
+        secret={rotate.data?.clientSecret ?? null}
         title="New client secret"
         description="Copy the new secret to your backend now. The old secret no longer works."
         label="Client secret"
-        onClose={() => setSecret(null)}
+        onClose={rotate.reset}
       />
     </>
   );

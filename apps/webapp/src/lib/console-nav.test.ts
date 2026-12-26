@@ -59,6 +59,9 @@ describe("navItemOf", () => {
   });
 
   it("maps record pages of other sections through aliases", () => {
+    expect(navItemOf("/ws_a/prj_acme/partners/program-a", "prj_acme")).toMatchObject({
+      item: { title: "Programs", path: "programs" }, rest: true,
+    });
     expect(navItemOf("/ws_a/prj_acme/activity", "prj_acme").item?.title).toBe(
       "Developers",
     );

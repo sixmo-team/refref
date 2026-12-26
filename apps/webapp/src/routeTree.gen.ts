@@ -14,9 +14,14 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppWorkspaceIdRouteImport } from './routes/_app/$workspaceId'
 import { Route as AppNoWorkspaceRouteImport } from './routes/_app/no-workspace'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
+import { Route as AcceptInvitationTokenRouteImport } from './routes/accept-invitation/$token'
+import { Route as AuthPathRouteImport } from './routes/auth/$path'
+import { Route as ParticipantPortalIndexRouteImport } from './routes/participant-portal/index'
 import { Route as AppWorkspaceIdShellRouteImport } from './routes/_app/$workspaceId/_shell'
 import { Route as AppWorkspaceIdSettingsRouteImport } from './routes/_app/$workspaceId/settings'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings/index'
+import { Route as ParticipantPortalJoinProgramIdRouteImport } from './routes/participant-portal/join/$programId'
+import { Route as ParticipantPortalRulesTermsIdRouteImport } from './routes/participant-portal/rules/$termsId'
 import { Route as AppWorkspaceIdShellIndexRouteImport } from './routes/_app/$workspaceId/_shell/index'
 import { Route as AppWorkspaceIdShellProjectIdRouteImport } from './routes/_app/$workspaceId/_shell/$projectId'
 import { Route as AppWorkspaceIdShellProjectsRouteImport } from './routes/_app/$workspaceId/_shell/projects'
@@ -30,12 +35,14 @@ import { Route as AppWorkspaceIdShellProjectIdIndexRouteImport } from './routes/
 import { Route as AppWorkspaceIdShellProjectIdActivityRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/activity'
 import { Route as AppWorkspaceIdShellProjectIdDevelopersRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/developers'
 import { Route as AppWorkspaceIdShellProjectIdHomeRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/home'
+import { Route as AppWorkspaceIdShellProjectIdPayoutsRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/payouts'
 import { Route as AppWorkspaceIdShellProjectIdReferralsRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/referrals'
 import { Route as AppWorkspaceIdShellProjectIdRewardsRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/rewards'
 import { Route as AppWorkspaceIdShellProjectIdSettingsRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/settings'
 import { Route as AppWorkspaceIdShellProjectIdAnalyticsIndexRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/analytics/index'
 import { Route as AppWorkspaceIdShellProjectIdParticipantsIndexRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/participants/index'
 import { Route as AppWorkspaceIdShellProjectIdParticipantsIdRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/participants/$id'
+import { Route as AppWorkspaceIdShellProjectIdPartnersProgramIdRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/partners/$programId'
 import { Route as AppWorkspaceIdShellProjectIdProgramsIndexRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/programs/index'
 import { Route as AppWorkspaceIdShellProjectIdProgramsIdRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/programs/$id'
 import { Route as AppWorkspaceIdShellProjectIdProgramsNewRouteImport } from './routes/_app/$workspaceId/_shell/$projectId/programs/new'
@@ -70,6 +77,21 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AppRoute,
 } as any)
+const AcceptInvitationTokenRoute = AcceptInvitationTokenRouteImport.update({
+  id: '/accept-invitation/$token',
+  path: '/accept-invitation/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthPathRoute = AuthPathRouteImport.update({
+  id: '/auth/$path',
+  path: '/auth/$path',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ParticipantPortalIndexRoute = ParticipantPortalIndexRouteImport.update({
+  id: '/participant-portal/',
+  path: '/participant-portal/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppWorkspaceIdShellRoute = AppWorkspaceIdShellRouteImport.update({
   id: '/_shell',
   getParentRoute: () => AppWorkspaceIdRoute,
@@ -84,6 +106,18 @@ const AppSettingsIndexRoute = AppSettingsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppSettingsRoute,
 } as any)
+const ParticipantPortalJoinProgramIdRoute =
+  ParticipantPortalJoinProgramIdRouteImport.update({
+    id: '/participant-portal/join/$programId',
+    path: '/participant-portal/join/$programId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ParticipantPortalRulesTermsIdRoute =
+  ParticipantPortalRulesTermsIdRouteImport.update({
+    id: '/participant-portal/rules/$termsId',
+    path: '/participant-portal/rules/$termsId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AppWorkspaceIdShellIndexRoute =
   AppWorkspaceIdShellIndexRouteImport.update({
     id: '/',
@@ -162,6 +196,12 @@ const AppWorkspaceIdShellProjectIdHomeRoute =
     path: '/home',
     getParentRoute: () => AppWorkspaceIdShellProjectIdRoute,
   } as any)
+const AppWorkspaceIdShellProjectIdPayoutsRoute =
+  AppWorkspaceIdShellProjectIdPayoutsRouteImport.update({
+    id: '/payouts',
+    path: '/payouts',
+    getParentRoute: () => AppWorkspaceIdShellProjectIdRoute,
+  } as any)
 const AppWorkspaceIdShellProjectIdReferralsRoute =
   AppWorkspaceIdShellProjectIdReferralsRouteImport.update({
     id: '/referrals',
@@ -196,6 +236,12 @@ const AppWorkspaceIdShellProjectIdParticipantsIdRoute =
   AppWorkspaceIdShellProjectIdParticipantsIdRouteImport.update({
     id: '/participants/$id',
     path: '/participants/$id',
+    getParentRoute: () => AppWorkspaceIdShellProjectIdRoute,
+  } as any)
+const AppWorkspaceIdShellProjectIdPartnersProgramIdRoute =
+  AppWorkspaceIdShellProjectIdPartnersProgramIdRouteImport.update({
+    id: '/partners/$programId',
+    path: '/partners/$programId',
     getParentRoute: () => AppWorkspaceIdShellProjectIdRoute,
   } as any)
 const AppWorkspaceIdShellProjectIdProgramsIndexRoute =
@@ -258,7 +304,12 @@ export interface FileRoutesByFullPath {
   '/$workspaceId': typeof AppWorkspaceIdRouteWithChildren
   '/no-workspace': typeof AppNoWorkspaceRoute
   '/settings': typeof AppSettingsRouteWithChildren
+  '/accept-invitation/$token': typeof AcceptInvitationTokenRoute
+  '/auth/$path': typeof AuthPathRoute
+  '/participant-portal/': typeof ParticipantPortalIndexRoute
   '/$workspaceId/settings': typeof AppWorkspaceIdSettingsRouteWithChildren
+  '/participant-portal/join/$programId': typeof ParticipantPortalJoinProgramIdRoute
+  '/participant-portal/rules/$termsId': typeof ParticipantPortalRulesTermsIdRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/$workspaceId/$projectId': typeof AppWorkspaceIdShellProjectIdRouteWithChildren
   '/$workspaceId/projects': typeof AppWorkspaceIdShellProjectsRoute
@@ -272,11 +323,13 @@ export interface FileRoutesByFullPath {
   '/$workspaceId/$projectId/activity': typeof AppWorkspaceIdShellProjectIdActivityRoute
   '/$workspaceId/$projectId/developers': typeof AppWorkspaceIdShellProjectIdDevelopersRoute
   '/$workspaceId/$projectId/home': typeof AppWorkspaceIdShellProjectIdHomeRoute
+  '/$workspaceId/$projectId/payouts': typeof AppWorkspaceIdShellProjectIdPayoutsRoute
   '/$workspaceId/$projectId/referrals': typeof AppWorkspaceIdShellProjectIdReferralsRoute
   '/$workspaceId/$projectId/rewards': typeof AppWorkspaceIdShellProjectIdRewardsRoute
   '/$workspaceId/$projectId/settings': typeof AppWorkspaceIdShellProjectIdSettingsRouteWithChildren
   '/$workspaceId/$projectId/': typeof AppWorkspaceIdShellProjectIdIndexRoute
   '/$workspaceId/$projectId/participants/$id': typeof AppWorkspaceIdShellProjectIdParticipantsIdRoute
+  '/$workspaceId/$projectId/partners/$programId': typeof AppWorkspaceIdShellProjectIdPartnersProgramIdRoute
   '/$workspaceId/$projectId/programs/$id': typeof AppWorkspaceIdShellProjectIdProgramsIdRoute
   '/$workspaceId/$projectId/programs/new': typeof AppWorkspaceIdShellProjectIdProgramsNewRoute
   '/$workspaceId/$projectId/referrers/$id': typeof AppWorkspaceIdShellProjectIdReferrersIdRoute
@@ -292,8 +345,13 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/$workspaceId': typeof AppWorkspaceIdShellIndexRoute
   '/no-workspace': typeof AppNoWorkspaceRoute
+  '/accept-invitation/$token': typeof AcceptInvitationTokenRoute
+  '/auth/$path': typeof AuthPathRoute
   '/': typeof AppIndexRoute
+  '/participant-portal': typeof ParticipantPortalIndexRoute
   '/$workspaceId/settings': typeof AppWorkspaceIdSettingsRouteWithChildren
+  '/participant-portal/join/$programId': typeof ParticipantPortalJoinProgramIdRoute
+  '/participant-portal/rules/$termsId': typeof ParticipantPortalRulesTermsIdRoute
   '/settings': typeof AppSettingsIndexRoute
   '/$workspaceId/projects': typeof AppWorkspaceIdShellProjectsRoute
   '/$workspaceId/settings/api-keys': typeof AppWorkspaceIdSettingsApiKeysRoute
@@ -305,11 +363,13 @@ export interface FileRoutesByTo {
   '/$workspaceId/$projectId/activity': typeof AppWorkspaceIdShellProjectIdActivityRoute
   '/$workspaceId/$projectId/developers': typeof AppWorkspaceIdShellProjectIdDevelopersRoute
   '/$workspaceId/$projectId/home': typeof AppWorkspaceIdShellProjectIdHomeRoute
+  '/$workspaceId/$projectId/payouts': typeof AppWorkspaceIdShellProjectIdPayoutsRoute
   '/$workspaceId/$projectId/referrals': typeof AppWorkspaceIdShellProjectIdReferralsRoute
   '/$workspaceId/$projectId/rewards': typeof AppWorkspaceIdShellProjectIdRewardsRoute
   '/$workspaceId/$projectId/settings': typeof AppWorkspaceIdShellProjectIdSettingsRouteWithChildren
   '/$workspaceId/$projectId': typeof AppWorkspaceIdShellProjectIdIndexRoute
   '/$workspaceId/$projectId/participants/$id': typeof AppWorkspaceIdShellProjectIdParticipantsIdRoute
+  '/$workspaceId/$projectId/partners/$programId': typeof AppWorkspaceIdShellProjectIdPartnersProgramIdRoute
   '/$workspaceId/$projectId/programs/$id': typeof AppWorkspaceIdShellProjectIdProgramsIdRoute
   '/$workspaceId/$projectId/programs/new': typeof AppWorkspaceIdShellProjectIdProgramsNewRoute
   '/$workspaceId/$projectId/referrers/$id': typeof AppWorkspaceIdShellProjectIdReferrersIdRoute
@@ -328,9 +388,14 @@ export interface FileRoutesById {
   '/_app/$workspaceId': typeof AppWorkspaceIdRouteWithChildren
   '/_app/no-workspace': typeof AppNoWorkspaceRoute
   '/_app/settings': typeof AppSettingsRouteWithChildren
+  '/accept-invitation/$token': typeof AcceptInvitationTokenRoute
+  '/auth/$path': typeof AuthPathRoute
   '/_app/': typeof AppIndexRoute
+  '/participant-portal/': typeof ParticipantPortalIndexRoute
   '/_app/$workspaceId/_shell': typeof AppWorkspaceIdShellRouteWithChildren
   '/_app/$workspaceId/settings': typeof AppWorkspaceIdSettingsRouteWithChildren
+  '/participant-portal/join/$programId': typeof ParticipantPortalJoinProgramIdRoute
+  '/participant-portal/rules/$termsId': typeof ParticipantPortalRulesTermsIdRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/$workspaceId/_shell/$projectId': typeof AppWorkspaceIdShellProjectIdRouteWithChildren
   '/_app/$workspaceId/_shell/projects': typeof AppWorkspaceIdShellProjectsRoute
@@ -344,11 +409,13 @@ export interface FileRoutesById {
   '/_app/$workspaceId/_shell/$projectId/activity': typeof AppWorkspaceIdShellProjectIdActivityRoute
   '/_app/$workspaceId/_shell/$projectId/developers': typeof AppWorkspaceIdShellProjectIdDevelopersRoute
   '/_app/$workspaceId/_shell/$projectId/home': typeof AppWorkspaceIdShellProjectIdHomeRoute
+  '/_app/$workspaceId/_shell/$projectId/payouts': typeof AppWorkspaceIdShellProjectIdPayoutsRoute
   '/_app/$workspaceId/_shell/$projectId/referrals': typeof AppWorkspaceIdShellProjectIdReferralsRoute
   '/_app/$workspaceId/_shell/$projectId/rewards': typeof AppWorkspaceIdShellProjectIdRewardsRoute
   '/_app/$workspaceId/_shell/$projectId/settings': typeof AppWorkspaceIdShellProjectIdSettingsRouteWithChildren
   '/_app/$workspaceId/_shell/$projectId/': typeof AppWorkspaceIdShellProjectIdIndexRoute
   '/_app/$workspaceId/_shell/$projectId/participants/$id': typeof AppWorkspaceIdShellProjectIdParticipantsIdRoute
+  '/_app/$workspaceId/_shell/$projectId/partners/$programId': typeof AppWorkspaceIdShellProjectIdPartnersProgramIdRoute
   '/_app/$workspaceId/_shell/$projectId/programs/$id': typeof AppWorkspaceIdShellProjectIdProgramsIdRoute
   '/_app/$workspaceId/_shell/$projectId/programs/new': typeof AppWorkspaceIdShellProjectIdProgramsNewRoute
   '/_app/$workspaceId/_shell/$projectId/referrers/$id': typeof AppWorkspaceIdShellProjectIdReferrersIdRoute
@@ -368,7 +435,12 @@ export interface FileRouteTypes {
     | '/$workspaceId'
     | '/no-workspace'
     | '/settings'
+    | '/accept-invitation/$token'
+    | '/auth/$path'
+    | '/participant-portal/'
     | '/$workspaceId/settings'
+    | '/participant-portal/join/$programId'
+    | '/participant-portal/rules/$termsId'
     | '/settings/'
     | '/$workspaceId/$projectId'
     | '/$workspaceId/projects'
@@ -382,11 +454,13 @@ export interface FileRouteTypes {
     | '/$workspaceId/$projectId/activity'
     | '/$workspaceId/$projectId/developers'
     | '/$workspaceId/$projectId/home'
+    | '/$workspaceId/$projectId/payouts'
     | '/$workspaceId/$projectId/referrals'
     | '/$workspaceId/$projectId/rewards'
     | '/$workspaceId/$projectId/settings'
     | '/$workspaceId/$projectId/'
     | '/$workspaceId/$projectId/participants/$id'
+    | '/$workspaceId/$projectId/partners/$programId'
     | '/$workspaceId/$projectId/programs/$id'
     | '/$workspaceId/$projectId/programs/new'
     | '/$workspaceId/$projectId/referrers/$id'
@@ -402,8 +476,13 @@ export interface FileRouteTypes {
   to:
     | '/$workspaceId'
     | '/no-workspace'
+    | '/accept-invitation/$token'
+    | '/auth/$path'
     | '/'
+    | '/participant-portal'
     | '/$workspaceId/settings'
+    | '/participant-portal/join/$programId'
+    | '/participant-portal/rules/$termsId'
     | '/settings'
     | '/$workspaceId/projects'
     | '/$workspaceId/settings/api-keys'
@@ -415,11 +494,13 @@ export interface FileRouteTypes {
     | '/$workspaceId/$projectId/activity'
     | '/$workspaceId/$projectId/developers'
     | '/$workspaceId/$projectId/home'
+    | '/$workspaceId/$projectId/payouts'
     | '/$workspaceId/$projectId/referrals'
     | '/$workspaceId/$projectId/rewards'
     | '/$workspaceId/$projectId/settings'
     | '/$workspaceId/$projectId'
     | '/$workspaceId/$projectId/participants/$id'
+    | '/$workspaceId/$projectId/partners/$programId'
     | '/$workspaceId/$projectId/programs/$id'
     | '/$workspaceId/$projectId/programs/new'
     | '/$workspaceId/$projectId/referrers/$id'
@@ -437,9 +518,14 @@ export interface FileRouteTypes {
     | '/_app/$workspaceId'
     | '/_app/no-workspace'
     | '/_app/settings'
+    | '/accept-invitation/$token'
+    | '/auth/$path'
     | '/_app/'
+    | '/participant-portal/'
     | '/_app/$workspaceId/_shell'
     | '/_app/$workspaceId/settings'
+    | '/participant-portal/join/$programId'
+    | '/participant-portal/rules/$termsId'
     | '/_app/settings/'
     | '/_app/$workspaceId/_shell/$projectId'
     | '/_app/$workspaceId/_shell/projects'
@@ -453,11 +539,13 @@ export interface FileRouteTypes {
     | '/_app/$workspaceId/_shell/$projectId/activity'
     | '/_app/$workspaceId/_shell/$projectId/developers'
     | '/_app/$workspaceId/_shell/$projectId/home'
+    | '/_app/$workspaceId/_shell/$projectId/payouts'
     | '/_app/$workspaceId/_shell/$projectId/referrals'
     | '/_app/$workspaceId/_shell/$projectId/rewards'
     | '/_app/$workspaceId/_shell/$projectId/settings'
     | '/_app/$workspaceId/_shell/$projectId/'
     | '/_app/$workspaceId/_shell/$projectId/participants/$id'
+    | '/_app/$workspaceId/_shell/$projectId/partners/$programId'
     | '/_app/$workspaceId/_shell/$projectId/programs/$id'
     | '/_app/$workspaceId/_shell/$projectId/programs/new'
     | '/_app/$workspaceId/_shell/$projectId/referrers/$id'
@@ -473,6 +561,11 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  AcceptInvitationTokenRoute: typeof AcceptInvitationTokenRoute
+  AuthPathRoute: typeof AuthPathRoute
+  ParticipantPortalIndexRoute: typeof ParticipantPortalIndexRoute
+  ParticipantPortalJoinProgramIdRoute: typeof ParticipantPortalJoinProgramIdRoute
+  ParticipantPortalRulesTermsIdRoute: typeof ParticipantPortalRulesTermsIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -512,6 +605,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/accept-invitation/$token': {
+      id: '/accept-invitation/$token'
+      path: '/accept-invitation/$token'
+      fullPath: '/accept-invitation/$token'
+      preLoaderRoute: typeof AcceptInvitationTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/$path': {
+      id: '/auth/$path'
+      path: '/auth/$path'
+      fullPath: '/auth/$path'
+      preLoaderRoute: typeof AuthPathRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/participant-portal/': {
+      id: '/participant-portal/'
+      path: '/participant-portal'
+      fullPath: '/participant-portal/'
+      preLoaderRoute: typeof ParticipantPortalIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app/$workspaceId/_shell': {
       id: '/_app/$workspaceId/_shell'
       path: ''
@@ -532,6 +646,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/settings/'
       preLoaderRoute: typeof AppSettingsIndexRouteImport
       parentRoute: typeof AppSettingsRoute
+    }
+    '/participant-portal/join/$programId': {
+      id: '/participant-portal/join/$programId'
+      path: '/participant-portal/join/$programId'
+      fullPath: '/participant-portal/join/$programId'
+      preLoaderRoute: typeof ParticipantPortalJoinProgramIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/participant-portal/rules/$termsId': {
+      id: '/participant-portal/rules/$termsId'
+      path: '/participant-portal/rules/$termsId'
+      fullPath: '/participant-portal/rules/$termsId'
+      preLoaderRoute: typeof ParticipantPortalRulesTermsIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_app/$workspaceId/_shell/': {
       id: '/_app/$workspaceId/_shell/'
@@ -624,6 +752,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWorkspaceIdShellProjectIdHomeRouteImport
       parentRoute: typeof AppWorkspaceIdShellProjectIdRoute
     }
+    '/_app/$workspaceId/_shell/$projectId/payouts': {
+      id: '/_app/$workspaceId/_shell/$projectId/payouts'
+      path: '/payouts'
+      fullPath: '/$workspaceId/$projectId/payouts'
+      preLoaderRoute: typeof AppWorkspaceIdShellProjectIdPayoutsRouteImport
+      parentRoute: typeof AppWorkspaceIdShellProjectIdRoute
+    }
     '/_app/$workspaceId/_shell/$projectId/referrals': {
       id: '/_app/$workspaceId/_shell/$projectId/referrals'
       path: '/referrals'
@@ -664,6 +799,13 @@ declare module '@tanstack/react-router' {
       path: '/participants/$id'
       fullPath: '/$workspaceId/$projectId/participants/$id'
       preLoaderRoute: typeof AppWorkspaceIdShellProjectIdParticipantsIdRouteImport
+      parentRoute: typeof AppWorkspaceIdShellProjectIdRoute
+    }
+    '/_app/$workspaceId/_shell/$projectId/partners/$programId': {
+      id: '/_app/$workspaceId/_shell/$projectId/partners/$programId'
+      path: '/partners/$programId'
+      fullPath: '/$workspaceId/$projectId/partners/$programId'
+      preLoaderRoute: typeof AppWorkspaceIdShellProjectIdPartnersProgramIdRouteImport
       parentRoute: typeof AppWorkspaceIdShellProjectIdRoute
     }
     '/_app/$workspaceId/_shell/$projectId/programs/': {
@@ -757,11 +899,13 @@ interface AppWorkspaceIdShellProjectIdRouteChildren {
   AppWorkspaceIdShellProjectIdActivityRoute: typeof AppWorkspaceIdShellProjectIdActivityRoute
   AppWorkspaceIdShellProjectIdDevelopersRoute: typeof AppWorkspaceIdShellProjectIdDevelopersRoute
   AppWorkspaceIdShellProjectIdHomeRoute: typeof AppWorkspaceIdShellProjectIdHomeRoute
+  AppWorkspaceIdShellProjectIdPayoutsRoute: typeof AppWorkspaceIdShellProjectIdPayoutsRoute
   AppWorkspaceIdShellProjectIdReferralsRoute: typeof AppWorkspaceIdShellProjectIdReferralsRoute
   AppWorkspaceIdShellProjectIdRewardsRoute: typeof AppWorkspaceIdShellProjectIdRewardsRoute
   AppWorkspaceIdShellProjectIdSettingsRoute: typeof AppWorkspaceIdShellProjectIdSettingsRouteWithChildren
   AppWorkspaceIdShellProjectIdIndexRoute: typeof AppWorkspaceIdShellProjectIdIndexRoute
   AppWorkspaceIdShellProjectIdParticipantsIdRoute: typeof AppWorkspaceIdShellProjectIdParticipantsIdRoute
+  AppWorkspaceIdShellProjectIdPartnersProgramIdRoute: typeof AppWorkspaceIdShellProjectIdPartnersProgramIdRoute
   AppWorkspaceIdShellProjectIdProgramsIdRoute: typeof AppWorkspaceIdShellProjectIdProgramsIdRoute
   AppWorkspaceIdShellProjectIdProgramsNewRoute: typeof AppWorkspaceIdShellProjectIdProgramsNewRoute
   AppWorkspaceIdShellProjectIdReferrersIdRoute: typeof AppWorkspaceIdShellProjectIdReferrersIdRoute
@@ -780,6 +924,8 @@ const AppWorkspaceIdShellProjectIdRouteChildren: AppWorkspaceIdShellProjectIdRou
       AppWorkspaceIdShellProjectIdDevelopersRoute,
     AppWorkspaceIdShellProjectIdHomeRoute:
       AppWorkspaceIdShellProjectIdHomeRoute,
+    AppWorkspaceIdShellProjectIdPayoutsRoute:
+      AppWorkspaceIdShellProjectIdPayoutsRoute,
     AppWorkspaceIdShellProjectIdReferralsRoute:
       AppWorkspaceIdShellProjectIdReferralsRoute,
     AppWorkspaceIdShellProjectIdRewardsRoute:
@@ -790,6 +936,8 @@ const AppWorkspaceIdShellProjectIdRouteChildren: AppWorkspaceIdShellProjectIdRou
       AppWorkspaceIdShellProjectIdIndexRoute,
     AppWorkspaceIdShellProjectIdParticipantsIdRoute:
       AppWorkspaceIdShellProjectIdParticipantsIdRoute,
+    AppWorkspaceIdShellProjectIdPartnersProgramIdRoute:
+      AppWorkspaceIdShellProjectIdPartnersProgramIdRoute,
     AppWorkspaceIdShellProjectIdProgramsIdRoute:
       AppWorkspaceIdShellProjectIdProgramsIdRoute,
     AppWorkspaceIdShellProjectIdProgramsNewRoute:
@@ -897,6 +1045,11 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  AcceptInvitationTokenRoute: AcceptInvitationTokenRoute,
+  AuthPathRoute: AuthPathRoute,
+  ParticipantPortalIndexRoute: ParticipantPortalIndexRoute,
+  ParticipantPortalJoinProgramIdRoute: ParticipantPortalJoinProgramIdRoute,
+  ParticipantPortalRulesTermsIdRoute: ParticipantPortalRulesTermsIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

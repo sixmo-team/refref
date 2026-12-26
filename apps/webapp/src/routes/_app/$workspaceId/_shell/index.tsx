@@ -23,9 +23,7 @@ export const Route = createFileRoute("/_app/$workspaceId/_shell/")({
       });
     if (!project)
       redirect({
-        ...(refcode
-          ? { href: `/${encodeURIComponent(workspaceId)}/projects?refcode=${refcode}` }
-          : { to: "/$workspaceId/projects", params: { workspaceId } }),
+        href: `/${encodeURIComponent(workspaceId)}/projects` + (refcode ? `?refcode=${refcode}` : ""),
         replace: true,
         throw: true,
       });

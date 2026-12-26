@@ -23,7 +23,7 @@ import { CircleHelp, CodeXml, Handshake, MessagesSquare, Search } from "lucide-r
 import { tr } from "../lib/partner-language";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@refref/ui/components/ui/dialog";
 import { config } from "../lib/config";
-import { projectHref, useUrlWorkspaceId } from "../lib/console";
+import { projectHref, usePartnerPrograms, useUrlWorkspaceId } from "../lib/console";
 import { modifierKey } from "../lib/modifier-key";
 import {
   consoleNav,
@@ -44,18 +44,19 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
   const workspaceId = useUrlWorkspaceId();
   const admin = useIsWorkspaceAdmin();
   const { projectId } = useParams({ strict: false });
+  const partnerPrograms = usePartnerPrograms(projectId);
   const pathname = useLocation({ select: (location) => location.pathname });
   const active = projectId ? navItemOf(pathname, projectId).item : undefined;
 
   // The Program filter stays when the user changes pages.
   const program = useSearch({
     strict: false,
-    select: (search: { program?: unknown }) =>
-      typeof search.program === "string" ? search.program : undefined,
+    select: (search: { program?: unknown; source?: unknown }) =>
+      search.source !== "partner" && typeof search.program === "string" ? search.program : undefined,
   });
 
   const renderItem = (item: ConsoleNavItem) => {
-    if (item.admin && !admin) return null;
+    if ((item.admin && !admin) || (item.path === "payouts" && !partnerPrograms)) return null;
     const page =
       projectId && item.path
         ? projectHref(workspaceId, projectId, item.path)

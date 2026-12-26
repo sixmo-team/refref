@@ -558,6 +558,12 @@ beforeEach(() => {
   reward.void = null;
   reward.netAmountMinor = "2500";
   core = {
+    ...Object.fromEntries(["ws_a", "ws_b"].map(id => [`GET /apps/v1/workspaces/${id}/team`, () => ({
+      currentUserId: "user-a", currentUserRole: member.role,
+      counts: { total: 1, owners: 1, admins: 0 },
+      members: [{ memberId: "member-a", userId: "user-a", name: "Ada", email: "ada@example.test",
+        avatar: null, role: member.role, joinedAt: at, isCurrentUser: true }],
+    })])),
     "GET /apps/v1/workspaces/ws_a/projects": () => [
       { ...project, sandbox: { id: "prj_acme_sandbox", slug: "acme-sandbox" } },
     ],
@@ -671,7 +677,7 @@ beforeEach(() => {
         customTotals: [],
       }),
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/custom-units": () => [],
-    "GET /apps/v1/workspaces/ws_a/projects/prj_acme/search": () => ({
+    "POST /apps/v1/workspaces/ws_a/projects/prj_acme/partner/search": () => ({
       participants: [
         {
           id: "participant-a",
@@ -681,7 +687,7 @@ beforeEach(() => {
           email: null,
         },
       ],
-      programs: [{ id: "program-a", name: "Spring referrals" }],
+      programs: [{ source: "core", id: "program-a", name: "Spring referrals" }],
     }),
   };
 });
@@ -736,7 +742,7 @@ describe("Programs", () => {
     await waitFor(() => expect(text()).toContain("Merchant program"));
     expect(text()).toContain("251 referrals");
     const link = find<HTMLAnchorElement>('a[href*="/analytics"][href*="program-a"]');
-    expect(new URL(link.href).searchParams.get("partner")).toBe("true");
+    expect(Object.fromEntries(new URL(link.href).searchParams)).toEqual({ source: "partner", partnerProgramId: "program-a" });
     expect(find('a[href="/ws_a/prj_acme/partners/program-a"]').textContent).toContain("Merchant program");
     expect(find('a[href="/ws_a/prj_acme/programs/program-a"]').textContent).toContain("Spring referrals");
   });
@@ -1855,7 +1861,7 @@ describe("Complete project directories", () => {
     expect(document.querySelector(`a[href="${config.partnerOrigin}/r/firstcode"]`)).toBeNull();
   });
 
-  it("Решение или выплата: a confirmed delivery cannot be submitted twice, managed cash links to payouts", async () => {
+  it.each([false, true])("Решение или выплата: a confirmed delivery cannot be submitted twice, managed cash links to payouts (concurrent: %s)", async concurrent => {
     const deliver = `POST ${acmePath}/partner/commissions/commission-251/disburse`;
     let delivered = false;
     const row = () => delivered ? { ...partnerReward, status: "disbursed", disbursedAt: at } : partnerReward;
@@ -1863,6 +1869,7 @@ describe("Complete project directories", () => {
     core[`GET ${acmePath}/partner/rewards/commission-251`] = row;
     core[deliver] = () => {
       delivered = true;
+      if (concurrent) return json(409, { error: { code: "CONFLICT", message: "Another operator completed delivery" } });
       return { id: partnerReward.id, status: "disbursed", disbursedAt: at, payoutManaged: false };
     };
     vi.stubGlobal("confirm", () => true);
@@ -1928,6 +1935,34 @@ describe("Complete project directories", () => {
     ]);
     expect(text()).toContain("Transport: web");
     expect(text()).not.toContain("privateTrialValue");
+  });
+
+  it("Правило без подмены: enrollment refreshes the revision before reordering classic rules", async () => {
+    const path = `${acmePath}/partner/programs/program-a`;
+    const reorder = `POST ${acmePath}/partner/rules/reorder`;
+    let revision = 2;
+    core[`GET ${path}`] = () => ({ programId, name: "Season", mode: "classic", templateId: "single-sided",
+      version: 1, revision, status: "active", serverTracking: false, currency: "USD", basis: null, period: { startDate: null, endDate: null },
+      termsFingerprint: "a".repeat(64), reviewFingerprint: "b".repeat(64), rewardConfig: null, widgetConfig: null, brandConfig: null,
+      rules: [1, 2].map(priority => ({ id: `rule-${priority}`, origin: "custom", name: `Bonus ${priority}`, description: null,
+        type: "welcome_bonus", priority, isActive: true, config: { amountMinor: 1234 } })) });
+    core[`GET ${path}/settings`] = () => ({ programId, name: "Season", mode: "classic", status: "active",
+      startDate: null, endDate: null, version: 1, current: true, enabled: revision === 2, fingerprint: "a".repeat(64),
+      economics: { currency: "USD" }, effectiveRules: [], termsId: "offer", body: "Original. ".repeat(25), publishedAt: at });
+    core[`POST ${path}/self-service`] = () => { revision++; return { enabled: false }; };
+    core[reorder] = () => ({ programId, revision: 4, version: 2, status: "active" });
+    await open(`${base}/partners/program-a`);
+    await waitFor(() => expect(button("Close enrollment")).toBeTruthy());
+    const rules = [...document.querySelectorAll("ol li h3")].filter(h => h.textContent.startsWith("Bonus"));
+    expect(rules.map(h => h.textContent.split(" · ")[0])).toEqual(["Bonus 2", "Bonus 1"]);
+    expect(rules[0]?.closest("li")?.textContent).toMatch(/12[.,]34.*USD/);
+    click(button("Close enrollment"));
+    await waitFor(() => expect(button("Open enrollment")).toBeTruthy());
+    enter(field("order:rule-1"), "9");
+    submit(button("Save priorities"));
+    await waitFor(() => expect(requests(reorder).map(r => r.body)).toEqual([
+      { programId, revision: 3, ruleOrders: [{ ruleId: "rule-1", priority: 9 }] },
+    ]));
   });
 
   it("Правило без подмены: stale edits reload the competing revision instead of replaying", async () => {
@@ -2661,9 +2696,11 @@ describe("Analytics", () => {
     core[path] = (_, url) => ({ participants: 2, referrals: url.searchParams.has("programId") ? 1 : 3,
       participantTrend: 0, referralTrend: 50, top: [{ id: "peer", name: "Merchant peer", email: null, referralCount: 1 }],
       series: [{ date: "2026-10-15", referrals: 1 }] });
-    const router = await open("/ws_a/prj_acme/analytics?partner=true&program=program-a");
+    const router = await open("/ws_a/prj_acme/analytics?source=partner&partnerProgramId=program-a");
     await waitFor(() => expect(text()).toContain("Merchant peer"));
     expect(requests(path).at(-1)?.query).toEqual({ programId: "program-a", days: "30" });
+    expect(find("a", "Rewards").getAttribute("href")).toBe("/ws_a/prj_acme/rewards");
+    expect(requests(periodPath)).toEqual([]);
     expect(text()).not.toContain("150.0%");
     click(find("a", "All partner referrals"));
     await waitFor(() => expect(text()).toContain("150.0%"));
@@ -2673,7 +2710,7 @@ describe("Analytics", () => {
   it("Последний день: calendar months use UTC and an empty report differs from an error", async () => {
     const path = `GET ${acmePath}/partner/performance`;
     core[path] = () => json(400, { error: { code: "INVALID_REQUEST", message: "Invalid period" } });
-    await open("/ws_a/prj_acme/analytics?partner=true");
+    await open("/ws_a/prj_acme/analytics?source=partner");
     await waitFor(() => expect(button("Retry")).toBeTruthy());
     core[path] = () => ({ participants: 0, referrals: 0, participantTrend: 0, referralTrend: 0,
       top: [], series: [{ date: "2026-09-30", referrals: 0 }] });
@@ -2682,6 +2719,15 @@ describe("Analytics", () => {
     enter(field("reportRange"), "previous");
     await waitFor(() => expect(requests(path).at(-1)?.query).toEqual({ startDate: "2026-09-01", endDate: "2026-09-30" }));
     enter(field("reportRange"), "custom");
+    const count = requests(path).length;
+    for (const [from, through] of [["2024-02-29", "2024-02-28"], ["2024-01-01", "2024-12-31"]] as const) {
+      enter(field("startDate"), from);
+      enter(field("endDate"), through);
+      submit(button("Apply dates"));
+      await waitFor(() => expect(text()).toContain("Choose 1 to 365 consecutive UTC dates"));
+      expect(text()).not.toContain("No referrals in this period");
+      expect(requests(path)).toHaveLength(count);
+    }
     enter(field("startDate"), "2024-02-28");
     enter(field("endDate"), "2024-02-29");
     submit(button("Apply dates"));
@@ -3016,7 +3062,7 @@ describe("Developers", () => {
     expect(text()).toContain("secret-a");
   });
 
-  it("rotate the client secret after a confirmation and show the new one", async () => {
+  it("Сменить ключ: rotation masks the replacement and never redisplays a late read of the old secret", async () => {
     let secret = "secret-a";
     core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/secrets"] = () => ({
       clientId: "client-a",
@@ -3029,6 +3075,13 @@ describe("Developers", () => {
       };
     await open("/ws_a/prj_acme/developers?tab=secrets");
     await waitFor(() => expect(text()).toContain("client-a"));
+    click(find('button[aria-label="Reveal Client secret"]'));
+    expect(text()).toContain("secret-a");
+    const late = Promise.withResolvers<unknown>();
+    core[`GET ${acmePath}/secrets`] = () => late.promise;
+    void queryClient.invalidateQueries({ queryKey: ["console", "ws_a", "projectSecrets.get"] });
+    await waitFor(() => expect(requests(`GET ${acmePath}/secrets`)).toHaveLength(2));
+    core[`GET ${acmePath}/secrets`] = () => ({ clientId: "client-a", clientSecret: secret });
     click(button("Rotate secret"));
     await waitFor(() => expect(text()).toContain("stops working at once"));
     expect(
@@ -3045,6 +3098,34 @@ describe("Developers", () => {
     expect(text()).toContain("New client secret");
     click(button("Done"));
     await waitFor(() => expect(text()).not.toContain("New client secret"));
+    await act(async () => { late.resolve({ clientId: "client-a", clientSecret: "secret-a" }); });
+    await waitFor(() => expect(find('button[aria-label="Reveal Client secret"]')).toBeTruthy());
+    expect(text()).not.toMatch(/secret-[ab]/);
+    click(find('button[aria-label="Reveal Client secret"]'));
+    expect(text()).toContain("secret-b");
+    expect(text()).not.toContain("secret-a");
+  });
+
+  it("a refused credentials refresh immediately removes reveal and rotation controls", async () => {
+    const path = `GET ${acmePath}/secrets`;
+    core[path] = () => ({ clientId: "owner-id", clientSecret: "revoke-this-secret" });
+    await open("/ws_a/prj_acme/settings/secrets");
+    await waitFor(() => expect(text()).toContain("owner-id"));
+    click(find('[aria-label="Reveal Client secret"]'));
+    expect(text()).toContain("revoke-this-secret");
+    core[path] = () => json(403, { error: { code: "FORBIDDEN", message: "Credentials refused" } });
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["console", "ws_a", "projectSecrets.get"] }));
+    await waitFor(() => expect(text()).toContain("Credentials refused"));
+    expect(text()).not.toContain("revoke-this-secret");
+    expect(text()).not.toContain("Rotate secret");
+  });
+
+  it("a member retains event diagnostics without links to admin-only keys or secrets", async () => {
+    member.role = "member";
+    await open("/ws_a/prj_acme/developers");
+    await waitFor(() => expect(text()).toContain("Is the integration working?"));
+    expect(text()).toContain("Event log");
+    expect(document.querySelector('a[href*="tab=secrets"], a[href*="tab=api-keys"]')).toBeNull();
   });
 
   it("do not request the Project secrets for a member", async () => {
@@ -3066,8 +3147,13 @@ describe("Developers", () => {
     click(find("[role='option']", label));
   }
 
-  async function startPartnerKey(path: string, preset: string) {
+  async function startPartnerKey(path: string, preset: string, admitted = true) {
     member.role = "admin";
+    if (admitted) core[`GET ${acmePath}`] = () => ({ ...project, counterpartId: "prj_acme_sandbox", partnerPrograms: true });
+    core[`GET ${acmePath}_sandbox`] = () => ({
+      ...project, id: "prj_acme_sandbox", environment: "sandbox", liveProjectId: "prj_acme",
+      counterpartId: "prj_acme", partnerPrograms: true,
+    });
     await open(path);
     await waitFor(() => expect(text()).toContain("Production backend"));
     click(button("Create key"));
@@ -3085,6 +3171,16 @@ describe("Developers", () => {
     enabled: false, version: 1, startDate: null, endDate: null, referralCount: 0,
   };
 
+  it("Ключи по средам: refuses classic issuance in a native-only environment even if the pair is admitted", async () => {
+    await startPartnerKey("/ws_a/settings/api-keys", "Partner classic", false);
+    await waitFor(() => expect(text()).toContain("Partner access is not enabled for this project"));
+    expect(createButton().disabled).toBe(true);
+    await chooseKeyOption("environment", "Sandbox");
+    enter(field("projectId"), "prj_acme_sandbox");
+    await waitFor(() => expect(createButton().disabled).toBe(false));
+    expect(text()).not.toContain("Partner access is not enabled for this project");
+  });
+
   it("Ключи по средам: issues a classic key for one sandbox project from Workspace settings", async () => {
     await startPartnerKey("/ws_a/settings/api-keys", "Partner classic");
     await chooseKeyOption("environment", "Sandbox");
@@ -3092,6 +3188,7 @@ describe("Developers", () => {
     expect(createButton().disabled).toBe(true);
     enter(field("projectId"), "prj_acme_sandbox");
     await chooseKeyOption("expiry", "Never");
+    await waitFor(() => expect(createButton().disabled).toBe(false));
     authClient.$fetch.mockResolvedValueOnce({ key: "classic-only-once" });
     click(createButton());
     await waitFor(() => expect(text()).toContain("Save your API key"));
@@ -3116,6 +3213,7 @@ describe("Developers", () => {
     expect(document.querySelector('[aria-label="landing:read"]')).toBeNull();
     click(find(`[aria-label="${action}"]`));
     await chooseKeyOption("expiry", "2 years");
+    await waitFor(() => expect(createButton().disabled).toBe(false));
     authClient.$fetch.mockResolvedValueOnce({ key: "checkout-only-once" });
     click(createButton());
     await waitFor(() => expect(text()).toContain("Save your API key"));
@@ -3146,6 +3244,7 @@ describe("Developers", () => {
     click(find('[aria-label="offer:resolve"]'));
     click(find('[aria-label="reserve"]'));
     click(find('[aria-label="adjust"]'));
+    await waitFor(() => expect(createButton().disabled).toBe(false));
     authClient.$fetch.mockResolvedValueOnce({ key: "offer-only-once" });
     click(createButton());
     await waitFor(() => expect(text()).toContain("Save your API key"));
@@ -3175,6 +3274,7 @@ describe("Developers", () => {
     expect(document.querySelector('[aria-label="resolve"]')).toBeNull();
     expect(createButton().disabled).toBe(true);
     click(find('[aria-label="purchase"]'));
+    await waitFor(() => expect(createButton().disabled).toBe(false));
     authClient.$fetch.mockResolvedValueOnce({ key: "historical-only-once" });
     click(createButton());
     await waitFor(() => expect(text()).toContain("Save your API key"));
@@ -3242,6 +3342,36 @@ describe("Developers", () => {
 });
 
 describe("Global search", () => {
+  it("Код без имени: sends a trimmed code privately and opens the partner result despite a native ID collision", async () => {
+    member.role = "member";
+    const path = `POST ${acmePath}/partner/search`;
+    core[path] = () => ({
+      participants: [{ id: "oldest", name: null, email: null, kind: "individual", externalId: "Customer 251" }],
+      programs: [
+        { id: "program-a", name: "Shared", source: "core" },
+        { id: "program-a", name: "Shared", source: "partner" },
+      ],
+    });
+    const router = await open("/ws_a/prj_acme/programs");
+    await waitFor(() => expect(text()).toContain("Spring referrals"));
+    click(find("[data-search-trigger]"));
+    await waitFor(() => expect(find("input[cmdk-input]")).toBeTruthy());
+    const input = find<HTMLInputElement>("input[cmdk-input]");
+    enter(input, "  ");
+    expect(requests(path)).toEqual([]);
+    enter(input, "  secrets  ");
+    await waitFor(() => expect(text()).toContain("Customer 251"));
+    expect(requests(path)).toEqual([{ query: {}, body: { query: "secrets" } }]);
+    const search = fetch.mock.calls.find(([url]) => urlOf(url).pathname.endsWith("/partner/search"));
+    expect(new Headers(search?.[1]?.headers).get("X-RefRef-User")).toBe("user-a");
+    expect(requests(`GET ${acmePath}/search`)).toEqual([]);
+    expect(text()).not.toContain("Project Secrets");
+    expect(find('[cmdk-item][data-value="core:program-a"]').textContent).toContain("Shared");
+    click(find('[cmdk-item][data-value="partner:program-a"]'));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_acme/partners/program-a"));
+    await waitFor(() => expect(find('a[href="/ws_a/prj_acme_sandbox/programs"]').textContent).toContain("Sandbox"));
+  });
+
   it("finds participants, Programs, and settings pages, and opens one", async () => {
     const router = await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("Spring referrals"));
@@ -3262,8 +3392,8 @@ describe("Global search", () => {
     expect(text()).toContain("Grace");
     expect(text()).toContain("individual · ID: participant-a");
     expect(
-      requests("GET /apps/v1/workspaces/ws_a/projects/prj_acme/search"),
-    ).toEqual([{ query: { query: "secrets" }, body: undefined }]);
+      requests(`POST ${acmePath}/partner/search`),
+    ).toEqual([{ query: {}, body: { query: "secrets" } }]);
     click(find('[cmdk-item=""]', "Project Secrets"));
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(
@@ -3323,6 +3453,8 @@ describe("Workspace in the URL", () => {
     expect(authClient.organization.listMembers).not.toHaveBeenCalledWith(
       membersOf("ws_a"),
     );
+    expect(requests("GET /apps/v1/workspaces/ws_b/team")).toEqual([{ query: { limit: "1" }, body: undefined }]);
+    expect(requests("GET /apps/v1/workspaces/ws_a/team")).toEqual([]);
   });
 
   it("shows the Workspace members page under the Workspace URL", async () => {
@@ -3388,6 +3520,7 @@ describe("Workspace in the URL", () => {
       '[data-sidebar="sidebar"] [data-search-trigger]',
     );
     expect(search?.textContent).toContain("Search");
+    expect(text()).not.toContain("Payouts");
     expect(find("a", "Settings").getAttribute("href")).toBe(
       "/ws_a/prj_acme/settings/general",
     );

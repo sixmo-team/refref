@@ -37,7 +37,9 @@ let root: Root, container: HTMLElement;
 beforeAll(() => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   Reflect.set(Element.prototype, "getAnimations", () => []);
-  window.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} } as MediaQueryList);
+  window.matchMedia = media => Object.assign(new EventTarget(), {
+    matches: false, media, onchange: null, addListener() {}, removeListener() {},
+  });
   window.scrollTo = () => {};
 });
 beforeEach(() => {

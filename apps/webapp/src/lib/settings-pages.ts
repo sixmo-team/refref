@@ -37,6 +37,7 @@ const settingsPages = [
   },
   {
     id: "project-secrets-settings",
+    admin: true,
     name: "Project Secrets",
     path: "/settings/secrets",
     projectPage: true,
@@ -49,6 +50,7 @@ const settingsPages = [
   },
   {
     id: "api-settings",
+    admin: true,
     name: "API",
     path: "/settings/api-keys",
     workspacePage: true,
@@ -58,19 +60,20 @@ const settingsPages = [
 /**
  * The settings pages that match a search query, with the href on the Project
  * of the page. A blank query matches nothing. The global search shows these
- * with the participants and Programs that the `search.global` operation finds.
+ * with the participants and Programs that the `partner.search` operation finds.
  */
 export function searchSettingsPages(
   query: string,
   workspaceId: string,
   projectId: string,
+  admin = false,
 ) {
-  if (query.trim().length === 0) return [];
-  const match = query.toLowerCase();
+  const match = query.trim().toLowerCase();
+  if (!match) return [];
   return settingsPages
     .filter(
       (page) =>
-        page.name.toLowerCase().includes(match) || page.path.includes(match),
+        (!page.admin || admin) && (page.name.toLowerCase().includes(match) || page.path.includes(match)),
     )
     .map((page) => ({
       id: page.id,

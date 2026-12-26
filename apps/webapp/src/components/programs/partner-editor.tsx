@@ -11,7 +11,7 @@ import { widgetThemeStyle } from "@refref/ui/lib/widget-theme";
 import { config } from "../../lib/config";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 import { tr } from "../../lib/partner-language";
-import { inputStyle, ReadState, usePartnerAction } from "../partner/directory";
+import { inputStyle, partnerMoney, ReadState, usePartnerAction } from "../partner/directory";
 import { PartnerInstall } from "./partner-install";
 
 type Project = { projectId: string; userId: string };
@@ -263,7 +263,11 @@ function Rewards({ program, save }: { program: Program; save: Save<Configure> })
         "Use positive amounts up to 99999999.99 (2 decimals), percentages up to 100 (6 decimals), and whole days."));
     if (server && cash.enabled && discount.enabled && cash.currency !== discount.currency)
       return setError(tr("Выберите одну валюту для оплаты.", "Use one currency for checkout."));
-    if (start && end && Date.parse(`${start}Z`) >= Date.parse(`${end}Z`))
+    const effectiveStart = start || original.start, effectiveEnd = end || original.end;
+    if (double && discount.enabled && days && !effectiveStart)
+      return setError(tr("Укажите начало программы (UTC) для скидки с ограниченным сроком.",
+        "Set a UTC start date for a time-limited discount."));
+    if (effectiveStart && effectiveEnd && Date.parse(`${effectiveStart}Z`) >= Date.parse(`${effectiveEnd}Z`))
       return setError(tr("Конец должен быть позже начала.", "End must be after start."));
     const input: Configure = { programId: program.programId, revision, serverTracking: server };
     if (cashChange) input.cash = cash.enabled ? { value: Number(cash.value), currency: cash.currency, valueType: cash.valueType } : null;
@@ -314,7 +318,7 @@ function Rewards({ program, save }: { program: Program; save: Save<Configure> })
       </select></label>}
     </>}
     <div className={columns}>
-      <label>{tr("Начало", "Start")} (UTC)<input className={inputStyle} type="datetime-local" step="0.001" value={start} onChange={e => update({ start: e.target.value })} /></label>
+      <label>{tr("Начало", "Start")} (UTC)<input id="program-start" className={inputStyle} type="datetime-local" step="0.001" value={start} onChange={e => update({ start: e.target.value })} /></label>
       <label>{tr("Конец", "End")} (UTC)<input className={inputStyle} type="datetime-local" step="0.001" value={end} onChange={e => update({ end: e.target.value })} /></label>
     </div>
     <p className="text-muted-foreground">{tr("Пустые даты сохраняют прежние границы. Изменение условий требует нового одобрения для серверной оплаты.",
@@ -344,10 +348,12 @@ function Approval({ program, save }: { program: Program; save: (input: ConsoleRe
     <h3 className="font-semibold">{tr("Одобрение сохранённых условий", "Review saved terms")} · v{version}</h3>
     <p>{period.startDate ?? "—"} – {period.endDate ?? "—"} · {currency} · {basis ?? "—"} · {rewardConfig.firstPaidOnly
       ? tr("Первая оплата", "First payment only") : tr("Каждая оплата", "Every payment")}</p>
-    {program.rules.filter(rule => rule.isActive).map(({ id, name, config }) => <p key={id}>{name} ({id}): {config.reward?.amount}
-      {config.reward?.unit === "percent" ? "%" : ` ${config.reward?.currency}`}</p>)}
+    {program.rules.filter(rule => rule.isActive).map(({ id, name, config }) => <p key={id}>{name} ({id}): {config.reward
+      ? `${config.reward.amount}${config.reward.unit === "percent" ? "%" : ` ${config.reward.currency ?? currency}`}`
+      : partnerMoney(config.amountMinor == null ? null : BigInt(config.amountMinor), currency)}</p>)}
     {discount && <p>{tr("Скидка", "Discount")}: {discount.value}{discount.valueType === "percentage" ? "%" : ` ${discount.currency}`} ·
-      {tr(" Минимум", " Minimum")}: {discount.minPurchaseAmount ?? "—"} · {tr("Дней", "Days")}: {discount.validityDays ?? "—"}</p>}
+      {tr(" Минимум", " Minimum")}: {discount.minPurchaseAmount == null ? "—" : `${discount.minPurchaseAmount} ${discount.currency}`} ·
+      {tr(" Дней от начала программы", " Days from program start")}: {discount.validityDays ?? "—"}</p>}
     <p>{tr("Условия", "Terms")}: <code>{termsFingerprint}</code><br />{tr("Редакция", "Review")}: <code>{reviewFingerprint}</code></p>
     <label className={controls}><input type="checkbox" required className={check} />{tr("Подтверждаю расчёт v1 в минимальных единицах", "I approve v1 rounding in minor units")}: 1×50%→1, 3×50%→2, 101×2.5%→3</label>
     <label className={controls}><input type="checkbox" required className={check} />{tr("Проверена политика владения", "I verified the ownership policy")}</label>

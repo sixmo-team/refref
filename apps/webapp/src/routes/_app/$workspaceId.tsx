@@ -30,7 +30,7 @@ export const Route = createFileRoute("/_app/$workspaceId")({
       );
     if (!workspace) throw notFound();
     // Even the current Workspace can have been removed since bootstrap.
-    const { error: refused } = await authClient.organization.getActiveMemberRole({
+    const { data: membership, error: refused } = await authClient.organization.getActiveMemberRole({
       query: { organizationId: workspace.id },
     });
     if (refused) {
@@ -40,6 +40,9 @@ export const Route = createFileRoute("/_app/$workspaceId")({
       if (refused.status === 403 || refused.status === 404) throw notFound();
       throw new Error("Workspace access could not be verified.");
     }
+    // A cached admin role can outlive a demotion in another tab. The route
+    // has already checked membership, so use that response for its controls.
+    if (membership) queryClient.setQueryData(["workspace-role", workspace.id], membership);
     if (context.workspaceId !== workspace.id) {
       // Last used only: no Console request reads the active Workspace, and
       // the better-auth-ui settings cards use the Workspace of the URL.

@@ -46,8 +46,9 @@ const breakdownTitle: Record<Breakdown, string> = {
  */
 function shareOf(items: Money[], data: AnalyticsData) {
   const currency = data.revenue.currency;
+  if (!currency) return undefined;
   const inCurrency = (money: Money[]) =>
-    Number(money.find((item) => item.currency === currency?.code &&
+    Number(money.find((item) => item.currency === currency.code &&
       item.exponent === currency.exponent)?.amount ?? 0n);
   const total = inCurrency(data.revenue.money ?? []);
   return total === 0 ? undefined : inCurrency(items) / total;

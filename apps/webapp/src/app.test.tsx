@@ -282,9 +282,10 @@ beforeEach(() => {
   authClient.useSession.mockImplementation(() =>
     useSyncExternalStore(auth.subscribe, auth.snapshot),
   );
-  authClient.organization.getActiveMemberRole.mockImplementation(() =>
-    Promise.resolve({ role: auth.state.role }),
-  );
+  authClient.organization.getActiveMemberRole.mockImplementation(({ fetchOptions }) => {
+    const data = { role: auth.state.role };
+    return Promise.resolve(fetchOptions?.throw ? data : { data, error: null });
+  });
   authClient.useListOrganizations.mockImplementation(() => ({
     data: auth.organizations,
     isPending: false,
@@ -542,7 +543,7 @@ describe("Projects page", () => {
     await waitFor(() => expect(writes("POST")).toHaveLength(1));
     const dialog = document.querySelector('[role="dialog"]')!;
     act(() => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    expect(button("Create Project", dialog).disabled).toBe(true);
+    await waitFor(() => expect(button("Create Project", dialog).disabled).toBe(true));
     expect(document.getElementById("project-name")).not.toBeNull();
     await act(async () => release(json(409, { error: { code: "CONFLICT", message: "Choose another name." } })));
     await waitFor(() => expect(button("Create Project", dialog).disabled).toBe(false));
@@ -655,10 +656,16 @@ describe("Project routes", () => {
 
   it("show the Project secrets to an owner", async () => {
     await open("/ws_a/prj_acme/settings/secrets");
-    await waitFor(() => expect(inputs()).toEqual(["client-a", "secret-a"]));
+    await waitFor(() => expect(text()).toContain("client-a"));
+    expect(text()).not.toContain("secret-a");
+    expect(inputs()).not.toContain("secret-a");
+    const reveal = document.querySelector<HTMLButtonElement>('button[aria-label="Reveal Client secret"]');
+    act(() => reveal!.click());
+    expect(text()).toContain("secret-a");
   });
 
-  it("do not request the Project secrets for a member", async () => {
+  it("a fresh membership check supersedes cached admin access before loading Project secrets", async () => {
+    queryClient.setQueryData(["workspace-role", "ws_a"], { role: "owner" });
     auth.state.role = "member";
     await open("/ws_a/prj_acme/settings/secrets");
     await waitFor(() =>

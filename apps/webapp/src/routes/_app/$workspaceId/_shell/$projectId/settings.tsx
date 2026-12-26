@@ -1,5 +1,6 @@
 import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
 import { PageHeader } from "@refref/ui/components/page-header";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { cn } from "@refref/ui/lib/utils";
 import {
   tabListClass,
@@ -22,6 +23,7 @@ export const Route = createFileRoute(
 )({
   component: function ProjectSettingsLayout() {
     const workspaceId = useUrlWorkspaceId();
+    const admin = useIsWorkspaceAdmin();
     const { projectId } = Route.useParams();
     return (
       <div className="mx-auto w-full max-w-(--content-max-width) min-w-0 flex-1 space-y-4 overflow-auto p-5">
@@ -36,7 +38,7 @@ export const Route = createFileRoute(
             "h-auto min-h-8 max-w-full flex-wrap gap-y-1",
           )}
         >
-          {pages.map((page) => (
+          {pages.map((page) => (page.path !== "secrets" || admin) && (
             <Link
               key={page.path}
               to={`/$workspaceId/$projectId/settings/${page.path}`}

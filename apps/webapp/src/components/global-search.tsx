@@ -10,17 +10,12 @@ const GlobalSearchDialog = lazy(() => import("./global-search-dialog"));
  */
 export function GlobalSearch({ projectId }: { projectId: string }) {
   const [open, setOpen] = useState(false);
-  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    const show = (next: boolean | ((open: boolean) => boolean)) => {
-      setLoaded(true);
-      setOpen(next);
-    };
     const down = (e: KeyboardEvent) => {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
-        show((current) => !current);
+        setOpen((current) => !current);
       }
     };
     const click = (e: MouseEvent) => {
@@ -29,7 +24,7 @@ export function GlobalSearch({ projectId }: { projectId: string }) {
         e.target.closest("[data-search-trigger]")
       ) {
         e.preventDefault();
-        show(true);
+        setOpen(true);
       }
     };
     document.addEventListener("keydown", down);
@@ -40,7 +35,7 @@ export function GlobalSearch({ projectId }: { projectId: string }) {
     };
   }, []);
 
-  if (!loaded) return null;
+  if (!open) return null;
   return (
     <Suspense fallback={null}>
       <GlobalSearchDialog projectId={projectId} open={open} setOpen={setOpen} />

@@ -95,6 +95,17 @@ export function useConsoleQuery<Operation extends ConsoleOperation>(
   });
 }
 
+/** The project loader already fetched the policy for this exact environment. */
+export function usePartnerPrograms(projectId?: string) {
+  const project = useQuery({
+    ...consoleQuery(useWorkspaceId(), "project.get", {}, projectId),
+    // The shell can also mount for a refused URL. Observe the loader's result
+    // without initiating a second request for a missing or forbidden project.
+    enabled: query => !!projectId && query.state.data !== undefined,
+  });
+  return project.isSuccess && project.data.partnerPrograms === true;
+}
+
 /**
  * Cursor reads share the usual invalidation prefix, but not the cache of a
  * single page. A customer preview already has the first 100 rows: wait for

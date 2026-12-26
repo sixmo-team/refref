@@ -10,6 +10,7 @@ import {
   FrameTitle,
 } from "@refref/ui/components/reui/frame";
 import { Button } from "@refref/ui/components/ui/button";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import {
   Collapsible,
   CollapsibleContent,
@@ -219,6 +220,7 @@ export function WidgetInstall({
   program: Program;
 }) {
   const workspaceId = useUrlWorkspaceId();
+  const admin = useIsWorkspaceAdmin();
   const byCode = !landingPageOf(program.config);
   return (
     <section className="max-w-3xl space-y-4">
@@ -236,13 +238,13 @@ export function WidgetInstall({
             Implement <code>GET /refref/widget-token</code>: authenticate the
             viewer, then sign a short-lived token for that customer and this
             Program with the Project client secret from{" "}
-            <Link
-              to="/$workspaceId/$projectId/settings"
+            {admin ? <Link
+              to="/$workspaceId/$projectId/settings/secrets"
               params={{ workspaceId, projectId }}
               className="text-foreground underline underline-offset-2"
             >
-              Settings
-            </Link>
+              Project secrets
+            </Link> : "a Workspace owner or admin"}
             . Keep the secret on your server.
           </p>
           <CodeDisclosure label="token code" code={tokenSnippet(program)} />

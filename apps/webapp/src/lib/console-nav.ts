@@ -65,7 +65,7 @@ export const consoleNav: { groups: ConsoleNavGroup[] } = {
     {
       label: "Setup",
       items: [
-        { title: "Programs", icon: Boxes, path: "programs" },
+        { title: "Programs", icon: Boxes, path: "programs", aliases: ["partners"] },
         {
           title: "Developers",
           icon: Code2,

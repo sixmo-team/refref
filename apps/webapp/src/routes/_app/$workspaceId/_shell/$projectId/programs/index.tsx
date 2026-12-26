@@ -84,7 +84,7 @@ function ProgramsPage() {
               <Link to="/$workspaceId/$projectId/partners/$programId" params={{ workspaceId, projectId, programId }}
                 className="hover:underline">{name} <span className="text-muted-foreground">{status}</span></Link>
               <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
-                search={{ partner: true, program: programId }} className="underline underline-offset-4 tabular-nums">
+                search={{ source: "partner", partnerProgramId: programId }} className="underline underline-offset-4 tabular-nums">
                 {referrals} {tr("направлений", "referrals")} · {tr("Аналитика", "Analytics")}
               </Link>
             </div>

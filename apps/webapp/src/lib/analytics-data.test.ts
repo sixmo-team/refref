@@ -24,6 +24,18 @@ describe("complete native series", () => {
     expect(returnRatios([dollars(1000n)], [{ ...dollars(1n), exponent: 0 }])).toEqual([]);
   });
 
+  it("plots only the chart currency and exponent, without comparing incompatible totals", () => {
+    const zero = { signups: 0, purchases: 1, rewards: [], rewardCount: 0 };
+    const whole = { ...dollars(5n), exponent: 0 };
+    const now = { ...zero, revenue: [whole, dollars(1234n)] };
+    const before = { ...zero, revenue: [whole] };
+    const data = metric("revenue", 1, { ...now, series: [{ ...now, index: 0 }] },
+      { ...before, series: [{ ...before, index: 0 }] });
+    expect(data.series).toEqual([12.34]);
+    expect(data.previousSeries).toEqual([0]);
+    expect(data.change).toBeUndefined();
+  });
+
   it("fills gaps, compares partial days, and skips change with zero previous purchases", () => {
     const zero = { signups: 0, purchases: 0, revenue: [], rewards: [], rewardCount: 0 };
     const data = metric("purchases", 3, {

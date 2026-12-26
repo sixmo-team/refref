@@ -105,6 +105,21 @@ it("Шесть знаков: discount-only Double does not silently round a seve
   expect(writes[0]).not.toHaveProperty("cash");
 });
 
+it("Шесть знаков: a timed checkout discount needs a UTC start before it can enter review", async () => {
+  const writes = await open({ ...initial, templateId: "double-sided", rules: [], rewardConfig: {
+    referee: { type: "discount", currency: "EUR", valueType: "fixed", value: 5, validityDays: 30 },
+  } });
+  await click("Rewards");
+  await fill("discount-value", "6.25");
+  await click("Save rewards");
+  expect(host.textContent).toContain("Set a UTC start date");
+  expect(writes).toEqual([]);
+  await fill("program-start", "2026-03-01T10:00");
+  await click("Save rewards");
+  expect(writes).toEqual([expect.objectContaining({ startDate: "2026-03-01T10:00:00.000Z",
+    discount: { valueType: "fixed", value: 6.25, currency: "EUR", validityDays: 30 } })]);
+});
+
 it("approval sends the saved period and fingerprints, then clears both confirmations after a conflict", async () => {
   const period = { startDate: "2026-01-03T07:00:00.123Z", endDate: null };
   const writes = await open({ ...initial, status: "pending_approval", period, basis: "base_amount" });

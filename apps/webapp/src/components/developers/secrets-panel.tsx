@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { useIsMutating } from "@tanstack/react-query";
+import { useRouteContext } from "@tanstack/react-router";
 import { Check, Copy, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import { toast } from "@refref/ui/components/toast";
 import { EmptyState } from "@refref/ui/components/empty-state";
@@ -12,7 +14,7 @@ import {
 import { Button } from "@refref/ui/components/ui/button";
 import { Skeleton } from "@refref/ui/components/ui/skeleton";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
-import { useConsoleQuery } from "../../lib/console";
+import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 import { RotateProjectSecret } from "../settings/rotate-project-secret";
 
 /**
@@ -22,18 +24,26 @@ import { RotateProjectSecret } from "../settings/rotate-project-secret";
  */
 export function SecretsPanel({ projectId }: { projectId: string }) {
   const isAdmin = useIsWorkspaceAdmin();
-  const secrets = useConsoleQuery("projectSecrets.get", {}, projectId, {
-    enabled: isAdmin === true,
-  });
-
-  if (isAdmin === false)
+  const userId = useRouteContext({ from: "/_app", select: context => context.userId });
+  if (isAdmin === undefined) return <Skeleton className="h-24" />;
+  if (!isAdmin)
     return (
       <EmptyState
         icon={<LockKeyhole />}
-        title="Only a Workspace owner or admin can view Project credentials"
+        title="Only a Workspace owner or admin can view Project credentials."
         description="Ask an owner or admin for the client ID and secret of this Project."
       />
     );
+
+  return <ProjectCredentials projectId={projectId} userId={userId} />;
+}
+
+function ProjectCredentials({ projectId, userId }: { projectId: string; userId: string }) {
+  const workspaceId = useUrlWorkspaceId();
+  const rotating = useIsMutating({ mutationKey: ["projectSecrets.rotate", workspaceId, projectId, userId] }) > 0;
+  const secrets = useConsoleQuery("projectSecrets.get", {}, projectId, {
+    enabled: !rotating, expectedUserId: userId, staleTime: 0,
+  });
 
   return (
     <Frame spacing="sm" className="max-w-3xl">
@@ -47,14 +57,14 @@ export function SecretsPanel({ projectId }: { projectId: string }) {
             server; never put it in browser code.
           </FrameDescription>
         </div>
-        {isAdmin === true && <RotateProjectSecret projectId={projectId} />}
+        {!secrets.error && <RotateProjectSecret projectId={projectId} userId={userId} rotating={rotating} />}
       </FrameHeader>
       <FramePanel className="divide-y p-0">
-        {/* After an error the credentials never load: no skeletons. */}
-        {secrets.error ? (
-          <p role="alert" className="text-danger p-3 text-[13px]">
+        {rotating || secrets.isFetching ? <Skeleton className="h-24" /> : secrets.error ? (
+          <div role="alert" className="text-danger p-3 text-[13px]">
             {secrets.error.message}
-          </p>
+            <Button size="sm" variant="ghost" onClick={() => void secrets.refetch()}>Retry</Button>
+          </div>
         ) : (
           <>
             <Credential label="Client ID" value={secrets.data?.clientId} />

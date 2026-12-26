@@ -59,6 +59,7 @@ import {
   projectHref,
   useConsoleHistory,
   useConsoleQuery,
+  usePartnerPrograms,
   useUrlWorkspaceId,
 } from "../../../../../../lib/console";
 import {
@@ -153,6 +154,7 @@ function CustomerPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const tab = search.tab ?? "overview";
+  const partnerPrograms = usePartnerPrograms(projectId);
   const isAdmin = useIsWorkspaceAdmin() === true;
   const detail = useConsoleQuery("participants.getById", { id }, projectId);
   const events = useConsoleHistory(
@@ -472,7 +474,7 @@ function CustomerPage() {
               ["activity", "Activity", timeline.length, moreEvents || moreReferrals || !rewardsComplete],
               ["partner", "Partner", undefined, false],
             ] as const
-          ).map(([value, label, count, more]) => (
+          ).map(([value, label, count, more]) => value === "partner" && !partnerPrograms && tab !== "partner" ? null : (
             <TabsTrigger key={value} value={value} className="px-2 text-[13px]">
               {label}
               {count !== undefined && (

@@ -68,11 +68,13 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
   const [codeId, setCodeId] = useState("");
   const busy = useRef(false);
   const options = { projectId, expectedUserId: userId, networkMode: "always" as const };
-  const publish = useConsoleMutation("partner.publish", { ...options, invalidates: ["partner.list"] });
-  const toggle = useConsoleMutation("partner.selfService", { ...options, invalidates: ["partner.list"] });
+  const publish = useConsoleMutation("partner.publish", { ...options, invalidates: ["partner.list", "partner.get"] });
+  const toggle = useConsoleMutation("partner.selfService", { ...options, invalidates: ["partner.list", "partner.get"] });
   const verify = useConsoleMutation("partner.verifyOwnership", options);
-  const enroll = useConsoleMutation("partner.enrollReferrer", options);
-  const changeCode = useConsoleMutation("partner.setCodeActive", options);
+  const enroll = useConsoleMutation("partner.enrollReferrer", {
+    ...options, invalidates: ["partner.customer", "partner.search", "customers.directory", "participants.getAll"],
+  });
+  const changeCode = useConsoleMutation("partner.setCodeActive", { ...options, invalidates: ["partner.customer", "partner.search"] });
   const pending = publish.isPending || toggle.isPending || verify.isPending || enroll.isPending || changeCode.isPending;
 
   useEffect(() => {

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useParams } from "@tanstack/react-router";
 import type { ConsoleOperation, ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { Button } from "@refref/ui/components/ui/button";
-import { consoleClient, useUrlWorkspaceId } from "../../lib/console";
+import { consoleClient, usePartnerPrograms, useUrlWorkspaceId } from "../../lib/console";
 import { ConsoleError } from "../../lib/console-client";
 import { formatPartnerAmount, tr } from "../../lib/partner-language";
 
@@ -52,11 +53,13 @@ export function partnerMoney(amount: bigint | null, currency: string | null) {
 export const inputStyle = "block h-8 w-full min-w-0 rounded-md border bg-background px-2 text-sm";
 export const linkStyle = "text-left underline underline-offset-4 [overflow-wrap:anywhere]";
 export function DirectoryNav({ search, change, single = false }: Pick<DirectoryProps, "search" | "change"> & { single?: boolean }) {
+  const { projectId } = useParams({ strict: false });
+  const partnerPrograms = usePartnerPrograms(projectId);
   return <nav className="flex flex-wrap gap-2" aria-label={tr("Выбор истории", "History view")}>
     <Button size="sm" variant="outline" onClick={() => change({})}>{tr("Обзор", "Overview")}</Button>
     <Button size="sm" variant={search.directory === "native" ? "default" : "outline"}
       onClick={() => change({ directory: "native" })}>{single ? tr("Все записи", "All records") : tr("Все записи Core", "All Core records")}</Button>
-    {!single && <Button size="sm" variant={search.directory === "partner" ? "default" : "outline"}
+    {!single && (partnerPrograms || search.directory === "partner") && <Button size="sm" variant={search.directory === "partner" ? "default" : "outline"}
       onClick={() => change({ directory: "partner" })}>{tr("Партнёрские записи", "Partner records")}</Button>}
   </nav>;
 }
@@ -175,19 +178,23 @@ export function usePartnerAction({ projectId, userId }: Pick<DirectoryProps, "pr
   async function run<K extends ConsoleOperation>(operation: K, input: ConsoleRequest<K>, done?: (result: ConsoleResponse<K>) => void) {
     if (latch.current) return;
     latch.current = true; setBusy(true); setError("");
+    const refresh = () => client.invalidateQueries({
+      queryKey: ["console", workspaceId],
+      predicate: ({ queryKey: key }) => {
+        const scope = key[3] as { projectId?: string; expectedUserId?: string } | undefined;
+        return String(key[2]).startsWith("partner.") && scope?.projectId === projectId &&
+          (!scope.expectedUserId || scope.expectedUserId === userId);
+      },
+    });
     try {
       const result = await consoleClient(workspaceId, operation, input, projectId, { expectedUserId: userId });
-      await client.invalidateQueries({ predicate: ({ queryKey: key }) => {
-        if (key[0] !== "console") return key.includes(projectId) && operation.startsWith("partner.commission");
-        return key[1] === workspaceId && String(key[2]).startsWith("partner.") &&
-          (key[3] as { projectId?: string } | undefined)?.projectId === projectId;
-      } });
+      await refresh();
       if (mounted.current) done?.(result);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : tr("Изменение не сохранено.", "Change not saved."));
-      if (reason instanceof ConsoleError && reason.status === 409)
-        await client.invalidateQueries({ queryKey: ["console", workspaceId,
-          operation === "partner.create" ? "partner.catalog" : "partner.get", { projectId, expectedUserId: userId }] });
+      // Another operator may already have disbursed the reward or resolved
+      // the event. Refresh both the detail and its list before re-enabling.
+      if (reason instanceof ConsoleError && reason.status === 409) await refresh();
       if (reason instanceof ConsoleError && (reason.status === 401 || reason.status === 403))
         await client.invalidateQueries({ queryKey: ["workspace-role", workspaceId] });
     } finally { latch.current = false; setBusy(false); }

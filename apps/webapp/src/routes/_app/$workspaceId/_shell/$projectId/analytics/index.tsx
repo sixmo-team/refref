@@ -37,6 +37,7 @@ import {
   consoleQuery,
   projectHref,
   projectLoadError,
+  usePartnerPrograms,
   useUrlWorkspaceId,
 } from "../../../../../../lib/console";
 
@@ -56,7 +57,8 @@ const metrics = [
 type Metric = (typeof metrics)[number]["value"];
 
 interface AnalyticsSearch {
-  partner?: true;
+  source?: "partner";
+  partnerProgramId?: string;
   /** The Program filter of the page header. */
   program?: string;
   period?: Exclude<Period, "30">;
@@ -75,11 +77,16 @@ export const Route = createFileRoute(
   "/_app/$workspaceId/_shell/$projectId/analytics/",
 )({
   validateSearch: (search: Record<string, unknown>): AnalyticsSearch => {
+    if (search.source === "partner") {
+      const id = search.partnerProgramId;
+      if (id !== undefined && (typeof id !== "string" || !id.trim()))
+        throw new Error("Invalid partner program.");
+      return { source: "partner", partnerProgramId: id };
+    }
     const period = oneOf(periods, search.period);
     const metric = oneOf(metrics, search.metric);
     const breakdown = oneOf(breakdowns, search.breakdown);
     return {
-      ...(search.partner === true && { partner: true as const }),
       ...(typeof search.program === "string" && { program: search.program }),
       ...(period && period !== "30" && { period }),
       ...(typeof search.compare === "boolean" && { compare: search.compare }),
@@ -89,13 +96,13 @@ export const Route = createFileRoute(
   },
   // A Project of another Workspace shows the not-found view, and a stale
   // Program list loads again before the page reads it.
-  loaderDeps: ({ search }) => ({ partner: search.partner }),
+  loaderDeps: ({ search }) => ({ source: search.source }),
   loader: async ({
     context: { queryClient, workspaceId },
     deps,
     params: { projectId },
   }) => {
-    if (deps.partner === true) return;
+    if (deps.source === "partner") return;
     await queryClient
       .fetchQuery(consoleQuery(workspaceId, "program.getAll", {}, projectId))
       .catch(projectLoadError);
@@ -156,9 +163,9 @@ const Breakdowns = lazy(() =>
 function AnalyticsPage() {
   const { projectId } = Route.useParams();
   const { userId } = Route.useRouteContext();
-  const { partner, program } = Route.useSearch();
-  return partner ? <PartnerAnalytics key={JSON.stringify([userId, projectId, program])}
-    projectId={projectId} userId={userId} programId={program} /> : <NativeAnalyticsPage />;
+  const { source, partnerProgramId } = Route.useSearch();
+  return source === "partner" ? <PartnerAnalytics key={JSON.stringify([userId, projectId, partnerProgramId])}
+    projectId={projectId} userId={userId} programId={partnerProgramId} /> : <NativeAnalyticsPage />;
 }
 
 function NativeAnalyticsPage() {
@@ -173,6 +180,7 @@ function NativeAnalyticsPage() {
   const metric: Metric = search.metric ?? "signups";
   // One Program: no Program filter and no breakdown by Program.
   const manyPrograms = useHasManyPrograms(projectId);
+  const partnerPrograms = usePartnerPrograms(projectId);
   const breakdown: Breakdown =
     search.breakdown ?? (manyPrograms ? "programs" : "referrers");
   const compare = search.compare ?? true;
@@ -231,8 +239,8 @@ function NativeAnalyticsPage() {
         )
       }
     />
-    <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
-      search={{ partner: true }} className="text-sm underline underline-offset-4">Partner performance</Link>
+    {partnerPrograms && <Link to="/$workspaceId/$projectId/analytics" params={{ workspaceId, projectId }}
+      search={{ source: "partner" }} className="text-sm underline underline-offset-4">Partner performance</Link>}
     </>
   );
 

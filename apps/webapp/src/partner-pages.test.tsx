@@ -44,7 +44,9 @@ const header = (init?: RequestInit) => new Headers(init?.headers).get("x-refref-
 beforeAll(() => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   Reflect.set(Element.prototype, "getAnimations", () => []);
-  window.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} } as MediaQueryList);
+  window.matchMedia = media => Object.assign(new EventTarget(), {
+    matches: false, media, onchange: null, addListener() {}, removeListener() {},
+  });
   window.scrollTo = () => {};
 });
 beforeEach(() => {
@@ -75,7 +77,7 @@ async function until(check: () => void) {
 const text = () => container.textContent;
 const userA = () => response([{ projectId, projectName: "Shop A", environment: "live", verifiedAt: date }]);
 const summary = () => response({ projectId, programs: [
-  { programId, programName: "Merchant A", status: "active", codes: [code], acceptances: [] },
+  { programId, programName: "Merchant A", status: "active", canActivateCodes: false, codes: [code], acceptances: [] },
 ] });
 
 it("partner-only URLs never bootstrap a workspace or carry a stale report into a second account", async () => {
@@ -126,6 +128,41 @@ it("a refusal on the selected period removes both the previous report and contro
   await until(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
   expect(container.querySelector("#partner-period")).toBeNull();
   expect(text()).not.toContain("anna10");
+});
+
+it("only current acceptance unlocks creation and activation, but an older edition still allows deactivation", async () => {
+  let canActivateCodes = false;
+  const disabled = { ...code, codeId: "code2", code: "anna20", isActive: false };
+  network.mockImplementation(async input => {
+    if (path(input).endsWith("/memberships")) return userA();
+    if (path(input).endsWith("/summary")) return response({ projectId, programs: [{
+      programId, programName: "Merchant A", status: "active", canActivateCodes, codes: [code, disabled],
+      acceptances: [{ termsId: "old", version: 1, acceptedAt: date, publishedAt: date }],
+    }] });
+    if (path(input).endsWith("/code-stats")) return response([]);
+    return forbidden();
+  });
+  const button = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent.startsWith(label))!;
+  await open(`/participant-portal?productId=${projectId}`);
+  await until(() => expect(button("Activate code").disabled).toBe(true));
+  expect(button("Disable code").disabled).toBe(false);
+  expect(container.querySelector('input[name="code"]')).toBeNull();
+  expect(container.querySelector('a[href$="/rules/old"]')).not.toBeNull();
+  canActivateCodes = true;
+  await act(async () => button("Refresh results").click());
+  await until(() => expect(button("Activate code").disabled).toBe(false));
+  expect(container.querySelector('input[name="code"]')).not.toBeNull();
+});
+
+it("an already enrolled partner checking for updated terms receives an answer without another join", async () => {
+  network.mockImplementation(async input => path(input).endsWith("/participation")
+    ? response({ projectId, programId, programName: "Merchant A", state: "joined", codes: [code] })
+    : forbidden());
+  await open(`/participant-portal/join/${programId}`);
+  await until(() => expect(text()).toContain("No new rules to accept"));
+  expect(container.querySelector("form")).toBeNull();
+  expect(container.querySelector(`a[href*="productId=${projectId}"]`)).not.toBeNull();
+  expect(network.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
 });
 
 it("a changed edition requires a second explicit consent and retries keep the original code", async () => {

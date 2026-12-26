@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { PageHeader } from "@refref/ui/components/page-header";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { Tabs, TabsList, TabsTrigger } from "@refref/ui/components/ui/tabs";
 import type { EventLogFilters } from "../../../../../components/developers/event-log";
 import {
@@ -88,10 +89,12 @@ function DevelopersPage() {
   const navigate = Route.useNavigate();
   const change = (next: DirectorySearch) => void navigate({ search: { tab: "events", ...next } });
   const tab: DeveloperTab = search.tab ?? "overview";
+  const admin = useIsWorkspaceAdmin();
+  const visible = (value: DeveloperTab) => admin || (value !== "api-keys" && value !== "secrets");
   const tabSearch = (value: DeveloperTab) => ({
     tab: value === "overview" ? undefined : value,
   });
-  const tabLink = (value: DeveloperTab) => (
+  const tabLink = (value: DeveloperTab) => visible(value) && (
     <Link
       to="."
       search={tabSearch(value)}
@@ -113,7 +116,7 @@ function DevelopersPage() {
           className="h-8 max-w-full justify-start overflow-x-auto"
           aria-label="Developer tools"
         >
-          {tabs.map((option) => (
+          {tabs.map((option) => visible(option.value) && (
             <TabsTrigger
               key={option.value}
               value={option.value}

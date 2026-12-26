@@ -27,7 +27,7 @@ it("keeps publisher markup inert and shows every distinct rate without counting 
   } as const;
   const html = renderToStaticMarkup(
     <PartnerTerms body={body} startDate={null} endDate={null}
-      economics={{ currency: "RUB", commission: { basis: "payable_amount", rules: [
+      economics={{ currency: "RUB", validityDays: 17, commission: { basis: "payable_amount", rules: [
         { ruleId: "same", config, priority: 1 },
         { ruleId: "frozen", config: { ...config, reward: { ...config.reward, amount: 12 } }, priority: 2 },
       ] }, buyerDiscount: { kind: "percent", percentDecimal: "7.25", minPurchaseAmountMinor: 12005 } }}
@@ -43,5 +43,6 @@ it("keeps publisher markup inert and shows every distinct rate without counting 
   expect(text.match(/0[.,]123456%/g)).toHaveLength(1);
   expect(text).toMatch(/7[.,]25%/);
   expect(text).toMatch(/120[.,]05/);
+  expect(text).toMatch(/17 days from program start|17 дн.*от начала программы/);
   expect(text).toMatch(/3[.,]08.*0[.,]123456%.*12%/);
 });

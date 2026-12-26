@@ -5,7 +5,7 @@ import {
   IconSettings,
   IconUsers,
 } from "@tabler/icons-react";
-import { useRouter } from "@tanstack/react-router";
+import { useRouteContext, useRouter } from "@tanstack/react-router";
 import {
   CommandDialog,
   CommandEmpty,
@@ -15,6 +15,7 @@ import {
   CommandList,
 } from "@refref/ui/components/ui/command";
 import { useDebounce } from "@refref/ui/hooks/use-debounce";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { searchSettingsPages } from "../lib/settings-pages";
 import {
   projectHref,
@@ -35,18 +36,21 @@ export default function GlobalSearchDialog({
 }) {
   const workspaceId = useUrlWorkspaceId();
   const [search, setSearch] = useState("");
-  const debouncedSearch = useDebounce(search, 300);
+  const query = search.trim();
+  const debouncedSearch = useDebounce(query, 300);
+  const admin = useIsWorkspaceAdmin();
+  const userId = useRouteContext({ from: "/_app", select: context => context.userId });
   const router = useRouter();
 
-  const { data: matches, isLoading } = useConsoleQuery(
-    "search.global",
+  const { data: matches, isLoading, error } = useConsoleQuery(
+    "partner.search",
     { query: debouncedSearch },
     projectId,
-    { enabled: open && debouncedSearch.trim().length > 0 },
+    { enabled: open && !!query && query === debouncedSearch, expectedUserId: userId },
   );
   const searchResults = matches && {
     ...matches,
-    settingsPages: searchSettingsPages(debouncedSearch, workspaceId, projectId),
+    settingsPages: searchSettingsPages(debouncedSearch, workspaceId, projectId, admin),
   };
 
   const handleSelect = (url: string) => {
@@ -59,19 +63,22 @@ export default function GlobalSearchDialog({
     <CommandDialog open={open} onOpenChange={setOpen} shouldFilter={false}>
       <CommandInput
         placeholder="Search participants, programs, and settings..."
+        maxLength={100}
         value={search}
         onValueChange={setSearch}
       />
       <CommandList>
-        {!search ? (
+        {!query ? (
           <CommandEmpty>Start typing to search...</CommandEmpty>
-        ) : isLoading ? (
+        ) : query !== debouncedSearch || isLoading ? (
           <CommandEmpty>
             <div className="flex items-center justify-center py-6">
               <IconSearch className="mr-2 h-4 w-4 animate-pulse" />
               <span>Searching...</span>
             </div>
           </CommandEmpty>
+        ) : error ? (
+          <CommandEmpty>Search unavailable. Try again.</CommandEmpty>
         ) : searchResults ? (
           <>
             {searchResults.participants.length > 0 && (
@@ -79,12 +86,13 @@ export default function GlobalSearchDialog({
                 {searchResults.participants.map((participant) => (
                   <CommandItem
                     key={participant.id}
+                    value={`participant:${participant.id}`}
                     onSelect={() =>
                       handleSelect(
                         projectHref(
                           workspaceId,
                           projectId,
-                          `participants/${participant.id}`,
+                          `participants/${encodeURIComponent(participant.id)}`,
                         ),
                       )
                     }
@@ -105,19 +113,21 @@ export default function GlobalSearchDialog({
               <CommandGroup heading="Programs">
                 {searchResults.programs.map((program) => (
                   <CommandItem
-                    key={program.id}
+                    key={`${program.source}:${program.id}`}
+                    value={`${program.source}:${program.id}`}
                     onSelect={() =>
                       handleSelect(
                         projectHref(
                           workspaceId,
                           projectId,
-                          `programs/${program.id}`,
+                          `${program.source === "partner" ? "partners" : "programs"}/${encodeURIComponent(program.id)}`,
                         ),
                       )
                     }
                   >
                     <IconListDetails className="mr-2 h-4 w-4" />
                     <span>{program.name}</span>
+                    <span className="text-muted-foreground ml-auto text-xs">{program.source === "partner" ? "Partner" : "Core"}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

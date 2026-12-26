@@ -4,7 +4,8 @@ import { searchSettingsPages } from "./settings-pages";
 describe("settings search", () => {
   it("matches settings pages by name or path, not by the IDs, and links them under the Workspace", () => {
     expect(searchSettingsPages("prj_acme", "ws_a", "prj_acme")).toEqual([]);
-    expect(searchSettingsPages("secrets", "ws_a", "prj_acme")).toEqual([
+    expect(searchSettingsPages("secrets", "ws_a", "prj_acme")).toEqual([]);
+    expect(searchSettingsPages("secrets", "ws_a", "prj_acme", true)).toEqual([
       {
         id: "project-secrets-settings",
         name: "Project Secrets",
@@ -18,7 +19,8 @@ describe("settings search", () => {
         href: "/ws_a/prj_acme/settings/custom-units",
       },
     ]);
-    expect(searchSettingsPages("API", "ws_a", "prj_acme")).toEqual([
+    expect(searchSettingsPages("API", "ws_a", "prj_acme")).toEqual([]);
+    expect(searchSettingsPages("API", "ws_a", "prj_acme", true)).toEqual([
       {
         id: "api-settings",
         name: "API",

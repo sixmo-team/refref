@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Button } from "@refref/ui/components/ui/button";
 import {
@@ -50,8 +50,11 @@ function ProjectForm({ close }: { close: () => void }) {
   const [appType, setType] = useState<Answers["appType"]>();
   const [paymentProvider, setProvider] = useState<Answers["paymentProvider"]>();
   const [other, setOther] = useState("");
+  // Mutation observers update on the next tick; Escape and a second submit can arrive sooner.
+  const submitting = useRef(false);
   const create = useConsoleMutation("project.create", {
     invalidates: ["project.getAll"],
+    onError: () => { submitting.current = false; },
     onSuccess: (project) => {
       close();
       void navigate({ to: projectHref(workspaceId, project.id, "programs") });
@@ -60,7 +63,7 @@ function ProjectForm({ close }: { close: () => void }) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!name.trim() || create.isPending) return;
+    if (!name.trim() || submitting.current) return;
     const website = projectWebsite(url);
     if (website === null) {
       setUrlError("Enter a hostname or an HTTP or HTTPS address without credentials.");
@@ -72,12 +75,16 @@ function ProjectForm({ close }: { close: () => void }) {
       return;
     }
     const project = { name: name.trim(), ...(website && { url: website }) };
-    if (step === 0) return create.mutate(project);
+    if (step === 0) {
+      submitting.current = true;
+      return create.mutate(project);
+    }
     if (!useCase.length) return;
     if (step === 1) return setStep(2);
     if (!appType) return;
     if (step === 2) return setStep(3);
     if (!paymentProvider || (paymentProvider === "other" && !other.trim())) return;
+    submitting.current = true;
     create.mutate({ ...project, onboarding: {
       appType, useCase, paymentProvider,
       ...(paymentProvider === "other" && { otherPaymentProvider: other.trim() }),
@@ -85,7 +92,7 @@ function ProjectForm({ close }: { close: () => void }) {
   }
 
   return (
-    <Dialog open onOpenChange={next => { if (!next && !create.isPending) close(); }}>
+    <Dialog open onOpenChange={next => { if (!next && !submitting.current) close(); }}>
       <DialogContent className="sm:max-w-md">
     <form className="grid gap-4" onSubmit={submit}>
       <DialogHeader>

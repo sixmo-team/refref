@@ -9,6 +9,7 @@ import {
   IconUsers,
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation } from "@tanstack/react-router";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import {
   Sidebar,
   SidebarContent,
@@ -87,6 +88,7 @@ const sidebarItems = (workspaceId: string | null) =>
  */
 export function SettingsLayout({ workspaceId }: { workspaceId: string | null }) {
   const pathname = useLocation({ select: (location) => location.pathname });
+  const admin = useIsWorkspaceAdmin();
   return (
     <SidebarProvider
       style={
@@ -114,7 +116,7 @@ export function SettingsLayout({ workspaceId }: { workspaceId: string | null }) 
             <SidebarMenu key={group.group}>
               <SidebarGroup className="flex flex-col gap-1">
                 <SidebarGroupLabel>{group.group}</SidebarGroupLabel>
-                {group.items.map((item) => (
+                {group.items.map((item) => (item.label !== "API" || admin) && (
                   <SidebarMenuItem key={item.label}>
                     <SidebarMenuButton
                       tooltip={item.label}

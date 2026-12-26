@@ -19,6 +19,7 @@ export function PartnerAnalytics({ projectId, programId, userId }: { projectId: 
   const workspaceId = useUrlWorkspaceId();
   const [period, setPeriod] = useState("30");
   const [range, setRange] = useState<Range>({ days: 30 });
+  const [invalidRange, setInvalidRange] = useState(false);
   const query = useConsoleQuery("partner.performance", { ...range, programId }, projectId, { expectedUserId: userId });
   const { data } = query;
   const ratio = data?.participants ? 100 * data.referrals / data.participants : 0;
@@ -28,7 +29,7 @@ export function PartnerAnalytics({ projectId, programId, userId }: { projectId: 
       <Link to="/$workspaceId/$projectId/analytics" params={params} search={{}} className={linkStyle}>
         {tr("Основная аналитика", "Native analytics")}</Link>
       <Link to="/$workspaceId/$projectId/programs" params={params} className={linkStyle}>{tr("Программы", "Programs")}</Link>
-      {programId && <Link to="/$workspaceId/$projectId/analytics" params={params} search={{ partner: true }} className={linkStyle}>
+      {programId && <Link to="/$workspaceId/$projectId/analytics" params={params} search={{ source: "partner" }} className={linkStyle}>
         {tr("Все партнёрские направления", "All partner referrals")}</Link>}
     </nav>
     <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{tr("Партнёрские направления", "Partner referrals")}
@@ -37,12 +38,18 @@ export function PartnerAnalytics({ projectId, programId, userId }: { projectId: 
       event.preventDefault();
       if (period !== "custom") return;
       const fields = new FormData(event.currentTarget);
-      setRange({ startDate: String(fields.get("startDate")), endDate: String(fields.get("endDate")) });
+      const startDate = String(fields.get("startDate")), endDate = String(fields.get("endDate"));
+      // Date inputs yield ISO calendar days. Include both UTC endpoints.
+      const days = (Date.parse(endDate) - Date.parse(startDate)) / 86_400_000 + 1;
+      if (!(days >= 1 && days <= 365)) return setInvalidRange(true);
+      setInvalidRange(false);
+      setRange({ startDate, endDate });
     }}>
       <label>{tr("Период графика (UTC)", "Chart period (UTC)")}
         <select name="reportRange" className={inputStyle} value={period} onChange={event => {
           const choice = event.target.value;
           setPeriod(choice);
+          setInvalidRange(false);
           if (choice !== "custom") setRange(choice === "previous" || choice === "current"
             ? month(choice === "previous") : { days: Number(choice) });
         }}>
@@ -58,7 +65,8 @@ export function PartnerAnalytics({ projectId, programId, userId }: { projectId: 
         <Button size="sm" type="submit">{tr("Применить даты", "Apply dates")}</Button>
       </>}
     </form>
-    {query.error || !data ? <ReadState query={query} /> : <>
+    {invalidRange ? <p role="alert">{tr("Выберите от 1 до 365 последовательных дат UTC.", "Choose 1 to 365 consecutive UTC dates.")}</p>
+      : query.error || !data ? <ReadState query={query} /> : <>
       <div className="border-y py-4">
         {data.series.some(row => row.referrals) ? <MetricChart label={tr("Направления", "Referrals")}
           values={data.series.map(row => row.referrals)} labels={data.series.map(row => row.date)} format={formatCount} />

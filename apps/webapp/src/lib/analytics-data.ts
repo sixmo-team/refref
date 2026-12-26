@@ -114,7 +114,8 @@ export function returnRatios(revenue: Money[], rewards: Money[]) {
 }
 
 function amountIn(money: Money[], main: Money | undefined) {
-  return money.find((m) => m.currency === main?.currency && m.exponent === main.exponent)?.amount ?? 0n;
+  if (!main) return 0n;
+  return money.find((m) => m.currency === main.currency && m.exponent === main.exponent)?.amount ?? 0n;
 }
 
 /** All rows go to the CSV. Only the displayed ranking is capped. */
@@ -153,7 +154,7 @@ export function metric(
   };
   const total = current?.[count] ?? 0;
   const prior = previous?.[count] ?? 0;
-  const same = (m: Money) => m.currency === main?.currency && m.exponent === main.exponent;
+  const same = (m: Money) => main && m.currency === main.currency && m.exponent === main.exponent;
   return {
     count: total, previousCount: prior, series: series(current), previousSeries: series(previous),
     ...(money && { money: now, previousMoney: before }),

@@ -21,7 +21,7 @@ export const Route = createFileRoute("/_app/$workspaceId/_shell/$projectId")({
     const { projectId } = Route.useParams();
     return (
       <>
-        <GlobalSearch projectId={projectId} />
+        <GlobalSearch key={projectId} projectId={projectId} />
         <Outlet />
       </>
     );

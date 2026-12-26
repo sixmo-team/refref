@@ -194,16 +194,21 @@ export function CreateApiKeyDialog({
     name: project.name,
   })).filter(project => project.id !== allProjects);
   const selectedProject = environmentProjects.find(project => project.id === projectId);
+  const policy = useConsoleQuery("project.get", {}, selectedProject?.id, {
+    enabled: !created && partner && !!selectedProject, expectedUserId: userId, staleTime: 0,
+  });
+  const admitted = policy.isSuccess && policy.data.partnerPrograms === true &&
+    policy.data.workspaceId === workspaceId && policy.data.id === selectedProject?.id && policy.data.environment === environment;
   const programs = useConsoleQuery("partner.list", {}, selectedProject?.id, {
-    enabled: !created && preset === "partner" && !!selectedProject,
+    enabled: !created && preset === "partner" && admitted,
     expectedUserId: userId, staleTime: 0,
   });
   const catalog = programs.isError ? [] : programs.data ?? [];
   const program = catalog.find(item => item.programId === programId && item.programId !== allProjects);
   const choices = program ? programActions(program) : [];
   const standalone = actions.some(action => standaloneActions.includes(action));
-  const missingScope = partner && (!selectedProject || (preset === "partner" && (
-    !program || !actions.length || actions.some(action => !choices.includes(action))
+  const missingScope = partner && (!admitted || policy.isFetching || (preset === "partner" && (
+    programs.isFetching || !program || !actions.length || actions.some(action => !choices.includes(action))
   )));
 
   const createKeyMutation = useMutation({
@@ -421,7 +426,11 @@ export function CreateApiKeyDialog({
               </select>
               {projects.isError && <p role="alert">Could not load projects. <Button variant="ghost"
                 onClick={() => void projects.refetch()}>Retry</Button></p>}
-              {preset === "partner" && selectedProject && <>
+              {selectedProject && (policy.isError ? <p role="alert">Could not verify project access. <Button variant="ghost"
+                onClick={() => void policy.refetch()}>Retry</Button></p> : policy.isFetching
+                ? <p role="status">Checking project access…</p>
+                : !admitted && <p role="status">Partner access is not enabled for this project in this environment.</p>)}
+              {preset === "partner" && admitted && <>
                 <Label htmlFor="key-program">Partner program</Label>
                 <select id="key-program" name="programId" className="h-8 w-full rounded-md border bg-background px-2"
                   value={program?.programId ?? ""} onChange={event => {

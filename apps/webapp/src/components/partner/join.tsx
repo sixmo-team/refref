@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link, Navigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import type { PortalResponse } from "@refref/api-contracts/apps/v1";
 import { formatPartnerDate, tr } from "../../lib/partner-language";
 import { PartnerCodeForm, PortalRead, usePortalChange } from "./codes";
@@ -16,8 +16,14 @@ export function PartnerJoin({ userId, programId }: { userId: string; programId: 
         if (participation.programId !== programId || (participation.state === "join" &&
           (participation.rules.programId !== programId || participation.rules.projectId !== participation.projectId)))
           return <p role="alert">{tr("Программа недоступна.", "Program unavailable.")}</p>;
-        if (participation.state === "joined")
-          return <Navigate to="/participant-portal" search={{ productId: participation.projectId }} replace />;
+        if (participation.state === "joined") return <>
+          <h1 className="text-xl font-semibold">{participation.programName}</h1>
+          <p role="status">{tr("Новых правил для принятия нет. Вы уже участвуете в программе.",
+            "No new rules to accept. You are already enrolled in this program.")}</p>
+          <Link className="block underline" to="/participant-portal" search={{ productId: participation.projectId }}>
+            {tr("Коды и принятые правила проекта", "View project codes and accepted rules")}
+          </Link>
+        </>;
         return <JoinFields key={participation.rules.termsId} userId={userId} invitation={participation}
           initial={submittedCode ?? participation.suggestedCode ?? ""} refresh={reload}
           onSubmit={setSubmittedCode}
@@ -38,9 +44,10 @@ function JoinFields({ userId, invitation, initial, refresh, onSubmit, onConflict
   onConflict: () => void;
 }) {
   const { programId, projectId, programName, codes, rules } = invitation;
-  const [joined, setJoined] = useState(false);
-  const change = usePortalChange(userId, () => setJoined(true), onConflict);
-  if (joined) return <Navigate to="/participant-portal" search={{ productId: projectId }} replace />;
+  const navigate = useNavigate();
+  const change = usePortalChange(userId, () => {
+    void navigate({ to: "/participant-portal", search: { productId: projectId }, replace: true });
+  }, onConflict);
   return <>
     <h1 className="break-words text-2xl font-semibold">{programName}</h1>
     <p>{tr("Для участия достаточно подтверждённого аккаунта RefRef. Покупать тариф или вступать в организацию продавца не нужно.",

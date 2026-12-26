@@ -242,12 +242,12 @@ function Programs({ userId, summary, reload }: {
 
   function renderProgram(program: PortalResponse<"summary">["programs"][number]) {
     const { programId, programName, status, codes, acceptances } = program;
-    const canEnable = status === "active" && acceptances.length > 0;
+    const canEnable = program.canActivateCodes === true;
     return <section key={programId} aria-label={programName} className="min-w-0 space-y-4 rounded-xl border p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="break-words text-lg font-semibold">{programName}</h2>
         {status === "active" ? <Link className="underline" to="/participant-portal/join/$programId" params={{ programId }}>
-          {tr("Проверить действующие правила", "Review current rules")}
+          {tr("Проверить новые правила", "Check for new rules")}
         </Link> : <span>{tr("Программа неактивна", "Program inactive")}</span>}
       </div>
       {codes.length ? <ul className="divide-y border-y">{codes.map(code => (
@@ -269,6 +269,9 @@ function Programs({ userId, summary, reload }: {
           </Link>{" "}{tr("принята", "accepted")} {formatPartnerDate(item.acceptedAt)}
         </li>)}</ul>
       </details> : <p>{tr("Нет принятых редакций. Для создания и включения кодов примите действующие правила.", "No rules accepted. Accept the current rules to create or activate codes.")}</p>}
+      {!canEnable && status === "active" && acceptances.length > 0 && <p>{tr(
+        "Создание и включение кодов недоступны. Проверьте период программы и новые правила.",
+        "Creating or activating codes is unavailable. Check the program dates and any new rules.")}</p>}
       {canEnable && <PartnerCodeForm userId={userId} programId={programId} pending={change.pending}
         refresh={reload} submit={code => void change.save("createCode", { programId, code })} />}
     </section>;

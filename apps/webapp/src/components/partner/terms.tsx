@@ -95,6 +95,7 @@ export function PartnerTerms({ body, startDate, endDate, economics, effectiveRul
         {discount && <p>{tr("Скидка покупателю", "Buyer discount")}: {discount.kind === "none" ? tr("нет", "none") : <>
           {discount.kind === "percent" ? `${decimal(Number(discount.percentDecimal))}%` : minorAmount(discount.amountMinor, currency)}
           {discount.minPurchaseAmountMinor !== null && `; ${tr("покупка от", "minimum purchase")} ${minorAmount(discount.minPurchaseAmountMinor, currency)}`}
+          {legacy?.validityDays != null && `; ${legacy.validityDays} ${tr("дн. от начала программы", legacy.validityDays === 1 ? "day from program start" : "days from program start")}`}
         </>}</p>}
         {(commission === null || commission?.rules.length === 0) && <p>{tr("Денежная комиссия не предусмотрена.", "There is no cash commission.")}</p>}
         {commission && commission.rules.length > 1 && <p>{tr("Подходящие комиссии суммируются.", "All qualifying commissions are added together.")}</p>}

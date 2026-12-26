@@ -83,7 +83,9 @@ export function PartnerRules(props: Scope) {
     !data.serverTracking && !rewardConfig?.firstPaidOnly && !(data.templateId === "double-sided" && rewardConfig);
   const scope = { programId, revision };
   const form = editing?.revision === revision ? editing : undefined;
-  const ordered = rules.toSorted((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity));
+  // The evaluator applies the highest priority first, with nulls first.
+  // Stable sorting preserves the server's ID order for equal priorities.
+  const ordered = rules.toSorted((a, b) => (b.priority ?? Infinity) - (a.priority ?? Infinity));
   const convert = (rule?: Rule) => rule?.origin !== "template" || window.confirm(tr(
     "Сделать правило самостоятельным? Настройки шаблона больше не будут его менять.",
     "Convert this rule to custom? The template will no longer update it."));
@@ -120,7 +122,9 @@ export function PartnerRules(props: Scope) {
           const change = editable && !form && origin !== "unresolved";
           return <li className="space-y-1 py-3" key={id}>
             <h3 className="font-medium">{name} · {origin} · {isActive ? tr("Включено", "Active") : tr("Выключено", "Inactive")}</h3>
-            <p>{rule.type} · {config.trigger?.event ?? "—"} · {config.participantType ?? "—"} · {reward ? `${reward.type} ${reward.amount}${reward.unit === "percent" ? "%" : ""} ${reward.currency ?? ""}` : config.amountMinor ?? "—"}</p>
+            <p>{rule.type} · {config.trigger?.event ?? "—"} · {config.participantType ?? "—"} · {reward
+              ? `${reward.type} ${reward.amount}${reward.unit === "percent" ? "%" : ""} ${reward.currency ?? ""}`
+              : partnerMoney(config.amountMinor == null ? null : BigInt(config.amountMinor), data.currency)}</p>
             <p>{tr("Приоритет", "Priority")}: {rule.priority ?? "—"} · {config.conditions?.firstPaidOnly ? tr("Первая оплата", "First payment only") : tr("Любое совпадение", "Every match")}</p>
             {rule.description && <p>{rule.description}</p>}
             {reward?.minPurchaseAmount != null && <p>{tr("Минимальная покупка", "Minimum purchase")}: {reward.minPurchaseAmount}</p>}
