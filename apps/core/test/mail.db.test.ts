@@ -93,7 +93,8 @@ async function withMailbox(
     if (!(command instanceof SendEmailCommand)) throw new Error("Unexpected SES action");
     recipients.push(...(command.input.Destination?.ToAddresses ?? []));
     messages.push(command.input.Content?.Simple?.Body?.Html?.Data ?? "");
-    return { MessageId: "accepted", $metadata: {} };
+    // Capture only the outgoing command. Never transmit or invent a receipt.
+    throw new Error("postbox-stop-before-transmission");
   });
   try {
     await run(mail, messages, () => recipients);
@@ -102,12 +103,16 @@ async function withMailbox(
   }
 }
 
-it.each(["smtp", "postbox"] as const)("%s: account lifecycle and invitation resend", async (transport) => {
+it.each(["smtp", "postbox"] as const)("%s capture: account lifecycle and invitation resend", async (transport) => {
   await withMailbox(transport, async (mail, messages, recipients) => {
     const logs: string[] = [];
-    const app = await buildApp({ db, env: { ...env, mail }, logStream: { write(line) { logs.push(line); } } });
+    const server = (closed: boolean) => buildApp({
+      db, env: { ...env, mail, ENABLE_MAGIC_LINK_AUTH: true, DISABLE_SIGN_UP: closed },
+      logStream: { write(line) { logs.push(line); } },
+    });
+    const app = await server(false);
     const email = `${transport}-account@example.test`;
-    const post = (path: string, payload: Record<string, string | boolean>, cookie?: string) => app.inject({
+    const post = (path: string, payload: Record<string, string | boolean>, cookie?: string, instance = app) => instance.inject({
       method: "POST", url: `/api/auth/${path}`, payload, headers: cookie ? { ...headers, cookie } : headers,
     });
     const readLink = async (index: number) => {
@@ -117,10 +122,10 @@ it.each(["smtp", "postbox"] as const)("%s: account lifecycle and invitation rese
       expect(/<(?:img|link|script|iframe)\b|url\s*\(|@import/i.test(html)).toBe(false);
       const href = /href="([^"]+)"/.exec(html)?.[1]?.replaceAll("&amp;", "&");
       if (!href) throw new Error("Missing action");
-      return new URL(href);
+      return { link: new URL(href), html };
     };
     const action = async (index: number, page: string) => {
-      const link = await readLink(index);
+      const { link } = await readLink(index);
       expect(link.origin + link.pathname).toBe(`${env.AUTH_APP_URL}/${page}`);
       const token = link.searchParams.get("token");
       if (!token) throw new Error("Missing action token");
@@ -149,26 +154,66 @@ it.each(["smtp", "postbox"] as const)("%s: account lifecycle and invitation rese
       const [membership] = await db.select().from(schema.workspaceMember)
         .where(eq(schema.workspaceMember.userId, verified.id));
       if (!membership) throw new Error("No workspace");
-      const invitee = `${transport}-invited@example.test`;
-      for (const resend of [false, true]) {
-        const response = await post("organization/invite-member", {
-          email: invitee, role: "member", organizationId: membership.workspaceId, resend,
-        }, cookie);
-        expect(response.statusCode).toBe(200);
-        const link = await readLink(resend ? 3 : 2);
-        expect(link.origin === env.AUTH_APP_URL && link.pathname.startsWith("/accept-invitation/")).toBe(true);
-        expect(link.searchParams.get("email") === invitee).toBe(true);
+      // An existing owner can invite even when new registrations are closed.
+      const expectedRecipients = [email, email];
+      for (const closed of [false, true]) {
+        const instance = closed ? await server(true) : app;
+        const invitee = `${transport}+${closed ? "closed" : "open"}@example.test`;
+        try {
+          let invitationId: string | undefined;
+          for (const resend of [false, true]) {
+            const response = await post("organization/invite-member", {
+              email: invitee, role: "member", organizationId: membership.workspaceId, resend,
+            }, cookie, instance);
+            expect(response.statusCode).toBe(200);
+            const { id } = response.json<{ id: string }>();
+            if (!id) throw new Error("Missing invitation ID");
+            invitationId ??= id;
+            expect(id === invitationId).toBe(true);
+            const index = expectedRecipients.length;
+            const { link, html } = await readLink(index);
+            expectedRecipients.push(invitee);
+            expect(recipients()[index]).toBe(invitee);
+            expect(link.origin).toBe(env.AUTH_APP_URL);
+            expect(link.pathname === `/accept-invitation/${id}`).toBe(true);
+            expect(link.search).toBe("");
+            expect([...new URLSearchParams(link.hash.slice(1))]).toEqual([["email", invitee]]);
+            expect(/create an account|sign up|register/i.test(html)).toBe(false);
+            expect(/sign in with this email address/i.test(html)).toBe(true);
+          }
+        } finally {
+          if (closed) await instance.close();
+        }
       }
+      const program = `${env.APP_URL}/participant-portal/join/prog_1`;
+      expect((await post("sign-in/magic-link", { email, callbackURL: program })).statusCode).toBe(200);
+      const { link } = await readLink(expectedRecipients.length);
+      expectedRecipients.push(email);
+      expect(link.origin + link.pathname).toBe(`${env.CORE_URL}/api/auth/magic-link/verify`);
+      expect(link.searchParams.getAll("callbackURL")).toEqual([program]);
+      expect(Boolean(link.searchParams.get("token"))).toBe(true);
+      const magic = await app.inject({ method: "GET", url: link.pathname + link.search });
+      expect(magic.statusCode).toBe(302);
+      expect(magic.headers.location).toBe(program);
+      const magicSession = await app.inject({
+        method: "GET", url: "/api/auth/get-session",
+        headers: { cookie: magic.cookies.map(({ name, value }) => `${name}=${value}`).join("; ") },
+      });
+      expect(magicSession.statusCode).toBe(200);
+      expect(magicSession.json<{ user: { id: string } }>().user.id).toBe(verified.id);
       const newEmail = `${transport}-changed@example.test`;
       expect((await post("change-email", { newEmail }, cookie)).statusCode).toBe(200);
-      await verify(4);
+      await verify(expectedRecipients.length);
       const [changed] = await db.select().from(schema.user).where(eq(schema.user.email, newEmail));
       expect(changed?.id).toBe(verified?.id);
       expect(changed?.emailVerified).toBe(true);
-      expect(recipients()).toEqual([email, email, invitee, invitee, newEmail]);
+      expect(recipients()).toEqual([...expectedRecipients, newEmail]);
     } finally {
       await app.close();
     }
-    expect(logs.join(" ")).not.toMatch(/token=|@example\.test|synthetic-test-password/);
+    expect(logs.join(" ")).not.toMatch(/token=|@example\.test|synthetic-test-password|postbox-stop-before-transmission/);
+    expect(logs.filter(line => line.includes("Email delivery failed"))).toHaveLength(
+      transport === "postbox" ? messages.length : 0,
+    );
   });
 });

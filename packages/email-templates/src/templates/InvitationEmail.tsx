@@ -26,7 +26,7 @@ export function InvitationEmail({
     <LinkEmail
       preview={`${inviter} invited you to ${workspaceName} on RefRef`}
       heading={heading}
-      text={`${inviter} invited you to join the ${workspaceName} Workspace on RefRef as ${/^[aeiou]/i.test(role) ? "an" : "a"} ${role}. Sign in or create an account with this email address to accept.`}
+      text={`${inviter} invited you to join the ${workspaceName} Workspace on RefRef as ${/^[aeiou]/i.test(role) ? "an" : "a"} ${role}. Sign in with this email address to review and accept the invitation.`}
       buttonLabel="Accept invitation"
       link={inviteLink}
       notice="This invitation expires in 48 hours. If you did not expect it, you can safely ignore this email."
