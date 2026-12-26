@@ -20,6 +20,7 @@
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
     "ENABLE_PASSWORD_AUTH",
+    "ENABLE_MAGIC_LINK_AUTH",
     "DISABLE_SIGN_UP",
     "ENABLED_SOCIAL_AUTH",
     "APP_URL",
@@ -91,6 +92,18 @@
       "passThroughEnv": ["REFREF_TEST_MARKER"],
       "dependsOn": ["^build"],
       "cache": false
+    },
+    "@refref/api#dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["WEBHOOK_ALLOWED_ORIGINS"]
+    },
+    "@refref/core#dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["WEBHOOK_ALLOWED_ORIGINS", "REFREF_MAIL_FILE"]
     },
     "dev": {
       "dependsOn": ["^build"],

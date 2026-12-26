@@ -80,11 +80,20 @@ export function gatewayHosts(profile, html) {
     location / ${proxy("refer", origins.refer, "none")}`);
   serve(origins.assets, `location ^~ /classic/ { return 404; }
     location / ${proxy("assets", origins.assets, "none", staticBudget)}`);
+  function assetRoute(name, origin, direct) {
+    const alias = `(?:${name}(?:\\.v1|\\.latest|\\.classic\\.v1)?|scripts/${name})\\.js`;
+    const pattern = `^${direct ? "" : "/assets"}(/${alias})$`;
+    const root = direct && name === "widget" ? "/classic/direct" : "/classic";
+    return `location ~ ${pattern} ${proxy("assets", origin, "none",
+      `${staticBudget} if ($request_method !~ ^(GET|HEAD|OPTIONS)$) { return 405; } rewrite ${pattern} ${root}$1 break;`)}`;
+  }
+  const classicAssets = (origin, direct) => ["widget", "attribution"]
+    .map(name => assetRoute(name, origin, direct)).join("\n    ");
   const legacyRoutes = `${health("api", origins.partner, "/tracking")}
     ${health("refer", origins.partner, "/r")}
     location /tracking/ ${proxy("api", origins.partner, "api", "if ($double_auth) { return 400; }")}
     location /r/ ${proxy("refer", origins.partner, "none")}
-    location /assets/ ${proxy("assets/classic/", origins.partner, "none", staticBudget)}
+    ${classicAssets(origins.partner, false)}
     location ~ ^/participant-portal(?:/|$) { return 308 ${origins.app}$request_uri; }
     ${reject}`;
   serve(origins.partner, legacyRoutes);
@@ -105,7 +114,7 @@ export function gatewayHosts(profile, html) {
     serve(classic.refer, `${health("refer", classic.refer)}
     location ~ ^/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)?$ ${proxy("refer", origins.partner, "none", "if ($request_method != GET) { return 405; } rewrite ^(.*)$ /r$1? break;")}
     ${reject}`);
-    serve(classic.assets, `location ~ ^/((widget|attribution)(\\.v1|\\.latest|\\.classic\\.v1)?|scripts/(widget|attribution))\\.js$ ${proxy("assets", classic.assets, "none", `${staticBudget} ${guard("GET|HEAD")} rewrite ^(.*)$ /classic$1 break;`)}
+    serve(classic.assets, `${classicAssets(classic.assets, true)}
     ${reject}`);
   }
   return blocks.join("\n");

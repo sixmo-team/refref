@@ -6,7 +6,7 @@ import { validateTrace, withIsolation } from "./isolation.mjs";
 
 const policy = JSON.parse(readFileSync(new URL("../infra/egress-policy.json", import.meta.url)));
 const options = { project: `probe-${randomUUID()}`, mail: "smtp", webhook: true };
-const target = { ...options, profile: "private", lease: randomUUID(), smtpPort: 465 };
+const target = { ...options, profile: "private", classic: false, lease: randomUUID(), smtpPort: 465 };
 
 // Synthetic records exercise the verifier only. A pass here is not a trace.
 function record() {
@@ -36,7 +36,7 @@ test("noBlindProbe: refuse missing sensor, scope drift, gaps, unobserved descend
   assert.equal(validateTrace(valid, target).attempts[1].port, 465);
   for (const change of [
     { sensor: "off" }, { filter: "off" }, { lease: randomUUID() }, { project: "changed" }, { mail: "off" },
-    { profile: "signup" }, { controls: valid.controls.filter(x => x.source !== "sdk") },
+    { classic: true }, { profile: "signup" }, { controls: valid.controls.filter(x => x.source !== "sdk") },
     { controls: valid.controls.filter(x => x.source !== "widget") },
     { lost: 1 }, { forwarded: 1 }, { controls: [] }, { covered: policy.workloads.slice(0, -1) },
     { attempts: [] }, { build: { start: 50, end: 160 } }, { controls: valid.controls.filter(x => x.source !== "child") },
@@ -69,7 +69,7 @@ test("a blocked vendor attempt, unapproved port or profile crossing is still a f
 test("no application code runs with an invalid project or missing external guard", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
-  for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }]) {
+  for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" }]) {
     await assert.rejects(withIsolation({ ...options, ...change }, () => { started = true; }), /invalid isolation request/i);
   }
   assert.equal(started, false);

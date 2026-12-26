@@ -7,7 +7,7 @@ import { withIsolation } from "./isolation.mjs";
 
 // The TLS trust store here is the installation's ephemeral CA, not the host's.
 test("originsAndPrefixes: cold gateway and private services over real TLS", { timeout: 900_000 }, async () => {
-  await withIsolation({ project: `gateway-${randomUUID()}`, mail: "smtp", webhook: false }, async (stand) => {
+  await withIsolation({ project: `gateway-${randomUUID()}`, mail: "smtp", webhook: false, classic: true }, async (stand) => {
     const ca = readFileSync(stand.caFile);
     function get(name, path, headers = {}) {
       const target = new URL(path, stand.origins[name]);
@@ -55,9 +55,29 @@ test("originsAndPrefixes: cold gateway and private services over real TLS", { ti
     const redirect = await get("partner", "/participant-portal/test?step=2");
     assert.equal(redirect.status, 308);
     assert.equal(redirect.headers.location, `${stand.origins.app}/participant-portal/test?step=2`);
-    const script = await get("assets", "/widget.js");
-    assert.equal(script.status, 200);
-    assert.match(script.headers["content-type"], /javascript/);
+    // B direct URLs and F /assets belong to distinct API installations. The
+    // two widgets therefore cannot share a cache entry; attribution can.
+    for (const asset of ["widget", "attribution"]) {
+      const digest = response => {
+        assert.equal(response.status, 200);
+        assert.match(response.headers["content-type"], /javascript/);
+        assert.ok(response.body.length > 0);
+        return createHash("sha256").update(response.body).digest("hex");
+      };
+      const native = digest(await get("assets", `/${asset}.js`));
+      const prefixed = digest(await get("partner", `/assets/${asset}.v1.js`));
+      const direct = digest(await get("classic-assets", `/${asset}.v1.js`));
+      assert.notEqual(prefixed, native);
+      assert.notEqual(direct, native);
+      assert.equal(direct === prefixed, asset === "attribution");
+      for (const alias of [`${asset}.js`, `${asset}.latest.js`, `${asset}.classic.v1.js`, `scripts/${asset}.js`]) {
+        assert.equal(digest(await get("partner", `/assets/${alias}`)), prefixed);
+        assert.equal(digest(await get("classic-assets", `/${alias}`)), direct);
+      }
+      assert.equal((await get("partner", `/assets/direct/${asset}.js`)).status, 404);
+      assert.equal((await get("classic-assets", `/assets/${asset}.js`)).status, 404);
+      assert.equal((await get("assets", `/classic/${asset}.js`)).status, 404);
+    }
     const page = await get("assets", "/app/widget");
     assert.equal(page.status, 200);
     assert.notEqual(page.headers["x-frame-options"], "DENY");

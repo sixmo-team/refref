@@ -58,7 +58,7 @@ CMD ["node", "scripts/migrate.mjs"]
 FROM runtime AS assets
 WORKDIR /repo/apps/assets
 COPY --from=private-build /repo/apps/assets/package.json ./
-COPY --from=private-build /repo/apps/assets/src/server.ts ./src/
+COPY --from=private-build /repo/apps/assets/src/server.ts /repo/apps/assets/src/paths.ts ./src/
 COPY --from=private-build /repo/apps/assets/public ./public/
 CMD ["node", "src/server.ts"]
 

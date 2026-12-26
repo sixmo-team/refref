@@ -24,7 +24,7 @@ function safeAttempt(event, timed) {
 
 /** A blocked product attempt is a failure, even if all functional assertions passed. */
 export function validateTrace(trace, target) {
-  for (const key of ["project", "lease", "profile", "mail", "smtpPort", "webhook"]) requireEvidence(trace[key] === target[key]);
+  for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook"]) requireEvidence(trace[key] === target[key]);
   requireEvidence(uuid.test(target.lease) && trace.filter === "on" && trace.sensor === "on" &&
     trace.lost === 0 && trace.forwarded === 0 && Array.isArray(trace.covered) &&
     Array.isArray(trace.controls) && Array.isArray(trace.attempts) && trace.attempts.length > 0);
@@ -95,9 +95,9 @@ async function exchange(authority, action, scope, extra) {
 
 /** The provisioner owns cleanup on disconnect/TTL as well as explicit release. */
 export async function withIsolation(options, run) {
-  const { project, mail, webhook: enabled, profile = "private" } = options;
+  const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
   if (!/^[a-z][a-z0-9-]{1,23}-[0-9a-f-]{36}$/.test(project) || !uuid.test(project.slice(-36)) ||
-      !["off", "smtp"].includes(mail) || typeof enabled !== "boolean" ||
+      !["off", "smtp"].includes(mail) || typeof enabled !== "boolean" || typeof classic !== "boolean" ||
       !["private", "signup"].includes(profile) || (profile === "signup" && mail !== "smtp") ||
       (options.smtpPort !== undefined && (mail === "off" || !smtp.ports.includes(options.smtpPort))))
     throw new Error("Invalid isolation request");
@@ -110,7 +110,7 @@ export async function withIsolation(options, run) {
     sockets.add(stat.ino);
   }
   requireEvidence(sockets.size === 3);
-  const scope = { project, lease: randomUUID(), mail, webhook: enabled, profile,
+  const scope = { project, lease: randomUUID(), mail, webhook: enabled, profile, classic,
     smtpPort: mail === "smtp" ? options.smtpPort ?? 465 : null };
   const trace = async () => {
     const [enforcement, observation] = await Promise.all([
@@ -129,7 +129,9 @@ export async function withIsolation(options, run) {
     // flag override in the closed private image.
     requireEvidence(started.profile === profile && started.DISABLE_SIGN_UP === String(profile === "private") &&
       started.VITE_DISABLE_SIGN_UP === started.DISABLE_SIGN_UP);
-    const origins = Object.fromEntries(localServices.map(name => [name, `https://${name}.refref.test:4310`]));
+    requireEvidence(started.classic === classic);
+    const services = classic ? [...localServices, "classic-api", "classic-refer", "classic-assets"] : localServices;
+    const origins = Object.fromEntries(services.map(name => [name, `https://${name}.refref.test:4310`]));
     const caFile = `${guardRoot}/${scope.lease}/ca.pem`;
     requireEvidence(new X509Certificate(readFileSync(caFile)).ca);
     await trace();
