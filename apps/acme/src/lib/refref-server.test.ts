@@ -8,13 +8,6 @@ import {
   widgetToken,
 } from "./refref-server";
 import type { User } from "./state";
-const browser = vi.hoisted(() => ({ values: new Map<string, string>() }));
-vi.mock("next/headers", () => ({
-  cookies: async () => ({
-    get: (key: string) =>
-      browser.values.has(key) ? { value: browser.values.get(key) } : undefined,
-  }),
-}));
 let calls: Array<{ path: string; body: Record<string, unknown> }>;
 const config = {
   projectId: "project",
@@ -31,7 +24,6 @@ const user = (): User => ({
 });
 beforeEach(() => {
   clearIntegrationState();
-  browser.values.clear();
   vi.stubEnv("REFREF_PROJECT_ID", config.projectId);
   vi.stubEnv("REFREF_PROGRAM_ID", config.programId);
   vi.stubEnv("REFREF_API_KEY", config.apiKey);
@@ -51,18 +43,23 @@ beforeEach(() => {
           unknown
         >;
         calls.push({ path, body });
-        const result =
-          path === "/enrollments"
-            ? { enrollmentId: "enrollment", participantId: "participant" }
-            : path === "/track/events"
-              ? { eventId: "event", participantId: "participant" }
-              : {};
-        return { ok: true, json: async () => ({ success: true, ...result }) };
+        const result = {
+          "/enrollments": { enrollmentId: "enrollment", programId: "program" },
+          "/referral-codes": { refCodeId: "code", programId: "program" },
+          "/track/events": { eventId: "event" },
+          "/subscriptions/facts": {
+            subscriptionFactId: "fact",
+            subscriptionId: "subscription",
+          },
+          "/evidence/paid-history": { evidenceId: "evidence" },
+        }[path];
+        return Response.json({ success: true, participantId: "participant", ...result });
       },
     ),
   );
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -70,11 +67,10 @@ const signups = () =>
   calls.filter((c) => c.path === "/track/events" && c.body.type === "signup");
 describe("ACME trusted backend integration", () => {
   it("serializes concurrent signup delivery with one payload", async () => {
-    browser.values.set("refref_handle", "hdl_browser");
     const account = user();
     await Promise.all([
-      registerAcmeSignup(account),
-      registerAcmeSignup(account),
+      registerAcmeSignup(account, "hdl_browser"),
+      registerAcmeSignup(account, "hdl_later"),
     ]);
     const submissions = signups();
     expect(submissions).toHaveLength(2);
@@ -87,7 +83,7 @@ describe("ACME trusted backend integration", () => {
     ["signup", "/track/events"],
     ["commencement", "/subscriptions/facts"],
   ] as const)("a %s retry sends the first payload", async (kind, path) => {
-    browser.values.set("refref_handle", "hdl_first");
+    let handle = "hdl_first";
     const account = user();
     if (kind === "commencement") await registerAcmeSignup(account);
     const originalFetch = fetch;
@@ -102,13 +98,19 @@ describe("ACME trusted backend integration", () => {
     });
     const send = () =>
       kind === "signup"
-        ? registerAcmeSignup(account)
+        ? registerAcmeSignup(account, handle)
         : recordDemoPayment(account, {
             planId: "basic",
             requestId: "00000000-0000-4000-8000-000000000011",
           });
     await expect(send()).rejects.toThrow("acknowledgement lost");
-    browser.values.set("refref_handle", "hdl_later");
+    handle = "hdl_later";
+    if (kind === "commencement") {
+      await expect(recordDemoPayment(account, {
+        planId: "pro",
+        requestId: "00000000-0000-4000-8000-000000000011",
+      })).rejects.toThrow("another plan");
+    }
     await send();
     const submissions = calls.filter((c) => c.path === path);
     expect(submissions).toHaveLength(2);
@@ -145,6 +147,7 @@ describe("ACME trusted backend integration", () => {
       sourceEventId: "signup:user",
     });
     const before = calls.length;
+    vi.useFakeTimers({ toFake: ["Date"] });
     const token = await widgetToken(account);
     const claims = decodeJwt(token.token);
     // The token names the Program, which gives the Project.
@@ -158,26 +161,33 @@ describe("ACME trusted backend integration", () => {
     expect(claims).not.toHaveProperty("actorExternalUserId");
     expect(claims).not.toHaveProperty("projectId");
     expect(claims).not.toHaveProperty("iss");
+    expect(claims.exp! - claims.iat!).toBe(900);
+    vi.setSystemTime(Date.now() + 901_000);
+    const fresh = decodeJwt((await widgetToken(account)).token);
+    expect(fresh).toMatchObject({
+      sub: account.id, programId: config.programId, scope: "widget:read",
+      aud: "refref-widget", participantKind: "individual",
+    });
+    expect(account.refref?.projectId).toBe(config.projectId);
+    expect(fresh.iat).toBeGreaterThan(claims.exp!);
+    expect(fresh.exp! - fresh.iat!).toBe(900);
     expect(calls).toHaveLength(before);
   });
   // Account creation is the identity moment.
   it("identifies the browser's handle with the signup, and sends no browser data without one", async () => {
-    browser.values.set("refref_handle", "hdl_browser");
-    await registerAcmeSignup(user());
+    await registerAcmeSignup(user(), "hdl_browser");
     expect(signups()[0]?.body).toMatchObject({
       identify: { handle: "hdl_browser" },
     });
     clearIntegrationState();
-    browser.values.clear();
     calls = [];
     await registerAcmeSignup(user());
     expect(signups()[0]?.body).not.toHaveProperty("identify");
     expect(signups()[0]?.body).not.toHaveProperty("attributionEvidence");
   });
   it("uses server amounts, stable invoice retry and inherited subscription renewal without browser data", async () => {
-    browser.values.set("refref_handle", "hdl_browser");
     const account = user();
-    await registerAcmeSignup(account);
+    await registerAcmeSignup(account, "hdl_browser");
     const first = {
       planId: "basic" as const,
       requestId: "00000000-0000-4000-8000-000000000001",
@@ -208,7 +218,6 @@ describe("ACME trusted backend integration", () => {
     expect(calls.filter((c) => c.path === "/subscriptions/facts")).toHaveLength(
       1,
     );
-    browser.values.clear();
     await recordDemoPayment(account, {
       ...first,
       requestId: "00000000-0000-4000-8000-000000000002",
@@ -244,6 +253,92 @@ describe("ACME trusted backend integration", () => {
       paymentInputSchema.safeParse({ ...first, paidAmountMinor: "1" }).success,
     ).toBe(false);
   });
+  it("does not start a subscription before registration or in another project", async () => {
+    const account = user();
+    const order = { planId: "pro" as const, requestId: crypto.randomUUID() };
+    await expect(recordDemoPayment(account, order)).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+    await registerAcmeSignup(account);
+    const before = calls.length;
+    vi.stubEnv("REFREF_PROJECT_ID", "another");
+    await expect(recordDemoPayment(account, order)).rejects.toThrow();
+    await expect(widgetToken(account)).rejects.toThrow();
+    expect(calls).toHaveLength(before);
+  });
+
+  it.each([
+    ["basic", "999"],
+    ["pro", "2999"],
+    ["enterprise", "9999"],
+  ] as const)("charges only the %s catalog price", async (planId, amount) => {
+    const account = user();
+    await registerAcmeSignup(account);
+    const receipt = await recordDemoPayment(account, { planId, requestId: crypto.randomUUID() });
+    expect(receipt).toMatchObject({ amountMinor: amount, currency: "USD" });
+    expect(calls.find((c) => c.body.type === "purchase")?.body.purchase).toMatchObject({
+      paidAmountMinor: amount, commissionableAmountMinor: amount, currencyExponent: 2,
+    });
+  });
+
+  it("never completes signup on a mismatched participant or a missing event receipt", async () => {
+    const original = fetch;
+    for (const receipt of [{ eventId: "event", participantId: "other" }, { participantId: "participant" }]) {
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+        url.endsWith("/track/events")
+          ? Promise.resolve(Response.json({ success: true, ...receipt }))
+          : original(url, init),
+      );
+      const account = user();
+      await expect(registerAcmeSignup(account)).rejects.toThrow();
+      expect(account.refref).toBeUndefined();
+    }
+  });
+
+  it("retries an unconfirmed history exactly and includes each invoice once on renewal", async () => {
+    const account = user();
+    await registerAcmeSignup(account);
+    const original = fetch;
+    let lost = true;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const response = await original(url, init);
+      if (lost && url.endsWith("/evidence/paid-history")) {
+        lost = false;
+        return Response.json({ success: true });
+      }
+      return response;
+    });
+    const order = { planId: "pro" as const, requestId: crypto.randomUUID() };
+    await expect(recordDemoPayment(account, order)).rejects.toThrow();
+    const [first, retry] = await Promise.all([
+      recordDemoPayment(account, order),
+      recordDemoPayment(account, order),
+    ]);
+    expect(first).toEqual(retry);
+    const next = await recordDemoPayment(account, { ...order, requestId: crypto.randomUUID() });
+    expect(next.invoiceId).not.toBe(first.invoiceId);
+    expect(next.externalSubscriptionId).toBe(first.externalSubscriptionId);
+    expect(calls.filter((c) => c.path === "/subscriptions/facts")).toHaveLength(1);
+    const proofs = calls.filter((c) => c.path === "/evidence/paid-history");
+    expect(proofs[1]).toEqual(proofs[0]);
+    expect(proofs[2]).toEqual(proofs[0]);
+    expect(proofs.at(-1)?.body.coverage).toMatchObject({
+      from: account.createdAt.toISOString(),
+      complete: true,
+      purchaseKeys: [
+        { resourceType: "invoice", externalResourceId: first.invoiceId },
+        { resourceType: "invoice", externalResourceId: next.invoiceId },
+      ],
+    });
+    for (const { body } of calls) {
+      expect(JSON.stringify(body)).not.toContain(account.email);
+      expect(JSON.stringify(body)).not.toContain(account.name);
+    }
+    const other = { ...account, id: "another" };
+    const before = calls.length;
+    await expect(recordDemoPayment(other, order)).rejects.toThrow();
+    expect(calls).toHaveLength(before);
+  });
+
   // A code outside the /v1 enum is not named; the status still identifies it.
   it.each([
     ["ENVIRONMENT_MISMATCH", "(403 ENVIRONMENT_MISMATCH)"],

@@ -1,6 +1,7 @@
-import { cookies } from "next/headers";
+import { setTimeout as delay } from "node:timers/promises";
 import { SignJWT } from "jose";
 import {
+  trackResponseSchema,
   v1ErrorSchema,
   type actorRefSchema,
   type PaidHistoryEvidenceIntake,
@@ -15,11 +16,24 @@ import {
 } from "./refref-runtime-config";
 import type { User } from "./state";
 
-/** The first-party cookie in which the RefRef landing script keeps the
- * browser's handle. */
-const handleCookie = "refref_handle";
+const idSchema = z.string().min(1);
 const successSchema = z.object({ success: z.literal(true) });
-const eventSchema = successSchema.extend({ eventId: z.string() });
+const programSchema = successSchema.extend({
+  programId: idSchema,
+  participantId: idSchema,
+});
+const enrollmentSchema = programSchema.extend({ enrollmentId: idSchema });
+const codeSchema = programSchema.extend({ refCodeId: idSchema });
+const eventSchema = trackResponseSchema.extend({
+  eventId: idSchema,
+  participantId: idSchema,
+});
+const subscriptionSchema = successSchema.extend({
+  subscriptionId: idSchema,
+  subscriptionFactId: idSchema,
+  participantId: idSchema,
+});
+const historySchema = successSchema.extend({ evidenceId: idSchema });
 const apiUrl = () => process.env.REFREF_API_URL || "http://localhost:3001";
 
 async function refrefRequest<S extends z.ZodType>(
@@ -33,6 +47,8 @@ async function refrefRequest<S extends z.ZodType>(
     headers: { "Content-Type": "application/json", "X-Api-Key": config.apiKey },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     const error = v1ErrorSchema.safeParse(
@@ -70,34 +86,34 @@ type SubscriptionRecord = {
   accepted: boolean;
   payload: Commencement;
 };
+type Signup = { programId: string; payload: SignupEventIntake };
 type Payment = {
-  id: string;
-  projectId: string;
-  userId: string;
-  planId: string;
-  paidAt: string;
   payload: PurchaseEventIntake;
-  history?: PaidHistoryEvidenceIntake;
+  history: PaidHistoryEvidenceIntake;
 };
+type Order = { userId: string; planId: string; payment?: Payment };
 type IntegrationState = {
-  signups: Map<string, SignupEventIntake>;
+  signups: Map<string, Signup>;
   subscriptions: Map<string, SubscriptionRecord>;
-  payments: Map<string, Payment>;
+  orders: Map<string, Order>;
+  latest: Map<string, Payment>;
   jobs: Map<string, Promise<unknown>>;
 };
 const globalState = globalThis as typeof globalThis & {
   acmeIntegration?: IntegrationState;
 };
 const state = (globalState.acmeIntegration ??= {
-  signups: new Map<string, SignupEventIntake>(),
+  signups: new Map<string, Signup>(),
   subscriptions: new Map<string, SubscriptionRecord>(),
-  payments: new Map<string, Payment>(),
+  orders: new Map<string, Order>(),
+  latest: new Map<string, Payment>(),
   jobs: new Map<string, Promise<unknown>>(),
 });
 export function clearIntegrationState() {
   state.signups.clear();
   state.subscriptions.clear();
-  state.payments.clear();
+  state.orders.clear();
+  state.latest.clear();
   state.jobs.clear();
 }
 
@@ -108,45 +124,63 @@ const participantOf = (user: User): z.infer<typeof actorRefSchema> => ({
   externalId: user.id,
 });
 
-/** Enrollment and code creation resolve or create the participant, so ACME
- * can enroll the user before it sends the signup. Account creation is the
- * identity moment: the signup identifies the handle of the browser, if it
- * has one. A retry sends the first payload. */
-async function registerSignup(user: User) {
+export class RegistrationConflict extends Error {}
+export class PaymentConflict extends Error {}
+
+export function isRegisteredHere(user: User, config = getRefRefConfig()): boolean {
+  return (
+    user.refref?.projectId === config.projectId &&
+    user.refref.programId === config.programId
+  );
+}
+
+/** Freeze the identity moment before even the enrollment request can fail. */
+async function registerSignup(user: User, handle?: string) {
   const config = getRefRefConfig();
+  const { projectId, programId } = config;
   const participant = participantOf(user);
-  await refrefRequest(config, "/enrollments", successSchema, {
-    projectId: config.projectId,
-    participant,
-    programId: config.programId,
-  });
-  await refrefRequest(config, "/referral-codes", successSchema, {
-    projectId: config.projectId,
-    participant,
-    programId: config.programId,
-  });
-  const key = `${config.projectId}:${user.id}`;
-  let signup = state.signups.get(key);
+  let signup = state.signups.get(user.id);
+  if (
+    (user.refref && !isRegisteredHere(user, config)) ||
+    (signup && (signup.payload.projectId !== projectId || signup.programId !== programId))
+  )
+    throw new RegistrationConflict("Registration belongs to another demo.");
   if (!signup) {
-    const handle = (await cookies()).get(handleCookie)?.value;
     signup = {
-      type: "signup",
-      projectId: config.projectId,
-      sourceEventId: `signup:${user.id}`,
-      participant,
-      actor: participant,
-      occurredAt: user.createdAt.toISOString(),
-      ...(handle && { identify: { handle } }),
+      programId,
+      payload: {
+        type: "signup",
+        projectId,
+        sourceEventId: `signup:${user.id}`,
+        participant,
+        actor: participant,
+        occurredAt: user.createdAt.toISOString(),
+        ...(handle && handle.length <= 4096 && { identify: { handle } }),
+      },
     };
-    state.signups.set(key, signup);
+    state.signups.set(user.id, signup);
   }
-  await refrefRequest(config, "/track/events", eventSchema, signup);
-  user.refref = { projectId: config.projectId };
+  const input = { projectId, participant, programId };
+  const enrollment = await refrefRequest(config, "/enrollments", enrollmentSchema, input);
+  if (enrollment.programId !== programId)
+    throw new Error("Unexpected enrollment program.");
+  const code = await refrefRequest(config, "/referral-codes", codeSchema, input);
+  if (code.programId !== programId || code.participantId !== enrollment.participantId)
+    throw new Error("Unexpected referral code owner.");
+  const { participantId } = await refrefRequest(
+    config,
+    "/track/events",
+    eventSchema,
+    signup.payload,
+  );
+  if (participantId !== enrollment.participantId)
+    throw new Error("Unexpected signup participant.");
+  user.refref = { projectId, programId, participantId };
 }
 
 export async function widgetToken(user: User) {
   const config = getRefRefConfig();
-  if (!user.refref || user.refref.projectId !== config.projectId)
+  if (!isRegisteredHere(user, config))
     throw new Error("This account has not completed RefRef registration.");
   const { kind, externalId } = participantOf(user);
   // The token names the Program that the Widget shows.
@@ -166,9 +200,9 @@ export async function widgetToken(user: User) {
 }
 
 const plans = {
-  basic: { name: "Basic Plan", amount: "999" },
-  pro: { name: "Pro Plan", amount: "2999" },
-  enterprise: { name: "Enterprise Plan", amount: "9999" },
+  basic: "999",
+  pro: "2999",
+  enterprise: "9999",
 } as const;
 export const paymentInputSchema = z.strictObject({
   planId: z.enum(["basic", "pro", "enterprise"]),
@@ -182,11 +216,20 @@ async function recordPayment(
 ) {
   const config = getRefRefConfig();
   const participant = participantOf(user);
-  const paymentKey = `${config.projectId}:${user.id}:${input.requestId}`;
-  let payment = state.payments.get(paymentKey);
-  if (payment && payment.planId !== input.planId)
-    throw new Error("Payment operation already identifies another plan.");
-  if (!payment) {
+  if (!isRegisteredHere(user, config))
+    throw new RegistrationConflict("This account has not completed RefRef registration.");
+
+  // Invoice IDs are project-wide. Reserve the owner and plan before sending
+  // a subscription fact: its response can be lost, too.
+  const key = `${config.projectId}:${input.requestId}`;
+  let order = state.orders.get(key);
+  if (!order) {
+    order = { userId: user.id, planId: input.planId };
+    state.orders.set(key, order);
+  } else if (order.userId !== user.id || order.planId !== input.planId) {
+    throw new PaymentConflict("Payment operation already identifies another plan or user.");
+  }
+  if (!order.payment) {
     const subscriptionKey = `${config.projectId}:${user.id}:${input.planId}`;
     let subscription = state.subscriptions.get(subscriptionKey);
     if (!subscription) {
@@ -207,23 +250,28 @@ async function recordPayment(
       state.subscriptions.set(subscriptionKey, subscription);
     }
     if (!subscription.accepted) {
-      await refrefRequest(
+      const fact = await refrefRequest(
         config,
         "/subscriptions/facts",
-        successSchema,
+        subscriptionSchema,
         subscription.payload,
       );
+      if (fact.participantId !== user.refref?.participantId)
+        throw new Error("Unexpected subscription participant.");
       subscription.accepted = true;
     }
     const id = `acme-invoice:${input.requestId}`;
+    const previous = state.latest.get(user.id)?.history.coverage;
+    // Proofs include both endpoints. Two invoices in one millisecond would
+    // contradict the first proof. Never move the clock into the future.
+    if (previous && Date.now() === Date.parse(previous.through)) await delay(1);
     const paidAt = new Date().toISOString();
-    const amount = plans[input.planId].amount;
-    payment = {
-      id,
-      projectId: config.projectId,
-      userId: user.id,
-      planId: input.planId,
-      paidAt,
+    if (previous && paidAt <= previous.through)
+      throw new Error("Invoice time has not advanced.");
+    const amount = plans[input.planId];
+    const purchaseKeys = previous ? [...previous.purchaseKeys] : [];
+    purchaseKeys.push({ resourceType: "invoice", externalResourceId: id });
+    order.payment = {
       payload: {
         type: "purchase",
         projectId: config.projectId,
@@ -241,56 +289,43 @@ async function recordPayment(
           commissionableAmountMinor: amount,
         },
       },
+      history: {
+        projectId: config.projectId,
+        sourceEvidenceId: `history:${id}`,
+        participant,
+        coverage: {
+          from: user.createdAt.toISOString(),
+          through: paidAt,
+          complete: true,
+          purchaseKeys,
+        },
+        sourceSnapshot: {
+          source: "ACME server demo ledger",
+          invoiceIds: purchaseKeys.map((p) => p.externalResourceId),
+        },
+      },
     };
-    state.payments.set(paymentKey, payment);
+    state.latest.set(user.id, order.payment);
   }
+  const payment = order.payment;
   const result = await refrefRequest(
     config,
     "/track/events",
     eventSchema,
     payment.payload,
   );
-  // One participant proof per payment serves every purchase rule.
-  // Coverage starts at signup, which is also the signup Event and binding time,
-  // and lists every payment of the user since then.
-  if (!payment.history) {
-    const from = user.createdAt.toISOString();
-    const purchases = [...state.payments.values()].filter(
-      (p) =>
-        p.projectId === config.projectId &&
-        p.userId === user.id &&
-        p.paidAt >= from &&
-        p.paidAt <= payment.paidAt,
-    );
-    payment.history = {
-      projectId: config.projectId,
-      sourceEvidenceId: `history:${payment.id}`,
-      participant,
-      coverage: {
-        from,
-        through: payment.paidAt,
-        complete: true,
-        purchaseKeys: purchases.map((p) => ({
-          resourceType: "invoice",
-          externalResourceId: p.id,
-        })),
-      },
-      sourceSnapshot: {
-        source: "ACME server demo ledger",
-        invoiceIds: purchases.map((p) => p.id),
-      },
-    };
-  }
+  if (result.participantId !== user.refref?.participantId)
+    throw new Error("Unexpected purchase participant.");
   await refrefRequest(
     config,
     "/evidence/paid-history",
-    successSchema,
+    historySchema,
     payment.history,
   );
   return {
     success: true,
     eventId: result.eventId,
-    invoiceId: payment.id,
+    invoiceId: payment.payload.purchase.externalResourceId,
     externalSubscriptionId: payment.payload.purchase.externalSubscriptionId,
     amountMinor: payment.payload.purchase.paidAmountMinor,
     currency: "USD",
@@ -311,8 +346,8 @@ async function withUserOperation<T>(
   }
 }
 
-export const registerAcmeSignup = (user: User) =>
-  withUserOperation(user.id, () => registerSignup(user));
+export const registerAcmeSignup = (user: User, handle?: string) =>
+  withUserOperation(user.id, () => registerSignup(user, handle));
 
 export const recordDemoPayment = (
   user: User,

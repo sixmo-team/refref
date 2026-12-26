@@ -1,18 +1,18 @@
-import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSession, getUserById } from "@/lib/state";
+import { type NextRequest, NextResponse } from "next/server";
 import { widgetToken } from "@/lib/refref-server";
-export async function GET() {
-  const session = getSession((await cookies()).get("session")?.value ?? "");
-  const user = session ? getUserById(session.userId) : undefined;
-  if (!user)
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+import { sessionUser } from "../../session";
+
+export async function GET(request: NextRequest) {
+  const user = sessionUser(request);
+  if (user instanceof NextResponse) return user;
   try {
-    return NextResponse.json(await widgetToken(user));
+    return NextResponse.json(await widgetToken(user), {
+      headers: { "Cache-Control": "no-store" },
+    });
   } catch {
     return NextResponse.json(
-      { error: "RefRef registration required" },
-      { status: 409 },
+      { error: "Widget unavailable" },
+      { status: 503 },
     );
   }
 }

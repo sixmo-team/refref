@@ -1,13 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-
-interface User {
-  id: string;
-  email: string;
-  name: string;
-}
+import {
+  loadSession,
+  purchasePlan,
+  type StoreSession,
+} from "@/lib/refref-browser";
 
 const PRODUCTS = [
   { id: "basic", name: "Basic Plan", price: 9.99 },
@@ -16,77 +14,29 @@ const PRODUCTS = [
 ];
 
 export default function PurchasePage() {
-  const router = useRouter();
-  const pendingRequests = useRef(new Map<string, string>());
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [purchasing, setPurchasing] = useState(false);
+  const [session, setSession] = useState<StoreSession | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const busy = useRef(false);
+  useEffect(() => loadSession(setSession), []);
 
-  useEffect(() => {
-    // Check if user is authenticated
-    fetch("/api/me", {
-      credentials: "include",
-    })
-      .then((res) => {
-        if (!res.ok) {
-          router.push("/login");
-          return null;
-        }
-        return res.json() as Promise<{ user: User }>;
-      })
-      .then((data) => {
-        if (data) {
-          setUser(data.user);
-        }
-        setLoading(false);
-      })
-      .catch(() => {
-        router.push("/login");
-      });
-  }, [router]);
-
-  const handlePurchase = async (productId: string) => {
-    if (!user) return;
-
-    setPurchasing(true);
-    setSelectedProduct(productId);
-
+  const handlePurchase = async (product: (typeof PRODUCTS)[number]) => {
+    if (!session || busy.current || (selectedProduct && selectedProduct !== product.id)) return;
+    busy.current = true;
+    setError("");
+    setSelectedProduct(product.id);
     try {
-      const product = PRODUCTS.find((p) => p.id === productId);
-      if (!product) {
-        alert("Product not found");
-        setPurchasing(false);
-        return;
-      }
-
-      const requestId =
-        pendingRequests.current.get(productId) ?? crypto.randomUUID();
-      pendingRequests.current.set(productId, requestId);
-      const response = await fetch("/api/purchase", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ planId: productId, requestId }),
-      });
-      if (!response.ok) throw new Error("Purchase intake pending");
-      pendingRequests.current.delete(productId);
-
-      // Show success message
+      await purchasePlan(session.user.id, product.id);
+      if (session.signal.aborted) return;
       alert(`Successfully purchased ${product.name}!`);
-
-      // Redirect to dashboard
-      router.push("/dashboard");
-    } catch (error) {
-      console.error("Purchase error:", error);
-      alert("Purchase failed. Please try again.");
-    } finally {
-      setPurchasing(false);
-      setSelectedProduct(null);
+      window.location.replace("/dashboard");
+    } catch {
+      busy.current = false;
+      setError(`Purchase not confirmed. Select ${product.name} again to retry.`);
     }
   };
 
-  if (loading) {
+  if (!session) {
     return (
       <div style={{ maxWidth: "800px", margin: "100px auto", padding: "20px" }}>
         <p>Loading...</p>
@@ -94,15 +44,14 @@ export default function PurchasePage() {
     );
   }
 
-  if (!user) {
-    return null;
-  }
+  const purchasing = selectedProduct !== null && !error;
 
   return (
     <div style={{ maxWidth: "800px", margin: "100px auto", padding: "20px" }}>
       <div style={{ marginBottom: "40px" }}>
         <h1>Choose Your Plan</h1>
         <p>Select a plan to get started with ACME</p>
+        {error && <p role="alert">{error}</p>}
       </div>
 
       <div
@@ -134,29 +83,23 @@ export default function PurchasePage() {
               </span>
             </p>
             <button
-              onClick={() => void handlePurchase(product.id)}
-              disabled={purchasing && selectedProduct === product.id}
+              onClick={() => void handlePurchase(product)}
+              disabled={purchasing || (selectedProduct !== null && selectedProduct !== product.id)}
               data-testid={`purchase-${product.id}`}
               style={{
                 width: "100%",
                 padding: "12px",
-                background:
-                  purchasing && selectedProduct === product.id
-                    ? "#ccc"
-                    : "#0070f3",
+                background: purchasing ? "#ccc" : "#0070f3",
                 color: "white",
                 border: "none",
                 borderRadius: "4px",
                 fontSize: "16px",
-                cursor:
-                  purchasing && selectedProduct === product.id
-                    ? "not-allowed"
-                    : "pointer",
+                cursor: purchasing ? "not-allowed" : "pointer",
                 marginTop: "20px",
               }}
             >
-              {purchasing && selectedProduct === product.id
-                ? "Processing..."
+              {selectedProduct === product.id
+                ? purchasing ? "Processing..." : "Retry purchase"
                 : "Purchase"}
             </button>
           </div>

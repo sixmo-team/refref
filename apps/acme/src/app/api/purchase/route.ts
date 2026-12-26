@@ -1,12 +1,14 @@
-import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getSession, getUserById } from "@/lib/state";
-import { paymentInputSchema, recordDemoPayment } from "@/lib/refref-server";
+import { type NextRequest, NextResponse } from "next/server";
+import {
+  paymentInputSchema,
+  PaymentConflict,
+  recordDemoPayment,
+} from "@/lib/refref-server";
+import { sessionUser } from "../session";
+
 export async function POST(request: NextRequest) {
-  const session = getSession((await cookies()).get("session")?.value ?? "");
-  const user = session ? getUserById(session.userId) : undefined;
-  if (!user)
-    return NextResponse.json({ error: "Sign in first" }, { status: 401 });
+  const user = sessionUser(request);
+  if (user instanceof NextResponse) return user;
   const input = paymentInputSchema.safeParse(
     await request.json().catch(() => null),
   );
@@ -14,7 +16,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid purchase" }, { status: 400 });
   try {
     return NextResponse.json(await recordDemoPayment(user, input.data));
-  } catch {
+  } catch (error) {
+    if (error instanceof PaymentConflict)
+      return NextResponse.json(
+        { error: "Request ID already in use for another purchase" },
+        { status: 409 },
+      );
     return NextResponse.json(
       { error: "Purchase intake pending. Retry the same requestId." },
       { status: 503 },

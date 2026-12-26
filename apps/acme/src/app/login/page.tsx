@@ -1,10 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -35,8 +33,7 @@ export default function LoginPage() {
         return;
       }
 
-      // Redirect to dashboard after successful login
-      router.push("/dashboard");
+      window.location.replace("/dashboard");
     } catch {
       setError("Network error. Please try again.");
       setLoading(false);
@@ -51,6 +48,7 @@ export default function LoginPage() {
       {error && (
         <div
           data-testid="acme-login-error"
+          role="alert"
           style={{
             marginTop: "20px",
             padding: "10px",
@@ -134,7 +132,7 @@ export default function LoginPage() {
 
       <div style={{ marginTop: "20px", textAlign: "center" }}>
         <a href="/signup" style={{ color: "#0070f3" }}>
-          Don&apos;t have an account? Sign up
+          Sign up or finish registration
         </a>
       </div>
     </div>

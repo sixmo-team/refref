@@ -1,11 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { captureSettled } from "@/lib/refref-browser";
 
 export default function SignupPage() {
-  const router = useRouter();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -23,11 +21,14 @@ export default function SignupPage() {
 
     try {
       // The backend identifies the browser's handle with the signup.
-      await captureSettled();
+      const identify = await captureSettled();
       const response = await fetch("/api/signup", {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(!identify && { "X-Acme-Skip-Handle": "1" }),
+        },
         body: JSON.stringify(data),
       });
 
@@ -39,8 +40,7 @@ export default function SignupPage() {
         return;
       }
 
-      // Redirect to dashboard after successful signup
-      router.push("/dashboard");
+      window.location.replace("/dashboard");
     } catch {
       setError("Network error. Please try again.");
       setLoading(false);
@@ -55,6 +55,7 @@ export default function SignupPage() {
       {error && (
         <div
           data-testid="acme-signup-error"
+          role="alert"
           style={{
             marginTop: "20px",
             padding: "10px",

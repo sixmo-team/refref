@@ -4,11 +4,13 @@ ACME is a small Next.js store that shows a RefRef integration from the Project s
 
 ## Run it
 
-The Docker stack of the [root README](../../README.md#quick-start-with-docker) runs ACME with the demo setup, without further steps. To run it with pnpm:
+Follow the [isolated demo instructions](../../README.md#local-setup-and-isolated-demo) after admission. Use only synthetic accounts and unique throwaway passwords: the demo keeps passwords in memory and is not a production authentication service. Never point it at private or production data.
 
-1. Start RefRef locally ([local development](../../README.md#local-development-with-pnpm)): the API (`http://localhost:3001`), the referral redirect service (`http://localhost:3002`), core with the referral worker (`http://localhost:3004`), and the Assets server (`http://localhost:3005`).
-2. Run `pnpm demo:setup`. It creates the ACME Project, a referral Program with published reward terms, a Workspace API key, and the Project client secret. To use your own Project instead, create these in the Console: Projects, then "Create Project"; Programs, then "New program"; the API key and the client secret are on the Developers page.
-3. Copy `.env.example` to `.env.local`. It holds the values of the demo setup; change them for your own Project:
+For local source development in an admitted workspace:
+
+1. Start the API, redirect service, core with the referral worker, and Assets using a [fresh disposable database](../../README.md#local-development-with-pnpm).
+2. Run `pnpm demo:setup` only on that demo. It creates the ACME Project, a referral Program with published reward terms, a Workspace API key, and the Project client secret.
+3. Supply the demo settings to the ACME process. Never put secrets in `NEXT_PUBLIC_*`. To change Project or Program, start a new process with its own settings and a clean browser context. Neither cookies nor HTTP routes configure or reset the store.
 
    | Variable                        | Value                                                              |
    | ------------------------------- | ------------------------------------------------------------------ |
@@ -23,7 +25,14 @@ The Docker stack of the [root README](../../README.md#quick-start-with-docker) r
 
 4. Run `pnpm -F @refref/acme dev` and open `http://localhost:3003`.
 
-To see a referral: sign up as a first user, copy the sharing link from the Widget on the dashboard, open it in a private window, sign up as a second user, and buy a plan. The Console then shows the referral and the Rewards of the Program's rules. `node scripts/demo-check.mjs` (in the repository root) does the same steps against the running services.
+To see a referral: sign up as a first user, copy the sharing link from the Widget on the dashboard, open it in a private window, sign up as a second user, and buy a plan. The Console then shows the referral and the Rewards of the Program's rules. `node --env-file=.local/demo.env scripts/demo-check.mjs` (in the repository root) checks the HTTP flow against the running demo.
+
+## Sessions and retries
+
+- A signup that cannot confirm enrollment, the sharing code or the signup event returns 503 without signing you in. Submit the same email and password again. The original account, creation time and first capture choice are kept. If the signup already finished, log in instead; submitting another signup does not replace the account.
+- Invalid login credentials return 401. With the correct password but unfinished registration, login returns 409 and links back to signup. A session is usable only for a completed signup in this demo's Project and Program. It expires after 24 hours. Logging out invalidates the server session; signing in again loads a fresh dashboard and Widget.
+- If a purchase response is lost, select the same plan again in the same tab. The tab keeps the request ID for that account and plan until the invoice is confirmed. A different plan or account cannot reuse the ID (409). A new ID means a new invoice, not a retry. The store reports success only after RefRef accepts the purchase and its paid history.
+- Closing a tab can lose an outstanding request ID. Restarting ACME loses the accounts, sessions, invoices and deduplication state. Do not retry across a restart or run multiple store processes.
 
 ## What ACME sends
 
