@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultWidgetConfig } from "@refref/types";
 
@@ -76,6 +77,7 @@ describe("Widget canonical enrollment", () => {
     // The token names the Program and its Project: init sends no body.
     expect(fetch).toHaveBeenCalledWith("https://api.test/v1/widget/init", {
       method: "POST",
+      redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
       headers: { Authorization: "Bearer backend-token" },
     });
     expect(api.getConfig()).toMatchObject({
@@ -157,6 +159,7 @@ describe("Widget canonical enrollment", () => {
     expect(fetcher).toHaveBeenLastCalledWith(
       "https://api.test/v1/widget/init",
       expect.objectContaining({
+        redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
         headers: { Authorization: "Bearer fresh-token" },
       }),
     );
@@ -166,6 +169,54 @@ describe("Widget canonical enrollment", () => {
       token: "fresh-token",
       status: "not_enrolled",
     });
+  });
+
+  it("won't send native credentials to a classic base, consume classic init or log raw errors", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const send = vi.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
+    stubFetch(send);
+    // Evaluate the browser entry after installing a fresh document global.
+    const api = (await import("./refref")).initRefRef();
+    const params = { token: "native", apiUrl: "https://api.test" };
+    const wrong = { ...params, participantId: "p", productId: "store" };
+    try {
+      await expect(api.init(wrong)).rejects.toThrow();
+      await expect(api.init({ ...params, apiUrl: "https://partner.test/tracking" })).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+      const getToken = vi.fn().mockRejectedValue(new Error("DO-NOT-LOG"));
+      await expect(api.init({ ...params, getToken })).rejects.toThrow();
+      expect(getToken).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+      expect(log.mock.calls.flat().map(String).join(" ")).not.toContain("DO-NOT-LOG");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("clears the previous link immediately and drops an expired session before any refresh", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const getToken = vi.fn().mockResolvedValue("old-refresh");
+    stubFetch(() => pending.promise);
+    // Each run needs the proxy bound to this test's window.
+    const api = (await import("./refref")).initRefRef();
+    await api.init({ token: "first", demo: true });
+    const first = api.init({ token: "stale", apiUrl: "https://api.test", getToken });
+    expect(api.getConfig().referralLink).toBe("");
+    await api.init({ token: "second", demo: true });
+    pending.resolve(new Response(null, { status: 401 }));
+    await first;
+    expect(getToken).not.toHaveBeenCalled();
+    expect(api.getConfig().referralLink).toBe("https://example.com/r/demo");
+  });
+
+  it("never treats a local classic design as a Core launcher", async () => {
+    // The test loads the module after resetModules installs this test's proxy.
+    const api = (await import("./refref")).initRefRef();
+    await api.init({ token: "native", demo: true });
+    const extra = { classic: true, title: "Sample", position: "top-left" };
+    api.setConfig(extra);
+    expect(api.getConfig()).not.toHaveProperty("classic");
+    expect(api.getConfig().title).toBe("Sample");
   });
 
   it("reports the message of an API error envelope", async () => {

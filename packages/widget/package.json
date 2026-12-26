@@ -3,14 +3,29 @@
   "private": true,
   "version": "0.0.1",
   "type": "module",
-  "main": "./dist/widget.umd.js",
+  "main": "./dist/widget.cjs",
   "module": "./dist/widget.es.js",
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/widget.es.js",
-      "require": "./dist/widget.umd.js"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/widget.es.js"
+      },
+      "require": {
+        "types": "./dist/types/index.d.cts",
+        "default": "./dist/widget.cjs"
+      }
+    },
+    "./classic": {
+      "import": {
+        "types": "./dist/classic/types/index.d.ts",
+        "default": "./dist/classic/widget.es.js"
+      },
+      "require": {
+        "types": "./dist/classic/types/index.d.cts",
+        "default": "./dist/classic/widget.cjs"
+      }
     },
     "./dist/*": "./dist/*"
   },
@@ -19,14 +34,15 @@
   ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build --mode development && vite build --config vite.app.config.ts --mode development",
-    "build:release": "vite build --mode production && vite build --config vite.app.config.ts --mode production",
+    "build": "vite build --mode development && vite build --mode classic-development && vite build --config vite.app.config.ts --mode development",
+    "build:release": "vite build --mode production && vite build --mode classic-production && vite build --config vite.app.config.ts --mode production",
     "build:widget": "vite build --out-dir dist/widget --mode development",
     "build:widget:production": "vite build --out-dir dist/widget --mode production",
     "lint": "eslint . --report-unused-disable-directives",
     "preview": "vite preview",
     "type:check": "tsc --noEmit",
-    "test:run": "vitest run"
+    "test:run": "vitest run",
+    "test:consumer": "node --test test/browser.node.mjs test/consumer.node.mjs"
   },
   "dependencies": {
     "@refref/api-contracts": "workspace:*",

@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { WidgetContainer } from "./components/widget-container";
 import { attachWidgetShadow } from "./shadow";
-import { initRefRef } from "@/lib/refref";
+import { initRefRef, ownsWidget } from "@/lib/refref";
 import { widgetStore } from "@/lib/store";
 
 // Track if widget is already mounted to prevent duplicates
@@ -72,4 +72,4 @@ function mountWidget() {
   }
 }
 
-initializeWidget();
+if (ownsWidget) initializeWidget();

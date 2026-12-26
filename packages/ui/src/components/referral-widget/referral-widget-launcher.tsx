@@ -1,6 +1,7 @@
 import { forwardRef, type CSSProperties } from "react";
 import { Gift, Heart, Star, X, Zap } from "lucide-react";
-import { widgetDefaultLauncherText, type WidgetLauncher } from "@refref/types";
+import { widgetDefaultLauncherText } from "@refref/types";
+import type { WidgetDisplayConfig } from "./referral-widget-presentation";
 import { NewRewardDot } from "@refref/ui/components/referral-widget/referral-widget-panel";
 import { cn } from "@refref/ui/lib/utils";
 
@@ -8,7 +9,8 @@ const icons = { gift: Gift, heart: Heart, star: Star, zap: Zap };
 const heights = { sm: 40, md: 48, lg: 56 };
 
 export interface ReferralWidgetLauncherProps {
-  launcher: WidgetLauncher;
+  launcher: WidgetDisplayConfig["launcher"];
+  classic?: boolean;
   open: boolean;
   onClick: () => void;
   /** Below 640px: `launcher.mobile` applies. */
@@ -22,9 +24,11 @@ export interface ReferralWidgetLauncherProps {
 }
 
 /** Where a fixed launcher sits: its corner or edge, with the offsets. */
-function placement(launcher: WidgetLauncher, tab: boolean): CSSProperties {
+function placement(launcher: WidgetDisplayConfig["launcher"], tab: boolean): CSSProperties {
   const side = launcher.position.endsWith("left") ? "left" : "right";
   const x = tab ? 0 : launcher.offsetX;
+  if (launcher.position.startsWith("top"))
+    return { [side]: x, top: launcher.offsetY };
   if (launcher.position.startsWith("edge"))
     return { [side]: x, top: "50%", transform: "translateY(-50%)" };
   return tab
@@ -43,6 +47,7 @@ export const ReferralWidgetLauncher = forwardRef<
 >(function ReferralWidgetLauncher(
   {
     launcher,
+    classic = false,
     open,
     onClick,
     phone = false,
@@ -66,7 +71,7 @@ export const ReferralWidgetLauncher = forwardRef<
   const height = heights[launcher.size];
   const tab = style === "tab";
   const left = launcher.position.endsWith("left");
-  const label = launcher.text || offerText || widgetDefaultLauncherText;
+  const label = classic ? launcher.text : launcher.text || offerText || widgetDefaultLauncherText;
 
   return (
     <button
@@ -76,14 +81,16 @@ export const ReferralWidgetLauncher = forwardRef<
       aria-expanded={open}
       aria-haspopup="dialog"
       aria-label={
-        style === "pill" && !dot
+        classic && !label ? "Open referral widget" : style === "pill" && !dot
           ? undefined
           : `${label}${dot ? ", new reward" : ""}`
       }
       onClick={onClick}
       style={{
         ...(inPlace ? {} : placement(launcher, tab)),
-        ...(tab ? { width: height - 8 } : { height }),
+        ...(classic
+          ? { minHeight: 40, maxWidth: "max(144px, calc(50vw - 25px))", borderRadius: "999px" }
+          : tab ? { width: height - 8 } : { height }),
         ...(style === "icon" && { width: height }),
       }}
       className={cn(
@@ -91,6 +98,7 @@ export const ReferralWidgetLauncher = forwardRef<
         inPlace ? "relative" : "fixed",
         style === "pill" &&
           "rounded-[min(calc(var(--radius)*2),999px)] px-5 text-[15px]",
+        classic && "py-2 whitespace-normal shadow-lg hover:shadow-xl [overflow-wrap:anywhere] [&>svg]:shrink-0",
         style === "icon" && "rounded-[min(calc(var(--radius)*2),999px)]",
         tab &&
           "rounded-[min(var(--radius),12px)] px-0 py-4 text-sm [writing-mode:vertical-rl]",

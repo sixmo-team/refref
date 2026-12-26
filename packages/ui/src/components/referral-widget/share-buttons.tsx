@@ -1,11 +1,12 @@
 import { Ellipsis, Share } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { IconType } from "react-icons";
 import {
   FaCommentSms,
   FaEnvelope,
   FaFacebookF,
   FaFacebookMessenger,
+  FaInstagram,
   FaLinkedinIn,
   FaRedditAlien,
   FaTelegram,
@@ -13,7 +14,8 @@ import {
   FaWhatsapp,
   FaXTwitter,
 } from "react-icons/fa6";
-import type { WidgetConfigType, widgetSharePlatforms } from "@refref/types";
+import type { widgetSharePlatforms } from "@refref/types";
+import type { WidgetDisplayConfig } from "./referral-widget-presentation";
 import { cn } from "@refref/ui/lib/utils";
 import type { WidgetInApp } from "@refref/ui/lib/widget-app";
 
@@ -47,7 +49,7 @@ export const sharePlatforms: Record<SharePlatform, PlatformSpec> = {
     name: "Email",
     color: "#52525b",
     url: (text) =>
-      `mailto:?subject=${enc(`Join me on ${text.productName}`)}&body=${enc(withLink(text))}`,
+      `mailto:?subject=${enc(`Join me on ${text.productName.replace(/[\r\n]+/g, " ")}`)}&body=${enc(withLink(text))}`,
   },
   whatsapp: {
     Icon: FaWhatsapp,
@@ -137,7 +139,7 @@ const buttonClass =
   "group relative inline-flex size-10 shrink-0 items-center justify-center rounded-[min(var(--radius),12px)] outline-none transition-[background-color,filter] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background pointer-coarse:size-11";
 
 interface ShareButtonsProps {
-  config: Pick<WidgetConfigType, "share" | "shareMessage">;
+  config: Pick<WidgetDisplayConfig, "share" | "shareMessage" | "classic">;
   /** The Project's brand name, for `{productName}` and the email subject. */
   productName: string;
   /** The link to share, or "" when the Program shares a code. */
@@ -162,7 +164,11 @@ export function ShareButtons({
   app,
 }: ShareButtonsProps) {
   const [expanded, setExpanded] = useState(false);
-  const base = config.shareMessage.replaceAll("{productName}", productName);
+  const [copy, setCopy] = useState<"copied" | "denied" | null>(null);
+  const attempt = useRef(0);
+  const base = config.classic
+    ? config.shareMessage.replace("{productName}", () => productName)
+    : config.shareMessage.replaceAll("{productName}", productName);
   const message =
     !link && code ? `${base} Use my code ${code} when you sign up.` : base;
   const text: ShareText = { link, message, productName };
@@ -171,24 +177,39 @@ export function ShareButtons({
   // every width; there, without it, the app's own through its bridge.
   const webShare = typeof navigator !== "undefined" && "share" in navigator;
   const share: WidgetInApp["share"] =
-    webShare && (phone || app)
+    !config.classic && webShare && (phone || app)
       ? (data) => {
           navigator.share(data).catch(() => undefined);
         }
       : app?.share;
 
   const shown = config.share.platforms.filter((platform) => {
+    if (platform === "instagram") return config.classic && link;
     const spec = sharePlatforms[platform];
     return (link || !spec.linkOnly) && (phone || !spec.phoneOnly);
   });
   // The native share button takes one place in the row, "More" another.
-  const room = share ? rowSize - 1 : rowSize;
+  const room = config.classic ? shown.length : share ? rowSize - 1 : rowSize;
   const row = shown.length > room ? shown.slice(0, room - 1) : shown;
   const more = shown.slice(row.length);
 
+  async function copyForInstagram() {
+    const id = ++attempt.current;
+    setCopy(null);
+    try {
+      await navigator.clipboard.writeText(withLink(text));
+      if (id === attempt.current) setCopy("copied");
+    } catch {
+      if (id === attempt.current) setCopy("denied");
+    }
+  }
+
   // The app page navigates itself; the app opens the target outside.
-  const open = (platform: SharePlatform) => {
-    const url = sharePlatforms[platform].url(text);
+  const open = (platform: SharePlatform | "instagram") => {
+    if (platform === "instagram") return void copyForInstagram();
+    let url = sharePlatforms[platform].url(text);
+    if (config.classic && platform === "facebook") url += `&quote=${enc(message)}`;
+    if (config.classic && platform === "linkedin") url += `&summary=${enc(message)}`;
     if (!app && /^https:/.test(url))
       window.open(url, "_blank", "noopener,noreferrer,width=600,height=560");
     else window.location.assign(url);
@@ -213,7 +234,9 @@ export function ShareButtons({
         </li>
       )}
       {(expanded ? shown : row).map((platform) => {
-        const { Icon, name, color } = sharePlatforms[platform];
+        const { Icon, name, color } = platform === "instagram"
+          ? { Icon: FaInstagram, name: "Instagram", color: "#E4405F" }
+          : sharePlatforms[platform];
         return (
           <li key={platform}>
             <button
@@ -248,6 +271,21 @@ export function ShareButtons({
             <Ellipsis className="size-[18px]" aria-hidden="true" />
             <HintTip>More</HintTip>
           </button>
+        </li>
+      )}
+      {copy && (
+        <li className="w-full text-sm" role="status">
+          {copy === "copied" ? "Copied. Paste the message in Instagram." : (
+            <label>
+              Copy this message for Instagram:
+              <textarea
+                readOnly
+                className="border-input focus-visible:ring-ring mt-1 w-full rounded-md border p-2 focus-visible:ring-2"
+                onFocus={(event) => event.currentTarget.select()}
+                value={withLink(text)}
+              />
+            </label>
+          )}
         </li>
       )}
     </ul>

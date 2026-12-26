@@ -2,6 +2,7 @@ import { widgetInitResponseSchema } from "@refref/api-contracts/v1";
 import {
   defaultWidgetConfig,
   mergeWidgetConfig,
+  widgetConfigPatchSchema,
   type WidgetConfigPatch,
   type WidgetConfigType,
 } from "@refref/types";
@@ -10,39 +11,11 @@ import { apiErrorOf } from "./api-error";
 import { sampleOffer } from "@refref/ui/lib/widget-samples";
 import { demoActivity, loadActivity, readSeenRewardAt } from "./rewards";
 import { SessionEnded, sendWithToken } from "./request";
+import { apiOrigin, privateRequest } from "./browser";
+import type { InitParams, RefRef, RefRefClient, RefRefCommand } from "../widget/api";
 
 /** The sharing link of demo mode. */
 const demoReferralLink = "https://example.com/r/demo";
-
-interface InitParams {
-  /**
-   * The Widget JWT of the Project backend. It names the referral Program,
-   * which gives the Project, and the participant.
-   */
-  token: string;
-  /**
-   * Gets a new Widget JWT from the Project backend. When the API refuses an
-   * expired token, the Widget calls it and sends the request once more.
-   */
-  getToken?: () => Promise<string>;
-  demo?: boolean;
-  apiUrl?: string;
-  /**
-   * Renders the Widget inline in this element (or the first element that
-   * the selector matches), with no launcher.
-   */
-  mount?: string | HTMLElement;
-}
-
-export interface RefRef {
-  init: (params: InitParams) => Promise<void>;
-  open: () => void;
-  close: () => void;
-  toggle: () => void;
-  isOpen: boolean;
-  setConfig: (config: WidgetConfigPatch) => void;
-  getConfig: () => WidgetConfigType;
-}
 
 // Define the store state type
 class RefRefImpl implements RefRef {
@@ -58,7 +31,10 @@ class RefRefImpl implements RefRef {
     return (RefRefImpl.instance ??= new RefRefImpl());
   }
 
-  async init({ token, getToken, apiUrl, demo, mount }: InitParams) {
+  async init(params: InitParams) {
+    if (!params || typeof params !== "object" || "productId" in params || "participantId" in params)
+      throw new TypeError("Invalid Core RefRef init");
+    const { token, getToken, apiUrl, demo, mount } = params;
     const session = this.store.getState().session + 1;
     this.store.setState({
       session,
@@ -66,6 +42,9 @@ class RefRefImpl implements RefRef {
       projectId: undefined,
       getToken,
       initialized: false,
+      config: defaultWidgetConfig,
+      brand: emptyBrand,
+      apiUrl: undefined,
       participantId: "",
       status: "not_enrolled",
       referralLinks: {},
@@ -97,15 +76,18 @@ class RefRefImpl implements RefRef {
     }
     try {
       // Use provided apiUrl or fall back to build-time configured URL
-      const baseUrl = apiUrl ?? import.meta.env.VITE_REFREF_API_ENDPOINT!;
+      const baseUrl = apiOrigin(apiUrl === undefined ? import.meta.env.VITE_REFREF_API_ENDPOINT : apiUrl);
+      if (typeof token !== "string" || !token.trim()) throw new TypeError("Missing Widget token");
       // Init has no body: the token names the Program and the participant.
       const response = await sendWithToken(session, token, (bearer) =>
         fetch(`${baseUrl}/v1/widget/init`, {
+          ...privateRequest,
           method: "POST",
           headers: { Authorization: `Bearer ${bearer}` },
         }),
       );
 
+      if (this.store.getState().session !== session) return;
       if (!response.ok) {
         // The Widget shows only the message of the API error envelope.
         const message =
@@ -116,9 +98,11 @@ class RefRefImpl implements RefRef {
           : new Error(message);
       }
 
-      const data = widgetInitResponseSchema.parse(await response.json());
+      const parsed = widgetInitResponseSchema.safeParse(await response.json());
       // A later init replaced this one.
       if (this.store.getState().session !== session) return;
+      if (!parsed.success) throw new Error("Invalid Widget response");
+      const data = parsed.data;
 
       // Without an open enrollment, the history of the Program gives the
       // Rewards tab only.
@@ -152,7 +136,8 @@ class RefRefImpl implements RefRef {
       // fresh; the Widget shows them only for a Program.
       if (shown) await loadActivity();
     } catch (error) {
-      console.error("Failed to initialize RefRef widget:", error);
+      console.error("Failed to initialize RefRef widget");
+      if (error instanceof SyntaxError) throw new Error("Invalid Widget response");
       throw error;
     }
   }
@@ -174,8 +159,9 @@ class RefRefImpl implements RefRef {
   }
 
   setConfig(config: WidgetConfigPatch) {
+    const patch = widgetConfigPatchSchema.parse(config);
     this.store.setState((state) => ({
-      config: mergeWidgetConfig(state.config, config),
+      config: mergeWidgetConfig(state.config, patch),
     }));
   }
 
@@ -187,11 +173,8 @@ class RefRefImpl implements RefRef {
 // Initialize RefRef on window
 // Hybrid proxy pattern: supports both .push and method calls forever
 
-type RefRefCommand = [keyof RefRef, ...unknown[]];
-
 /** A command array before the script loads, then the proxy created below. */
-type RefRefGlobal =
-  RefRefCommand[] | (RefRef & { push: (command: RefRefCommand) => void });
+type RefRefGlobal = RefRefCommand[] | RefRefClient;
 
 declare global {
   interface Window {
@@ -207,7 +190,9 @@ function callRefRef(api: RefRef, method: keyof RefRef, args: unknown[]) {
 }
 
 /** Runs a queued or pushed command. `init` logs its own failure. */
-function runCommand(api: RefRef, [method, ...args]: RefRefCommand) {
+function runCommand(api: RefRef, command: RefRefCommand) {
+  if (!Array.isArray(command)) return;
+  const [method, ...args] = command;
   const result = callRefRef(api, method, args);
   if (result instanceof Promise) result.catch(() => undefined);
 }
@@ -262,7 +247,10 @@ const handler: ProxyHandler<object> = {
   },
 };
 
-window.RefRef = new Proxy({}, handler) as RefRefGlobal;
+// The first bundle owns the document. Importing the other protocol must not
+// replace its API or attach a second launcher or trigger listener.
+export const ownsWidget = window.RefRef === undefined || Array.isArray(window.RefRef);
+if (ownsWidget) window.RefRef = new Proxy({}, handler) as RefRefGlobal;
 
 export const initRefRef = () => {
   const refRef = RefRefImpl.getInstance();

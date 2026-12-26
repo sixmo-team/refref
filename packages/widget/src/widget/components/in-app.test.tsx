@@ -169,6 +169,27 @@ describe("the links that leave the Widget", () => {
         ?.click(),
     );
 
+  it("allows only assets of the installation, independently of badge visibility", () => {
+    vi.stubEnv("VITE_ASSETS_URL", "https://assets.test");
+    const logo = "https://assets.test/logo.svg";
+    const draw = (logoUrl: string) => act(() => root.render(
+      <ReferralWidgetPanel config={config} showBranding={false} dark brand={{
+        ...brand, logoUrl, logoDarkUrl: "https://other.test/logo.svg", iconUrl: "https://other.test/icon.png",
+      }} />,
+    ));
+    try {
+      draw("https://assets.test@other.test/logo.svg");
+      expect(host.querySelector("img")).toBeNull();
+      expect(host.textContent).toContain("Acme");
+      draw(logo);
+      expect(host.querySelector("img")?.src).toBe(logo);
+      expect(host.querySelector("img")?.referrerPolicy).toBe("no-referrer");
+      expect(anchor("Powered by RefRef")).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("give the badge and the terms link a new tab on the web", () => {
     showPanel();
     expect(anchor("Powered by RefRef")?.target).toBe("_blank");

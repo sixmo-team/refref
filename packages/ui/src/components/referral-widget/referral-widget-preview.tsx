@@ -1,7 +1,7 @@
 import type { WidgetOffer } from "@refref/api-contracts/v1";
 import type { WidgetBrand, WidgetConfigType } from "@refref/types";
 import { ReferralWidgetLauncher } from "@refref/ui/components/referral-widget/referral-widget-launcher";
-import { ReferralWidgetPanel } from "@refref/ui/components/referral-widget/referral-widget-panel";
+import { ReferralWidgetPanel, widgetImageUrl } from "@refref/ui/components/referral-widget/referral-widget-panel";
 import { ReferralWidgetRewards } from "@refref/ui/components/referral-widget/referral-widget-rewards";
 import { offerHeadline, offerTriggerText } from "@refref/ui/lib/offer";
 import {
@@ -56,6 +56,9 @@ export function ReferralWidgetPreview({
   return (
     <WidgetPreview style={style}>
       <div className="flex flex-col items-end gap-4">
+        {[brand.logoUrl, brand.logoDarkUrl, brand.iconUrl].some((url) => url && !widgetImageUrl(url)) && (
+          <p role="status">A brand image is blocked. Use an image from this installation’s assets.</p>
+        )}
         <div className="bg-background border-border flex max-h-[560px] w-full max-w-[380px] flex-col overflow-hidden rounded-(--radius) border shadow-[0_1px_2px_rgb(0_0_0/0.06),0_16px_40px_-8px_rgb(0_0_0/0.28)]">
           <ReferralWidgetPanel
             config={config}

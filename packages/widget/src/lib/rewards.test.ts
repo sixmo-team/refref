@@ -122,6 +122,7 @@ describe("loadActivity", () => {
     const { widgetStore, loadActivity } = await loaded();
     await loadActivity();
     expect(fetcher).toHaveBeenCalledWith("https://api.test/v1/widget/rewards", {
+      credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
       headers: { Authorization: "Bearer token" },
     });
     expect(widgetStore.getState()).toMatchObject({
@@ -134,6 +135,24 @@ describe("loadActivity", () => {
         rewards: [reward],
       },
     });
+  });
+
+  it("does not follow a pagination redirect or append its response", async () => {
+    const { widgetStore, loadMore } = await loaded();
+    widgetStore.setState(({ activity }) => ({ activity: { ...activity, rewardsCursor: "p/2" } }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const send = vi.fn().mockResolvedValue(new Response(null, { status: 307 }));
+    vi.stubGlobal("fetch", send);
+    try {
+      await loadMore("rewards");
+      expect(send).toHaveBeenCalledExactlyOnceWith("https://api.test/v1/widget/rewards?cursor=p%2F2", {
+        headers: { Authorization: "Bearer token" },
+        credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+      });
+      expect(widgetStore.getState().activity.rewardsCursor).toBe("p/2");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("says the session ended when the API refuses the token for good", async () => {

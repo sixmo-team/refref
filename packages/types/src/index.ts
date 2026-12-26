@@ -4,6 +4,7 @@ export * from "./program-config";
 export * from "./http-url";
 export { sdkApiBase } from "./sdk-origin";
 export * from "./widget-config";
+export * from "./classic-widget";
 export * from "./referral-values";
 export * from "./partner-money";
 export * from "./auth-config";

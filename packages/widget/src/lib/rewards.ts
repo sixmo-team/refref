@@ -4,6 +4,7 @@ import {
   type WidgetActivityQuery,
 } from "@refref/api-contracts/v1";
 import { sampleActivity } from "@refref/ui/lib/widget-samples";
+import { privateRequest } from "./browser";
 import { SessionEnded, sendWithToken } from "./request";
 import { widgetStore, type WidgetActivity } from "./store";
 
@@ -31,6 +32,7 @@ async function fetchPage<T>(
     : "";
   const response = await sendWithToken(session, token, (bearer) =>
     fetch(`${apiUrl}/v1/widget/${list}${query}`, {
+      ...privateRequest,
       headers: { Authorization: `Bearer ${bearer}` },
     }),
   );
@@ -88,7 +90,7 @@ export async function loadActivity() {
     if (widgetStore.getState().session === session)
       widgetStore.setState({ latestRewardAt: latest });
   } catch (error) {
-    console.error("Failed to load RefRef rewards:", error);
+    console.error("Failed to load RefRef rewards");
     update(session, { state: failedState(error) });
   }
 }
@@ -133,7 +135,7 @@ export async function loadMore(list: "referrals" | "rewards") {
           },
     );
   } catch (error) {
-    console.error("Failed to load more RefRef rewards:", error);
+    console.error("Failed to load more RefRef rewards");
     // The lists that loaded stay; only a session that ended is shown.
     if (error instanceof SessionEnded) update(session, { state: "ended" });
   }

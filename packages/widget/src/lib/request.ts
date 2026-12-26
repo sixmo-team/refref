@@ -22,11 +22,11 @@ export async function sendWithToken(
   let fresh: string;
   try {
     fresh = await getToken();
-  } catch (error) {
-    console.error("RefRef getToken failed:", error);
+  } catch {
+    console.error("RefRef getToken failed");
     return response;
   }
-  if (!current()) return response;
+  if (!current() || typeof fresh !== "string" || !fresh.trim()) return response;
   widgetStore.setState({ token: fresh });
   return request(fresh);
 }

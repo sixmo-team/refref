@@ -9,7 +9,7 @@ import {
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover } from "@base-ui/react/popover";
 import type { WidgetOffer } from "@refref/api-contracts/v1";
-import type { WidgetBrand, WidgetConfigType } from "@refref/types";
+import type { LegacyWidgetConfig, WidgetBrand, WidgetConfigType, WidgetLauncher } from "@refref/types";
 import { ReferralWidgetLauncher } from "@refref/ui/components/referral-widget/referral-widget-launcher";
 import {
   ReferralWidgetPanel,
@@ -33,8 +33,23 @@ function useIsPhone() {
   return useSyncExternalStore(watchPhone, isPhone, () => false);
 }
 
+// Only the view accepts the four historic corners and Instagram. Neither
+// value is a valid patch to a Core Program.
+export type WidgetDisplayConfig = Pick<WidgetConfigType,
+  "title" | "subtitle" | "shareMessage" | "referralLink" | "referralCode" | "helpText" | "termsUrl"
+> & {
+  classic?: true;
+  launcher: Omit<WidgetLauncher, "position"> & {
+    position: WidgetLauncher["position"] | LegacyWidgetConfig["position"];
+  };
+  share: {
+    iconStyle: WidgetConfigType["share"]["iconStyle"];
+    platforms: (WidgetConfigType["share"]["platforms"][number] | "instagram")[];
+  };
+};
+
 export interface ReferralWidgetPresentationProps {
-  config: WidgetConfigType;
+  config: WidgetDisplayConfig;
   /** The Project's brand. */
   brand: WidgetBrand;
   /** The panel is dark: it shows the dark logo. */
@@ -156,7 +171,7 @@ export function ReferralWidgetPresentation({
     ? (["bottom", "center"] as const)
     : launcher.position.startsWith("edge")
       ? ([left ? "right" : "left", "center"] as const)
-      : (["top", left ? "start" : "end"] as const);
+      : ([launcher.position.startsWith("top") ? "bottom" : "top", left ? "start" : "end"] as const);
   // Escape and the close button return focus to what opened the Widget;
   // a press outside leaves it where the user pressed.
   const close = () => {
@@ -170,6 +185,7 @@ export function ReferralWidgetPresentation({
       <ReferralWidgetLauncher
         ref={setLauncherElement}
         launcher={launcher}
+        classic={config.classic}
         open={isOpen}
         phone={phone}
         onClick={onLauncherClick}

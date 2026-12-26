@@ -5,8 +5,9 @@ import type { WidgetOffer } from "@refref/api-contracts/v1";
 import {
   widgetDefaultTitle,
   type WidgetBrand,
-  type WidgetConfigType,
+  allowedDestination,
 } from "@refref/types";
+import type { WidgetDisplayConfig } from "./referral-widget-presentation";
 import {
   HowItWorks,
   hasHowItWorks,
@@ -23,7 +24,7 @@ import { linkTarget, type WidgetInApp } from "@refref/ui/lib/widget-app";
 export type WidgetTab = "share" | "rewards";
 
 export interface ReferralWidgetPanelProps {
-  config: WidgetConfigType;
+  config: WidgetDisplayConfig;
   /** The Project's brand: name, logos, and icon. */
   brand: WidgetBrand;
   /** Picks the logo for a dark panel. */
@@ -58,25 +59,37 @@ export interface ReferralWidgetPanelProps {
 /** The badge link. It names only that the visit came from a Widget badge. */
 const badgeHref = "https://refref.ai/?utm_source=widget&utm_medium=badge";
 
+/** Only the operator's build-time asset origin may load an image. The
+ * embedding document's host and URLs received in init grant no permission. */
+export function widgetImageUrl(candidate: string | null): string | null {
+  const origin = (import.meta as ImportMeta & { env: { VITE_ASSETS_URL?: string } }).env.VITE_ASSETS_URL;
+  if (!origin || !candidate || !URL.canParse(origin) || new URL(origin).origin !== origin ||
+      !/^https:\/\//.test(origin) || /[\\\s]/.test(candidate)) return null;
+  return allowedDestination(candidate, [origin]);
+}
+
 /**
  * The brand mark at the top of the panel: the logo for the panel's
  * background, else the icon with the name, else the name.
  */
 function BrandMark({ brand, dark }: { brand: WidgetBrand; dark: boolean }) {
-  const logo = (dark && brand.logoDarkUrl) || brand.logoUrl;
+  const logo = (dark && widgetImageUrl(brand.logoDarkUrl)) || widgetImageUrl(brand.logoUrl);
   if (logo)
     return (
       <img
         src={logo}
+        referrerPolicy="no-referrer"
         alt={brand.name}
         className="h-6 w-auto max-w-40 object-contain object-left"
       />
     );
+  const icon = widgetImageUrl(brand.iconUrl);
   return (
     <div className="flex min-w-0 items-center gap-2">
-      {brand.iconUrl && (
+      {icon && (
         <img
-          src={brand.iconUrl}
+          src={icon}
+          referrerPolicy="no-referrer"
           alt=""
           className="size-6 rounded-[min(calc(var(--radius)-6px),6px)] object-cover"
         />
@@ -180,7 +193,7 @@ export function ReferralWidgetPanel({
   useEffect(() => () => clearTimeout(timer.current), []);
 
   // A Program without a landing page shares the code instead of a link.
-  const byCode = !config.referralLink;
+  const byCode = !config.classic && !config.referralLink;
   const shared = config.referralLink || config.referralCode || "";
   const copyLabel = byCode ? "Copy code" : "Copy link";
   const canShare = Boolean(shared);
@@ -189,7 +202,7 @@ export function ReferralWidgetPanel({
   // participant who cannot share any more sees only its Rewards.
   const title = rewardsOnly
     ? "Your rewards"
-    : config.title || (offer && offerHeadline(offer)) || widgetDefaultTitle;
+    : config.classic ? config.title : config.title || (offer && offerHeadline(offer)) || widgetDefaultTitle;
   const help = {
     steps: offer && canShare ? offerSteps(offer, !byCode) : [],
     text: config.helpText,
@@ -204,11 +217,15 @@ export function ReferralWidgetPanel({
     onTabChange?.(next);
   };
 
+  const copyAttempt = useRef(0);
   const copy = async () => {
+    const attempt = ++copyAttempt.current;
+    setCopied(false);
+    clearTimeout(timer.current);
     try {
       await navigator.clipboard.writeText(shared);
+      if (attempt !== copyAttempt.current) return;
       setCopied(true);
-      clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopied(false), 2000);
     } catch {
       // A page without clipboard access: the field stays selectable.
@@ -230,7 +247,10 @@ export function ReferralWidgetPanel({
           </p>
         )}
       </div>
-      <div className="border-input bg-muted/60 focus-within:ring-ring flex h-11 items-center gap-1 rounded-[min(var(--radius),12px)] border pr-1 pl-3 focus-within:ring-2">
+      <div className={cn(
+        "border-input focus-within:ring-ring flex h-11 items-center gap-1 rounded-[min(var(--radius),12px)] border pr-1 pl-3 focus-within:ring-2",
+        config.classic ? "bg-secondary text-secondary-foreground" : "bg-muted/60",
+      )}>
         <label htmlFor={fieldId} className="sr-only">
           {byCode ? "Your referral code" : "Your referral link"}
         </label>
@@ -245,6 +265,7 @@ export function ReferralWidgetPanel({
           type="button"
           onClick={() => void copy()}
           aria-label={copyLabel}
+          disabled={!canShare}
           className="group bg-primary text-primary-foreground focus-visible:ring-ring focus-visible:ring-offset-background relative grid size-9 shrink-0 place-items-center rounded-[min(calc(var(--radius)-4px),8px)] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           {copied ? (
@@ -259,14 +280,15 @@ export function ReferralWidgetPanel({
         {copied ? "Copied" : ""}
       </p>
 
-      <ShareButtons
+      {canShare && <ShareButtons
+        key={config.classic ? `${shared}:${config.shareMessage}:${brand.name}` : undefined}
         config={config}
         productName={brand.name}
         link={config.referralLink}
         code={byCode ? config.referralCode : undefined}
         phone={phone}
         app={app}
-      />
+      />}
     </div>
   );
 
@@ -294,7 +316,7 @@ export function ReferralWidgetPanel({
         )}
       >
         <h2 id={titleId} className="sr-only">
-          {showHelp ? "How it works" : title}
+          {showHelp ? "How it works" : title || brand.name || widgetDefaultTitle}
         </h2>
         <div className="flex min-h-8 items-center gap-1">
           <div className="min-w-0 flex-1">
@@ -380,8 +402,10 @@ export function ReferralWidgetPanel({
     </>
   );
 
-  const frame =
-    "text-foreground flex min-h-0 flex-1 flex-col text-left antialiased";
+  const frame = cn(
+    "text-foreground flex min-h-0 flex-1 flex-col text-left antialiased",
+    config.classic && "bg-card text-card-foreground [overflow-wrap:anywhere]",
+  );
   return tabs ? (
     <Tabs.Root
       value={openTab}
