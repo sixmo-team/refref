@@ -26,6 +26,7 @@ import captureRoutes from "./routes/v1/capture.js";
 import referralIntakeRoutes from "./routes/v1/referral-intake.js";
 import catalogRoutes from "./routes/v1/catalog.js";
 import partnerRoutes from "./routes/partner/index.js";
+import { classicPaths } from "./routes/partner/profile.js";
 import type { ApiEnv } from "./env.js";
 
 /**
@@ -75,6 +76,15 @@ export async function buildApp(options: {
 
   await app.register(errorsPlugin);
 
+  const tracking = "/tracking/v1";
+  const landing = tracking + classicPaths.landing;
+  // The consent-bound landing record is server-to-server. Fastify CORS
+  // answers wildcard OPTIONS before the route's own access checks.
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.method === "OPTIONS" && (request.url === landing || request.url.startsWith(landing + "?")))
+      return reply.code(403).send();
+  });
+
   // CORS reflects every origin and allows no credentials: browsers call the
   // Widget routes and the handoff exchange (POST /v1/capture) from the pages
   // of each Project.
@@ -108,7 +118,7 @@ export async function buildApp(options: {
   // Register OpenAPI spec route
   await app.register(openapiRoutes, { env });
 
-  await app.register(partnerRoutes, { prefix: "/tracking/v1", env });
+  await app.register(partnerRoutes, { prefix: tracking, env });
 
   // Register v1 API routes
   await app.register(

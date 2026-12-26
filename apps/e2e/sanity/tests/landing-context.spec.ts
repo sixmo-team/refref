@@ -31,6 +31,7 @@ for (const profile of ["from-B", "from-F"] as const) {
         const preflight = await page.request.fetch(context, { method: "OPTIONS", maxRedirects: 0, headers: {
           Origin: origins.site, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-api-key,content-type",
         } });
+        expect(preflight.status()).toBe(403);
         expect(preflight.headers()["access-control-allow-origin"]).toBeUndefined();
         const unavailable = await page.evaluate(async ({ context, programId, code }) => {
           try {

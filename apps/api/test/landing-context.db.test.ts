@@ -25,6 +25,16 @@ it("noIdentityInLocation: context is recipient-bound, default-deny and separate 
     const auth = getAuth(authConfigFromEnv(env, { db, schema, sendEmail: testEmailSender }));
     const app = await buildApp({ env, db });
     try {
+      const origin = "https://shop.example.test";
+      const preflight = (url: string) => app.inject({ method: "OPTIONS", url, headers: {
+        origin, host, "access-control-request-method": "POST", "access-control-request-headers": "x-api-key,content-type",
+      } });
+      for (const suffix of ["", "?test=1"]) {
+        const blocked = await preflight("/tracking/v1/landing-context" + suffix);
+        expect(blocked.statusCode).toBe(403);
+        expect(blocked.headers["access-control-allow-origin"]).toBeUndefined();
+      }
+      expect((await preflight("/v1/capture")).headers["access-control-allow-origin"]).toBe(origin);
       const actor = world.users.adminA.userId;
       const issue = (actions: PartnerGrant["actions"]) => auth.api.createApiKey({ body: {
         name: "Store", configId: "live", userId: actor, organizationId: workspaceId,
