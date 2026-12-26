@@ -1,8 +1,13 @@
 import * as React from "react";
 import { InvitationEmail } from "./templates/InvitationEmail.js";
+import { MagicLinkEmail } from "./templates/MagicLinkEmail.js";
 import { PasswordResetEmail } from "./templates/PasswordResetEmail.js";
 import { EmailVerificationEmail } from "./templates/EmailVerificationEmail.js";
 import { renderEmail } from "./utils/render.js";
+
+export function renderMagicLinkEmail(link: string): Promise<string> {
+  return renderEmail(React.createElement(MagicLinkEmail, { link }));
+}
 
 /**
  * Generates HTML for an invitation email

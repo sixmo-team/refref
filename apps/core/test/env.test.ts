@@ -1,7 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseEnv } from "../src/env.js";
 
 const databaseUrl = "postgresql://refref:db-password@localhost:5432/refref";
+const dir = mkdtempSync(join(tmpdir(), "core-env-"));
+const mail = { REFREF_MAIL_FILE: join(dir, "mail.json") };
+beforeAll(() => {
+  writeFileSync(mail.REFREF_MAIL_FILE, JSON.stringify({
+    settings: {
+      REFREF_MAIL_TRANSPORT: "smtp", REFREF_SMTP_FROM: "sender@example.test",
+      REFREF_SMTP_HOST: "smtp.refref.test", REFREF_SMTP_PORT: "465", REFREF_SMTP_TLS: "implicit",
+    },
+    destination: { transport: "smtp", host: "smtp.refref.test", port: 465, address: "192.0.2.7", tls: "implicit" },
+  }), { mode: 0o400 });
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const production = {
   NODE_ENV: "production",
   DATABASE_URL: databaseUrl,
@@ -21,8 +36,22 @@ function parseError(source: NodeJS.ProcessEnv) {
 }
 
 describe("core environment", () => {
+  it("methodMatrix: accepts magic-only but not an empty or invalid selection", () => {
+    const env = { ...mail, DATABASE_URL: databaseUrl, ENABLE_PASSWORD_AUTH: "false" };
+    expect(parseEnv({ ...env, ENABLE_MAGIC_LINK_AUTH: "true" })).toMatchObject({
+      ENABLE_PASSWORD_AUTH: false, ENABLE_MAGIC_LINK_AUTH: true, ENABLED_SOCIAL_AUTH: [],
+    });
+    expect(() => parseEnv(env)).toThrow("ENABLE_PASSWORD_AUTH");
+    expect(() => parseEnv({ ...env, ENABLE_MAGIC_LINK_AUTH: "1" })).toThrow("ENABLE_MAGIC_LINK_AUTH");
+    expect(() => parseEnv({ ...env, ENABLED_SOCIAL_AUTH: "google", GOOGLE_CLIENT_ID: "  ", GOOGLE_CLIENT_SECRET: "unused" }))
+      .toThrow("GOOGLE_CLIENT_ID");
+  });
   it("applies the local defaults outside production", () => {
-    expect(parseEnv({ DATABASE_URL: databaseUrl, PORT: "" })).toEqual({
+    expect(parseEnv({ ...mail, DATABASE_URL: databaseUrl, PORT: "" })).toEqual({
+      mail: {
+        transport: "smtp", host: "smtp.refref.test", port: 465,
+        address: "192.0.2.7", tls: "implicit", from: "sender@example.test",
+      },
       NODE_ENV: "development",
       PORT: 3004,
       HOST: "0.0.0.0",
@@ -31,12 +60,15 @@ describe("core environment", () => {
       APP_URL: "http://localhost:3000",
       REFERRAL_WORKER_ENABLED: true,
       TRUST_PROXY: false,
+      WEBHOOK_ALLOWED_ORIGINS: [],
       WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
       CORE_URL: "http://localhost:3004",
       AUTH_APP_URL: "http://localhost:3006",
       TRUSTED_ORIGINS: ["http://localhost:3000", "http://localhost:3006"],
       AUTH_COOKIE_SAME_SITE: "lax",
       ENABLE_PASSWORD_AUTH: true,
+      ENABLE_MAGIC_LINK_AUTH: false,
+      DISABLE_SIGN_UP: false,
       ENABLED_SOCIAL_AUTH: [],
     });
   });
@@ -49,6 +81,7 @@ describe("core environment", () => {
     );
     expect(
       parseEnv({
+        ...mail,
         DATABASE_URL: databaseUrl,
         WEBHOOK_ALLOW_PRIVATE_TARGETS: "true",
       }),
@@ -57,7 +90,7 @@ describe("core environment", () => {
 
   it("accepts a complete production environment", () => {
     expect(
-      parseEnv({ ...production, PORT: "8080", LOG_LEVEL: "warn" }),
+      parseEnv({ ...production, ...mail, PORT: "8080", LOG_LEVEL: "warn" }),
     ).toMatchObject({
       ...production,
       PORT: 8080,
@@ -66,10 +99,12 @@ describe("core environment", () => {
     expect(
       parseEnv({
         ...production,
+        ...mail,
         TRUSTED_ORIGINS:
           " https://console.example.test, https://docs.example.test ,",
         AUTH_COOKIE_SAME_SITE: "none",
         ENABLE_PASSWORD_AUTH: "false",
+        DISABLE_SIGN_UP: "true",
         ENABLED_SOCIAL_AUTH: "google",
         GOOGLE_CLIENT_ID: "google-id",
         GOOGLE_CLIENT_SECRET: "google-secret",
@@ -81,6 +116,8 @@ describe("core environment", () => {
       ],
       AUTH_COOKIE_SAME_SITE: "none",
       ENABLE_PASSWORD_AUTH: false,
+      ENABLE_MAGIC_LINK_AUTH: false,
+      DISABLE_SIGN_UP: true,
       ENABLED_SOCIAL_AUTH: ["google"],
     });
   });
@@ -90,7 +127,14 @@ describe("core environment", () => {
       "postgresql://refref@/refref?host=/var/run/postgresql",
       "postgres://refref@db-1:5432,db-2:5432/refref",
     ])
-      expect(parseEnv({ DATABASE_URL: url }).DATABASE_URL).toBe(url);
+      expect(parseEnv({ ...mail, DATABASE_URL: url }).DATABASE_URL).toBe(url);
+  });
+
+  it("requires a private descriptor and rejects ambient provider secrets and production capture", () => {
+    for (const extra of [{}, { ...mail, REFREF_POSTBOX_SECRET_ACCESS_KEY: "do-not-log" },
+      { REFREF_MAIL_TRANSPORT: "capture" }]) {
+      expect(parseError({ ...production, ...extra })).toBe("Invalid or unauthorized mail configuration");
+    }
   });
 
   it("names each missing variable", () => {

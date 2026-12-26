@@ -3,7 +3,7 @@
 // Local change: RefRef edits this Better Auth UI registry file. Each edit
 // has a `Local change:` comment; keep them after a registry update.
 
-import { getViewURL, validateEmailAddress } from "@better-auth-ui/core";
+import { validateEmailAddress } from "@better-auth-ui/core";
 import { useAuth, useChangeEmail, useSession } from "@better-auth-ui/react";
 import { useEffect } from "react";
 import { toast } from "sonner";
@@ -32,7 +32,7 @@ export type ChangeEmailProps = {
  * @returns A JSX element rendering the change-email card and form
  */
 export function ChangeEmail({ className }: ChangeEmailProps) {
-  const { authClient, basePaths, baseURL, localization, viewPaths } = useAuth();
+  const { authClient, localization } = useAuth();
   const { data: session } = useSession(authClient);
 
   const { mutateAsync: changeEmail, isPending } = useChangeEmail(authClient, {
@@ -43,11 +43,8 @@ export function ChangeEmail({ className }: ChangeEmailProps) {
     defaultValues: { email: "" },
     onSubmit: async ({ value }) =>
       await changeEmail({
-        callbackURL: getViewURL(
-          baseURL,
-          basePaths.settings,
-          viewPaths.settings.account,
-        ),
+        // Local change: this card is hosted by Console, not the Auth SPA.
+        callbackURL: `${window.location.origin}/settings/account/profile`,
         newEmail: value.email,
       }),
   });

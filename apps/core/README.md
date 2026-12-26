@@ -17,7 +17,32 @@ The Fastify server of the first-party browser apps (the Console and the auth app
 
 ### Email
 
-Core sends no email by itself. The default email sender of `@refref/auth` writes each email to the log at `info` level, with the recipient, the subject, and the link: `Email not sent (<kind>): open its link from this log`. To verify a new account locally, open the link of that log line. To send real email, pass a `sendEmail` function to `getAuth` in `src/app.ts`.
+Core requires one approved mail route: an operator SMTP relay (implicit TLS or STARTTLS), Yandex Postbox, or Resend. Only Core gets `REFREF_MAIL_FILE`, the absolute path of a private, read-only JSON file (mode `0400`, owned by Core or root, not a symlink). Pass no mail secrets in shared environment variables. A local SMTP relay needs no external provider. Open links from the recipient's mailbox, never from logs. A successful account request does not guarantee delivery.
+
+The file contains exactly `settings` (string values) and `destination` (the independently approved route, with a numeric port and a pinned IP address). Configure the network filter separately. Example for an isolated relay, without authentication:
+
+```json
+{
+  "settings": {
+    "REFREF_MAIL_TRANSPORT": "smtp",
+    "REFREF_SMTP_HOST": "smtp.refref.test",
+    "REFREF_SMTP_PORT": "587",
+    "REFREF_SMTP_TLS": "starttls",
+    "REFREF_SMTP_FROM": "accounts@example.test"
+  },
+  "destination": {
+    "transport": "smtp", "host": "smtp.refref.test", "port": 587,
+    "address": "192.0.2.7", "tls": "starttls"
+  }
+}
+```
+
+The certificate must match the host and chain to a trusted CA. Use `implicit` in both places for implicit TLS. For authenticated SMTP, add both `REFREF_SMTP_USER` and `REFREF_SMTP_PASSWORD`. For HTTPS set `tls` to `https`, `port` to `443`, and replace the SMTP route and all SMTP settings:
+
+- `postbox`: `postbox.cloud.yandex.net` (`ru-central1`), `REFREF_POSTBOX_FROM`, `REFREF_POSTBOX_ACCESS_KEY_ID`, `REFREF_POSTBOX_SECRET_ACCESS_KEY`, and optionally `REFREF_POSTBOX_SESSION_TOKEN`.
+- `resend`: `api.resend.com`, `REFREF_RESEND_FROM`, `REFREF_RESEND_API_KEY`.
+
+Both transport selectors must agree. Use one bare sender address. There is no automatic failover, account lookup or environment credential chain. `capture` requires an injected receiver in a test process and is not a file option.
 
 ### The Console API
 
@@ -61,7 +86,8 @@ With `REFERRAL_WORKER_ENABLED=true` (the default), core runs one pass after anot
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | (none)                   | Required with `ENABLED_SOCIAL_AUTH=google`                                     |
 | `REFERRAL_WORKER_ENABLED`                  | `true`                   | Runs the referral worker in this process                                       |
 | `TRUST_PROXY`                              | `false`                  | `true` behind a reverse proxy: the client IP comes from the forwarding headers |
-| `WEBHOOK_ALLOW_PRIVATE_TARGETS`            | `false`                  | Lets webhooks go to http URLs and private addresses; production refuses `true` |
+| `WEBHOOK_ALLOWED_ORIGINS` | (none) | Comma-separated HTTPS origins allowed for both creation and delivery. Keep Core and API in sync. |
+| `WEBHOOK_ALLOW_PRIVATE_TARGETS` | `false` | Isolated demo only, never production; does not replace the origin allowlist. |
 
 In production (`NODE_ENV=production`), the three origins and `BETTER_AUTH_SECRET` have no default, and each origin must be an `https://` origin.
 
@@ -71,7 +97,7 @@ Core writes JSON log lines to stdout with the Fastify (pino) logger. A request l
 
 Migrate the database first: `DATABASE_URL=... pnpm -F @refref/coredb db:migrate`.
 
-`pnpm -F @refref/core demo:setup` (`scripts/demo-setup.ts`) prepares the demo: a Console user with a verified email (`REFREF_DEMO_EMAIL`, default `demo@example.com`; `REFREF_DEMO_PASSWORD`, default `refref-demo-password`), and the demo configuration of `@refref/referral` in the Workspace of that user. It reads the environment of core. The defaults are for a local run only.
+`pnpm -F @refref/core demo:setup` prepares an isolated demo user (`REFREF_DEMO_EMAIL`, default `demo@example.com`) and demo Workspace data. Supply `REFREF_DEMO_PASSWORD`, `REFREF_SEED_API_KEY` and `REFREF_SEED_CLIENT_SECRET` explicitly. Setup consumes the new user's verification link in memory. Running Core still requires its own mail route.
 
 ```sh
 cp .env.example .env
@@ -81,7 +107,8 @@ pnpm -F @refref/core build && pnpm -F @refref/core start
 pnpm -F @refref/core type:check
 pnpm -F @refref/core lint
 pnpm -F @refref/core test:run
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/refref_test pnpm -F @refref/core test:db
+# In the disposable test runner only (packages/coredb/README.md):
+pnpm -F @refref/core test:db
 ```
 
 `test:run` runs the unit tests. `test:db` runs the tests on PostgreSQL: the Better Auth routes, the guard of the Console API, and the Workspace and Project isolation of each Console route. `TEST_DATABASE_URL` names an existing database on a local, disposable PostgreSQL server; each test file creates its own databases next to it.

@@ -1,5 +1,7 @@
+import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { schema, type DBType } from "@refref/coredb";
+import * as templates from "@refref/email-templates";
 import { and, eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import {
@@ -16,7 +18,6 @@ import { migratedDatabase } from "../../coredb/test/tenant-world.js";
 import {
   apiKeyEnvironment,
   getAuth,
-  logEmailSender,
   type Auth,
 } from "../src/index.js";
 import { readableWorkspaceSlug } from "../src/workspace-slug.js";
@@ -105,6 +106,7 @@ async function signUp(email = nextEmail(), instance = auth, origin?: string) {
 }
 
 async function verifyEmail(email: string, instance = auth) {
+  await instance.drainMail();
   const response = await openVerificationLink(
     instance,
     newestEmail(email).link,
@@ -267,7 +269,7 @@ describe("Personal Workspace", () => {
   });
 
   it("fails the sign-up with a plain 500, and the next session creation repairs the user", async () => {
-    const failure = new Error("provisioning failed");
+    const failure = new Error("do-not-log private@example.test token=private");
     vi.spyOn(auth.api, "createOrganization").mockRejectedValueOnce(failure);
     const email = nextEmail();
     const body = { email, password, name: "Failed Sign-up" };
@@ -286,8 +288,9 @@ describe("Personal Workspace", () => {
     expect(await memberships(user.id)).toEqual([]);
     expect(logs).toContainEqual({
       message: "Failed to create a personal Workspace at sign-up",
-      meta: { userId: user.id, error: failure },
+      meta: { userId: user.id },
     });
+    expect(JSON.stringify(logs)).not.toMatch(/do-not-log|private@example\.test|token=/);
 
     // A second sign-up finds the user. A sign-in asks for the verification
     // and sends the mail again; its link signs in and repairs the user.
@@ -324,7 +327,7 @@ describe("Personal Workspace", () => {
     expect(await memberships(user.userId)).toEqual([]);
     expect(logs).toContainEqual({
       message: "Failed to repair the personal Workspace at session creation",
-      meta: { userId: user.userId, error: new Error("repair failed") },
+      meta: { userId: user.userId },
     });
   });
 
@@ -417,6 +420,7 @@ describe("getAuth options", () => {
       password,
       name: "Cross-site",
     });
+    await instance.drainMail();
     const response = await openVerificationLink(
       instance,
       newestEmail(email).link,
@@ -438,6 +442,7 @@ describe("getAuth options", () => {
       password,
       name: "Default cookies",
     });
+    await auth.drainMail();
     const response = await openVerificationLink(auth, newestEmail(email).link);
 
     const cookies = response.headers.getSetCookie();
@@ -457,6 +462,7 @@ describe("getAuth options", () => {
       body: { email: invitedEmail, role: "member", organizationId },
       headers: owner.headers,
     });
+    await configured.drainMail();
     // The invitation page fills in the invited email and locks it.
     const inviteLink = `${authAppURL}/accept-invitation/${invitation.id}?email=${encodeURIComponent(invitedEmail)}`;
     expect(sentEmails.at(-1)?.html).toContain(inviteLink);
@@ -469,11 +475,21 @@ describe("getAuth options", () => {
     expect(sentEmails.at(-1)?.subject).toBe(
       `Join ${workspace?.name} on RefRef`,
     );
-    const lifetime =
-      new Date(invitation.expiresAt).getTime() -
-      new Date(invitation.createdAt).getTime();
+    const [persisted] = await db.select().from(schema.invitation)
+      .where(eq(schema.invitation.id, invitation.id));
+    if (!persisted) throw new Error("Missing invitation");
+    const lifetime = persisted.expiresAt.getTime() - persisted.createdAt.getTime();
     expect(lifetime).toBe(48 * 60 * 60 * 1000);
     expect(sentEmails.at(-1)?.html).toContain("expires in 48 hours");
+    const previous = sentEmails.at(-1);
+    await configured.api.createInvitation({
+      body: { email: invitedEmail, role: "member", organizationId, resend: true },
+      headers: owner.headers,
+    });
+    await configured.drainMail();
+    expect(sentEmails.at(-1)).not.toBe(previous);
+    expect(sentEmails.at(-1)?.to).toBe(invitedEmail);
+    expect(sentEmails.at(-1)?.html).toContain("as a member");
   });
 
   // The link of the last mail to `email` that opens `page` of the auth app.
@@ -483,6 +499,25 @@ describe("getAuth options", () => {
     return link;
   };
 
+  it("rejects unsafe callbacks before delivery and retains one target through reset", async () => {
+    const { email } = await signUp(nextEmail(), configured, authAppURL);
+    const before = sentEmails.length;
+    for (const redirectTo of [`${authAppURL}/sign-out`, `${authAppURL}/reset-password?redirectTo=https://other.test`,
+        `${authAppURL}/reset-password?token=bad`, `${webappURL}/reset-password`]) {
+      const denied = await post(configured, "/request-password-reset", { email, redirectTo }, authAppURL);
+      expect(denied.status).toBe(400);
+    }
+    expect(sentEmails).toHaveLength(before);
+    const link = `${webappURL}/work/page?tab=events&app=test#state`;
+    const response = await post(configured, "/request-password-reset", {
+      email, redirectTo: `${authAppURL}/reset-password?redirectTo=${encodeURIComponent(link)}`,
+    }, authAppURL);
+    expect(response.ok).toBe(true);
+    await configured.drainMail();
+    const reset = linkTo(email, "reset-password");
+    expect(reset.searchParams.getAll("redirectTo")).toEqual([link]);
+    expect(reset.searchParams.get("token")).toBeTruthy();
+  });
   it("sends a password reset link of the auth app, and its token sets the new password", async () => {
     const user = await signUp(nextEmail(), configured, authAppURL);
 
@@ -494,6 +529,7 @@ describe("getAuth options", () => {
     );
 
     expect(requested.ok).toBe(true);
+    await configured.drainMail();
     const token = linkTo(user.email, "reset-password").searchParams.get(
       "token",
     );
@@ -519,17 +555,25 @@ describe("getAuth options", () => {
     const user = await signUp(nextEmail(), configured, authAppURL);
     const newEmail = nextEmail();
 
+    const profile = `${webappURL}/settings/account/profile`;
+    const denied = await post(configured, "/change-email", {
+      newEmail, callbackURL: `${authAppURL}/settings/account/profile`,
+    }, webappURL, { cookie: user.headers.get("cookie") ?? "" });
+    expect(denied.status).toBe(400);
     const requested = await post(
       configured,
       "/change-email",
-      { newEmail },
-      authAppURL,
+      { newEmail, callbackURL: profile },
+      webappURL,
       { cookie: user.headers.get("cookie") ?? "" },
     );
 
     expect(requested.ok).toBe(true);
     // The verification page of the auth app sends the token to core.
+    await configured.drainMail();
+    await configured.drainMail();
     const link = linkTo(newEmail, "verify-email");
+    expect(link.searchParams.getAll("callbackURL")).toEqual([profile]);
     const verified = await openVerificationLink(configured, link.href);
     expect(verified.status).toBe(200);
     expect(await verified.json()).toMatchObject({ status: true });
@@ -558,6 +602,7 @@ describe("getAuth options", () => {
     expect(await reset.json()).toMatchObject({
       code: "RESET_PASSWORD_DISABLED",
     });
+    await passwordOff.drainMail();
     expect(sentEmails).toHaveLength(mails);
   });
 
@@ -724,6 +769,87 @@ describe("Last-used Workspace", () => {
   });
 });
 
+describe("methodMatrix: native magic links", () => {
+  const instance = (closed = false) => createAuth({
+    enableMagicLinkAuth: true, enablePasswordAuth: false, disableSignUp: closed,
+    appURL: webappURL, baseURL: coreURL, alwaysCheckOrigin: true,
+  });
+  const send = async (server: Auth, email: string, callbackURL = `${webappURL}/projects`) => {
+    const response = await post(server, "/sign-in/magic-link", { email, callbackURL }, authAppURL);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: true });
+    await server.drainMail();
+    const link = new URL(newestEmail(email).link);
+    expect(link.origin + link.pathname).toBe(`${coreURL}/api/auth/magic-link/verify`);
+    expect(link.searchParams.get("callbackURL")).toBe(callbackURL);
+    expect(link.searchParams.get("token")).toBeTruthy();
+    return link;
+  };
+  const verify = (server: Auth, url: URL) => server.handler(new Request(url));
+  const session = (response: Response) => response.headers.getSetCookie().some(c => /session_token=[^;]+/.test(c));
+
+  it("does not register the disabled plugin or deliver on unchecked redirects", async () => {
+    const email = nextEmail();
+    const enabled = instance();
+    for (const server of [auth, enabled]) {
+      const attempt = await post(server, "/sign-in/magic-link", {
+        email, callbackURL: server === auth ? webappURL : "https://unrelated.example.test/",
+      }, authAppURL);
+      expect(attempt.ok).toBe(false);
+      await server.drainMail();
+    }
+    expect(sentEmails.some(message => message.to === email)).toBe(false);
+  });
+
+  it("uses hashed verification records, rejects a bad return before consumption and permits just one session", async () => {
+    const email = nextEmail();
+    const first = instance();
+    const second = instance();
+    const link = await send(first, email);
+    const records = (await db.select().from(schema.verification)).filter(row => row.value.includes(email));
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).not.toContain(link.searchParams.get("token")!);
+    expect(JSON.stringify(logs)).not.toContain(link.searchParams.get("token")!);
+    const invalid = new URL(link);
+    invalid.searchParams.append("callbackURL", `${webappURL}/elsewhere`);
+    expect((await verify(second, invalid)).status).toBe(400);
+    const results = await Promise.all([verify(first, link), verify(second, link)]);
+    expect(results.filter(session)).toHaveLength(1);
+    expect(results.find(session)?.headers.get("location")).toBe(`${webappURL}/projects`);
+    expect(session(await verify(first, link))).toBe(false);
+    expect(await db.select().from(schema.user).where(eq(schema.user.email, email))).toMatchObject([{ emailVerified: true }]);
+  });
+
+  it("rejects expired links across instances without creating the account", async () => {
+    const email = nextEmail();
+    const link = await send(instance(), email);
+    const [pending] = (await db.select().from(schema.verification)).filter(row => row.value.includes(email));
+    await db.update(schema.verification).set({ expiresAt: new Date(0) }).where(eq(schema.verification.id, pending!.id));
+    expect(session(await verify(instance(), link))).toBe(false);
+    expect(await db.select().from(schema.user).where(eq(schema.user.email, email))).toEqual([]);
+  });
+
+  it("makes the same mail request on a closed server, but signs in only existing users", async () => {
+    const known = await signUp();
+    const unknown = nextEmail();
+    const closed = instance(true);
+    const denied = await verify(closed, await send(closed, unknown));
+    expect(session(denied)).toBe(false);
+    expect(await db.select().from(schema.user).where(eq(schema.user.email, unknown))).toEqual([]);
+    const login = await verify(closed, await send(closed, known.email));
+    expect(session(login)).toBe(true);
+    expect((await post(closed, "/sign-in/email", { email: known.email, password }, authAppURL)).ok).toBe(false);
+  });
+});
+it("keeps existing users signed in and blocks registration on a closed server", async () => {
+  const existing = await signUp();
+  const closed = createAuth({ disableSignUp: true });
+  const email = nextEmail();
+  const response = await post(closed, "/sign-up/email", { email, password, name: "New" });
+  expect(response.status).toBe(400);
+  expect(await db.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.email, email))).toEqual([]);
+  expect((await signIn(existing.email, closed)).status).toBe(200);
+});
 describe("Workspace-owned API keys", () => {
   it("lets the owner create, list, verify, and revoke a Workspace key", async () => {
     const owner = await signUp();
@@ -757,6 +883,35 @@ describe("Workspace-owned API keys", () => {
     expect(revoked.valid).toBe(false);
   });
 
+  it.each([30, 90, 180, 365, 730])("honors a %i-day key on every replica until expiry or revocation", async (days) => {
+    const replica = createAuth();
+    const { userId, headers } = await signUp();
+    const organizationId = await ownedWorkspaceId(userId);
+    for (const configId of ["sandbox", "live"] as const) {
+      const start = Date.now();
+      const created = await auth.api.createApiKey({
+        body: { organizationId, configId, name: "external service", expiresIn: days * 86_400 },
+        headers,
+      });
+      const issuedBy = Date.now();
+      const [stored] = await db.select({ expiresAt: schema.apikey.expiresAt }).from(schema.apikey)
+        .where(eq(schema.apikey.id, created.id));
+      expect(stored?.expiresAt?.getTime()).toBeGreaterThanOrEqual(start + days * 86_400_000);
+      expect(stored?.expiresAt?.getTime()).toBeLessThanOrEqual(issuedBy + days * 86_400_000);
+      expect(created.expiresAt?.getTime()).toBe(stored?.expiresAt?.getTime());
+      const body = { key: created.key };
+      expect((await replica.api.verifyApiKey({ body })).valid).toBe(true);
+      if (configId === "sandbox") {
+        await db.update(schema.apikey).set({ expiresAt: new Date(Date.now() - 1) })
+          .where(eq(schema.apikey.id, created.id));
+      } else {
+        await auth.api.deleteApiKey({ body: { keyId: created.id, configId }, headers });
+      }
+      for (const server of [auth, replica]) {
+        expect((await server.api.verifyApiKey({ body })).valid).toBe(false);
+      }
+    }
+  });
   it("verifies one key more than 10 times without a per-key rate limit", async () => {
     const owner = await signUp();
     const organizationId = await ownedWorkspaceId(owner.userId);
@@ -1015,6 +1170,47 @@ describe("Prefixed Better Auth IDs", () => {
 });
 
 describe("Email verification", () => {
+  it.each([
+    ["/request-password-reset", "renderPasswordResetEmail"],
+    ["/send-verification-email", "renderEmailVerificationEmail"],
+  ] as const)("ответ до завершения: %s conceals a held renderer and failed delivery", async (path, template) => {
+    const email = nextEmail();
+    await post(auth, "/sign-up/email", { email, password, name: "Private" });
+    await auth.drainMail();
+    if (path === "/request-password-reset") await verifyEmail(email);
+    const diagnostic = vi.fn();
+    const instance = createAuth({
+      logger: { info: diagnostic, error: diagnostic },
+      sendEmail: async (_, mail) => { throw new Error(`do-not-log ${mail.to} ${mail.link}`); },
+    });
+    const gate = new EventEmitter();
+    const held = once(gate, "release");
+    const original = templates[template];
+    const renderer = vi.spyOn(templates, template).mockImplementation(async (link) => {
+      await held;
+      return original(link);
+    });
+    try {
+      const request = async (address: string) => {
+        const response = await post(instance, path, { email: address });
+        return { status: response.status, body: await response.text() };
+      };
+      const existing = await request(email);
+      const absent = await request(nextEmail());
+      expect(existing.status).toBe(200);
+      expect(existing).toEqual(absent);
+      expect(renderer).toHaveBeenCalledTimes(1);
+      expect(diagnostic).not.toHaveBeenCalledWith("Email delivery failed");
+    } finally {
+      gate.emit("release");
+      await instance.drainMail();
+      renderer.mockRestore();
+    }
+    expect(diagnostic.mock.calls.filter(([message]) => message === "Email delivery failed")).toHaveLength(1);
+    const output = JSON.stringify(diagnostic.mock.calls);
+    expect(output).not.toContain(email);
+    expect(output).not.toMatch(/token=|do-not-log|accept-invitation\//);
+  });
   it("signs a password user in only after the link of the verification mail", async () => {
     const email = nextEmail();
     const signup = await post(auth, "/sign-up/email", {
@@ -1025,6 +1221,7 @@ describe("Email verification", () => {
     });
     expect(signup.status).toBe(200);
     expect(signup.headers.getSetCookie()).toEqual([]);
+    await auth.drainMail();
     const link = new URL(newestEmail(email).link);
     expect(link.origin + link.pathname).toBe(`${authAppURL}/verify-email`);
     expect(link.searchParams.get("callbackURL")).toBe(`${webappURL}/next`);
@@ -1041,18 +1238,15 @@ describe("Email verification", () => {
     expect((await signIn(email)).status).toBe(200);
   });
 
-  it("verifies an email through the link that the default sender logs", async () => {
-    const instance = createAuth({ sendEmail: logEmailSender(logger) });
+  it("verifies only from the private receiver, never the log", async () => {
+    const instance = createAuth();
     const email = nextEmail();
-
-    await post(instance, "/sign-up/email", { email, password, name: "Logs" });
-
-    const logged = logs.find(({ meta }) => meta?.to === email)?.meta;
-    expect(logged).toMatchObject({
-      subject: "Confirm your email address for RefRef",
-    });
-    const link = logged?.link;
-    if (typeof link !== "string") throw new Error("The log has no link.");
+    await post(instance, "/sign-up/email", { email, password, name: "Private" });
+    await instance.drainMail();
+    const { subject, link } = newestEmail(email);
+    expect(subject).toBe("Confirm your email address for RefRef");
+    expect(JSON.stringify(logs)).not.toContain(email);
+    expect(JSON.stringify(logs)).not.toContain(link);
     const url = new URL(link);
     expect(url.origin + url.pathname).toBe(`${authAppURL}/verify-email`);
     expect((await openVerificationLink(instance, link)).ok).toBe(true);

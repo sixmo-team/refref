@@ -18,6 +18,7 @@ import {
   defaultStatements,
 } from "better-auth/plugins/organization/access";
 import {
+  magicLink,
   organization,
   type DefaultOrganizationPlugin,
   type OrganizationOptions,
@@ -41,20 +42,24 @@ const isSlugTaken = (error: unknown) => {
 import {
   renderEmailVerificationEmail,
   renderInvitationEmail,
+  renderMagicLinkEmail,
   renderPasswordResetEmail,
 } from "@refref/email-templates";
 import { schema as coredbSchema, type DBType } from "@refref/coredb";
 import { createId, type EntityType } from "@refref/id";
 import {
   defaultWorkspaceName,
+  checkedCallback,
+  checkedResetReturn,
   originSchema,
+  maxApiKeyDays,
   projectEnvironments,
   type ProjectEnvironment,
 } from "@refref/types";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { logEmailSender, mailName, type EmailSender } from "./mail.js";
-export { logEmailSender, type Email, type EmailSender } from "./mail.js";
+import { mailName, mailTasks, type EmailSender } from "./mail.js";
+export type { Email, EmailSender } from "./mail.js";
 
 // Better Auth passes its default model name. RefRef stores `organization` as
 // `workspace` and `member` as `workspaceMember`.
@@ -102,6 +107,7 @@ const roles = {
  */
 const apiKeyConfiguration = {
   references: "organization",
+  keyExpiration: { maxExpiresIn: maxApiKeyDays },
   // No per-key rate limit: the Better Auth default of 10 requests a day
   // would reject a busy key as invalid.
   rateLimit: { enabled: false },
@@ -145,6 +151,8 @@ export interface AuthConfig {
    * callback page.
    */
   linkBaseURL: string;
+  /** The only Console origin allowed to initiate partner enrollment. */
+  appURL?: string;
 
   /**
    * `SameSite` of every Better Auth cookie. Apps on different sites need
@@ -154,11 +162,7 @@ export interface AuthConfig {
    */
   cookieSameSite?: "lax" | "none";
 
-  /**
-   * Sends the verification, password reset, and invitation emails.
-   * `authConfigFromEnv` gives `logEmailSender`, which only writes each
-   * email to the log. Replace it with a sender for your mail provider.
-   */
+  /** Required, supplied by the process hosting Better Auth. */
   sendEmail: EmailSender;
 
   /**
@@ -180,6 +184,8 @@ export interface AuthConfig {
    * Enable password authentication
    */
   enablePasswordAuth: boolean;
+  enableMagicLinkAuth?: boolean;
+  disableSignUp?: boolean;
 
   /**
    * Google OAuth credentials (optional)
@@ -278,14 +284,22 @@ export function authEnvSchema(production: boolean) {
       // refuses its default secret.
       BETTER_AUTH_SECRET: production ? z.string() : z.string().optional(),
       ENABLE_PASSWORD_AUTH: flag("true"),
+      ENABLE_MAGIC_LINK_AUTH: flag("false"),
+      DISABLE_SIGN_UP: flag("false"),
       ENABLED_SOCIAL_AUTH: list(z.enum(["google"])).default([]),
       GOOGLE_CLIENT_ID: z.string().optional(),
       GOOGLE_CLIENT_SECRET: z.string().optional(),
     })
     .superRefine((env, context) => {
+      if (!env.ENABLE_PASSWORD_AUTH && !env.ENABLE_MAGIC_LINK_AUTH && env.ENABLED_SOCIAL_AUTH.length === 0)
+        context.addIssue({
+          code: "custom",
+          path: ["ENABLE_PASSWORD_AUTH"],
+          message: "Enable at least one sign-in method",
+        });
       if (!env.ENABLED_SOCIAL_AUTH.includes("google")) return;
       for (const name of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] as const)
-        if (env[name] === undefined)
+        if (!env[name]?.trim())
           context.addIssue({
             code: "custom",
             path: [name],
@@ -313,6 +327,8 @@ export interface AuthEnv {
   TRUSTED_ORIGINS: string[];
   AUTH_COOKIE_SAME_SITE: "lax" | "none";
   ENABLE_PASSWORD_AUTH: boolean;
+  ENABLE_MAGIC_LINK_AUTH: boolean;
+  DISABLE_SIGN_UP: boolean;
   ENABLED_SOCIAL_AUTH: string[];
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -324,24 +340,21 @@ export interface AuthEnv {
  */
 export function authConfigFromEnv(
   env: AuthEnv,
-  runtime: Pick<AuthConfig, "db" | "schema"> & {
-    // Required: the default email sender writes each email to it.
-    logger: NonNullable<AuthConfig["logger"]>;
-    /** A sender for your mail provider. Default: `logEmailSender`. */
-    sendEmail?: EmailSender;
-  },
+  runtime: Pick<AuthConfig, "db" | "schema" | "sendEmail" | "logger">,
 ): AuthConfig {
   return {
     ...runtime,
     baseURL: env.CORE_URL,
     linkBaseURL: env.AUTH_APP_URL,
+    appURL: env.APP_URL,
     trustedOrigins: env.TRUSTED_ORIGINS,
     // The Origin and callback URL checks never depend on NODE_ENV or TEST.
     alwaysCheckOrigin: true,
     cookieSameSite: env.AUTH_COOKIE_SAME_SITE,
-    sendEmail: runtime.sendEmail ?? logEmailSender(runtime.logger),
     enabledSocialAuth: env.ENABLED_SOCIAL_AUTH,
     enablePasswordAuth: env.ENABLE_PASSWORD_AUTH,
+    enableMagicLinkAuth: env.ENABLE_MAGIC_LINK_AUTH,
+    disableSignUp: env.DISABLE_SIGN_UP,
     google:
       env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
         ? {
@@ -382,10 +395,13 @@ type RefRefAuthOptions = Omit<BetterAuthOptions, "plugins" | "user"> & {
   plugins: [
     DefaultOrganizationPlugin<RefRefOrganizationOptions>,
     ReturnType<typeof apiKey>,
+    ...ReturnType<typeof magicLink>[],
   ];
 };
 
 export type Auth = BetterAuthInstance<RefRefAuthOptions> & {
+  /** Finish outstanding account mail before closing the database. */
+  drainMail(): Promise<void>;
   /**
    * The member leaves a Workspace, with the cleanup of a removal. See
    * `leaveWorkspace` in `getAuth`.
@@ -415,12 +431,15 @@ export function getAuth(config: AuthConfig): Auth {
     schema,
     enabledSocialAuth,
     enablePasswordAuth,
+    enableMagicLinkAuth = false,
+    disableSignUp = false,
     google,
     logger,
     trustedOrigins,
     alwaysCheckOrigin = false,
   } = config;
 
+  const returns = { trustedOrigins, appURL: config.appURL ?? "" };
   const hasMembership = async (
     database: Pick<DBType, "select">,
     userId: string,
@@ -611,10 +630,9 @@ export function getAuth(config: AuthConfig): Auth {
   async function repairDefaultOrganization(userId: string, when: string) {
     try {
       await ensureDefaultOrganization(userId);
-    } catch (error) {
+    } catch {
       logger?.error(`Failed to repair the personal Workspace at ${when}`, {
         userId,
-        error,
       });
     }
   }
@@ -628,17 +646,26 @@ export function getAuth(config: AuthConfig): Auth {
           google: {
             clientId: google.clientId,
             clientSecret: google.clientSecret,
+            disableSignUp,
           },
         };
       }
       // Add more providers here as needed (github, etc.)
       return acc;
     },
-    {} as Record<string, { clientId: string; clientSecret: string }>,
+    {} as Record<string, { clientId: string; clientSecret: string; disableSignUp: boolean }>,
   );
 
+  const { handler, enqueue, drainMail } = mailTasks(sendEmail, (message) =>
+    logger?.error(message),
+  );
   const instance = betterAuth({
     baseURL,
+    telemetry: { enabled: false },
+    logger: {
+      level: "warn",
+      log: (level) => logger?.error("Authentication diagnostic", { level }),
+    },
     socialProviders,
     database: drizzleAdapter(db, {
       provider: "pg",
@@ -648,6 +675,7 @@ export function getAuth(config: AuthConfig): Auth {
     }),
     emailAndPassword: {
       enabled: enablePasswordAuth,
+      disableSignUp,
       // A password account signs in only with a verified email. Sign-up
       // answers without a session and sends the verification mail; a sign-in
       // with an unverified email answers 403 and sends it again.
@@ -658,14 +686,19 @@ export function getAuth(config: AuthConfig): Auth {
       // The reset routes do not check `enabled`, and a reset gives a password
       // also to a user without one, so reset is off with password sign-in.
       sendResetPassword: enablePasswordAuth
-        ? async ({ user, token }) => {
-            const link = `${linkBaseURL}/reset-password?token=${encodeURIComponent(token)}`;
-            await sendEmail("password reset", {
-              to: user.email,
-              subject: "Reset your RefRef password",
-              html: await renderPasswordResetEmail(link),
-              link,
-            });
+        ? async ({ user, token, url }) => {
+            const callback = new URL(url).searchParams.get("callbackURL");
+            const target = callback ? checkedResetReturn(callback, returns, linkBaseURL) : `${linkBaseURL}/reset-password`;
+            if (!target) throw new APIError("BAD_REQUEST", { message: "Invalid reset destination." });
+            const reset = new URL(target);
+            // The UI's authAppReturnPath accepts Auth pages as local paths.
+            // Passing the absolute Auth URL would wrap it as a Console return.
+            const next = reset.searchParams.get("redirectTo");
+            if (next?.startsWith(`${linkBaseURL}/`))
+              reset.searchParams.set("redirectTo", next.slice(linkBaseURL.length));
+            reset.searchParams.set("token", token);
+            const link = reset.href;
+            enqueue("password reset", user.email, "Reset your RefRef password", link, renderPasswordResetEmail);
           }
         : undefined,
     },
@@ -689,14 +722,18 @@ export function getAuth(config: AuthConfig): Auth {
         const link = new URL(`${linkBaseURL}/verify-email`);
         link.searchParams.set("token", token);
         const callbackURL = new URL(url).searchParams.get("callbackURL");
-        if (callbackURL) link.searchParams.set("callbackURL", callbackURL);
-        const href = link.toString();
-        await sendEmail("email verification", {
-          to: user.email,
-          subject: "Confirm your email address for RefRef",
-          html: await renderEmailVerificationEmail(href),
-          link: href,
-        });
+        if (callbackURL && callbackURL !== "/") {
+          const checked = checkedCallback(callbackURL, returns, linkBaseURL);
+          if (!checked) throw new APIError("BAD_REQUEST", { message: "Invalid verification destination." });
+          link.searchParams.set("callbackURL", checked);
+        }
+        enqueue(
+          "email verification",
+          user.email,
+          "Confirm your email address for RefRef",
+          link.toString(),
+          renderEmailVerificationEmail,
+        );
       },
     },
     // Better Auth limits only in production. The counts are in the
@@ -707,6 +744,7 @@ export function getAuth(config: AuthConfig): Auth {
       storage: "database",
       customRules: {
         "/send-verification-email": { window: 60, max: 1 },
+        "/sign-in/magic-link": { window: 60, max: 1 },
         // Each page of each app reads the session: no count for it.
         "/get-session": false,
       },
@@ -721,6 +759,7 @@ export function getAuth(config: AuthConfig): Auth {
     // not to the error page of core.
     onAPIError: { errorURL: `${linkBaseURL}/callback` },
     advanced: {
+      backgroundTasks: { handler },
       database: { generateId: generateBetterAuthId },
       defaultCookieAttributes:
         cookieSameSite === "none"
@@ -741,6 +780,7 @@ export function getAuth(config: AuthConfig): Auth {
         // Sign-up verifies the email, so the invited address is proven
         // before it joins.
         requireEmailVerificationOnInvitation: true,
+        invitationExpiresIn: 48 * 60 * 60,
         // The slug names the Workspace in no URL, and it does not change
         // after creation.
         organizationHooks: {
@@ -764,11 +804,10 @@ export function getAuth(config: AuthConfig): Auth {
           afterRemoveMember: async ({ member, organization }) => {
             try {
               await memberGone(member.userId, organization.id);
-            } catch (error) {
+            } catch {
               logger?.error("Failed to clean up after a member removal", {
                 userId: member.userId,
                 workspaceId: organization.id,
-                error,
               });
             }
           },
@@ -809,24 +848,48 @@ export function getAuth(config: AuthConfig): Auth {
           // page of the auth app fills in the email from the link and locks it.
           const inviteLink = `${linkBaseURL}/accept-invitation/${id}?email=${encodeURIComponent(email)}`;
           const workspaceName = mailName(organization.name);
-          await sendEmail("invitation", {
-            to: email,
-            subject: `Join ${workspaceName} on RefRef`,
-            html: await renderInvitationEmail({
+          enqueue("invitation", email, `Join ${workspaceName} on RefRef`, inviteLink, () =>
+            renderInvitationEmail({
               workspaceName,
               role,
               inviterName: mailName(inviter.user.name),
               inviterEmail: inviter.user.email,
               inviteLink,
             }),
-            link: inviteLink,
-          });
+          );
         },
       }),
       apiKey(apiKeyConfigurations),
+      ...(enableMagicLinkAuth ? [magicLink({
+        disableSignUp,
+        storeToken: "hashed",
+        // Verification and consumption remain atomic in Better Auth. Never
+        // put the one-time token in application logs or a client-side route.
+        async sendMagicLink({ email, url }) {
+          const link = new URL(url);
+          if (link.searchParams.get("callbackURL") === "/")
+            link.searchParams.set("callbackURL", `${linkBaseURL}/callback`);
+          enqueue("magic link", email, "Sign in to RefRef", link.href, renderMagicLinkEmail);
+        },
+      })] : []),
     ],
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        const query = ctx.request ? new URL(ctx.request.url).searchParams : undefined;
+        for (const key of ["callbackURL", "newUserCallbackURL", "errorCallbackURL", "redirectTo"] as const) {
+          const body: unknown = ctx.body;
+          const value = typeof body === "object" && body && Object.hasOwn(body, key)
+            ? (body as Record<string, unknown>)[key] : undefined;
+          const params = query?.getAll(key) ?? [];
+          if (params.length + Number(value !== undefined) > 1)
+            throw new APIError("BAD_REQUEST", { message: "Duplicate callback destination." });
+          if (value === undefined && !params.length) continue;
+          const target = value === undefined ? params[0] : value;
+          const reset = (ctx.path === "/request-password-reset" && key === "redirectTo") ||
+            (ctx.path.startsWith("/reset-password/") && key === "callbackURL");
+          if (!(reset ? checkedResetReturn(target, returns, linkBaseURL) : checkedCallback(target, returns, linkBaseURL)))
+            throw new APIError("BAD_REQUEST", { message: "Invalid callback destination." });
+        }
         // Each Console page load lists the Workspaces of the session, so the
         // list also repairs a signed-in user without a Workspace, such as
         // after a failed repair at sign-in.
@@ -857,6 +920,10 @@ export function getAuth(config: AuthConfig): Auth {
     databaseHooks: {
       user: {
         create: {
+          before: async () => {
+            if (disableSignUp)
+              throw new APIError("FORBIDDEN", { message: "Registration is closed." });
+          },
           after: async (user) => {
             // Better Auth runs this hook after the user row commits. A failure
             // fails the sign-up; the next session creation repairs the user.
@@ -865,7 +932,7 @@ export function getAuth(config: AuthConfig): Auth {
             } catch (error) {
               logger?.error(
                 "Failed to create a personal Workspace at sign-up",
-                { userId: user.id, error },
+                { userId: user.id },
               );
               throw error;
             }
@@ -899,6 +966,7 @@ export function getAuth(config: AuthConfig): Auth {
     },
   }) as unknown as BetterAuthInstance<RefRefAuthOptions>;
   const auth: Auth = Object.assign(instance, {
+    drainMail,
     leaveWorkspace,
   });
   return auth;

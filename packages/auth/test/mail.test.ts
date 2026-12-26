@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { logEmailSender, mailName } from "../src/mail.js";
+import {
+  renderEmailVerificationEmail,
+  renderInvitationEmail,
+  renderMagicLinkEmail,
+  renderPasswordResetEmail,
+} from "@refref/email-templates";
+import { mailName } from "../src/mail.js";
 
 describe("mailName", () => {
   it("removes line breaks and control characters, and joins spaces", () => {
@@ -15,29 +21,18 @@ describe("mailName", () => {
   });
 });
 
-describe("logEmailSender", () => {
-  it("logs the recipient, the subject, and the link, and not the HTML", async () => {
-    const logs: { message: string; meta?: Record<string, unknown> }[] = [];
-    const send = logEmailSender({
-      info: (message, meta) => logs.push({ message, meta }),
-    });
-
-    await send("password reset", {
-      to: "user@example.com",
-      subject: "Reset your RefRef password",
-      html: "<p>The rendered email</p>",
-      link: "https://auth.example.com/reset-password?token=abc",
-    });
-
-    expect(logs).toEqual([
-      {
-        message: "Email not sent (password reset): open its link from this log",
-        meta: {
-          to: "user@example.com",
-          subject: "Reset your RefRef password",
-          link: "https://auth.example.com/reset-password?token=abc",
-        },
-      },
-    ]);
+describe("authentication mail privacy", () => {
+  const link = "https://auth.example.test/action?token=private&callbackURL=%2F";
+  it.each([
+    ["verification", renderEmailVerificationEmail],
+    ["reset", renderPasswordResetEmail],
+    ["magic", renderMagicLinkEmail],
+    ["invitation", (inviteLink: string) => renderInvitationEmail({
+      inviteLink, workspaceName: "Team", role: "member",
+    })],
+  ] as const)("keeps the escaped %s action without passive remote resources", async (_, render) => {
+    const html = await render(link);
+    expect(html).toContain(`href="${link.replaceAll("&", "&amp;")}"`);
+    expect(html).not.toMatch(/<(?:img|link|script|iframe|source)\b[^>]*(?:src|href)=|url\s*\(|@import/i);
   });
 });

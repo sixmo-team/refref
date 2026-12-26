@@ -35,6 +35,7 @@ import { RESET_LINK_SENT_STORAGE_KEY } from "@refref/ui/components/auth/reset-li
 export type ForgotPasswordProps = {
   /** Local change: replaces the default card header. */
   cardHeader?: ReactNode;
+  resetRedirect?: string;
   className?: string;
 };
 
@@ -49,7 +50,7 @@ export type ForgotPasswordProps = {
  * @param className - Optional additional CSS class names applied to the card
  * @returns The forgot-password form UI as a JSX element
  */
-export function ForgotPassword({ cardHeader, className }: ForgotPasswordProps) {
+export function ForgotPassword({ cardHeader, className, resetRedirect }: ForgotPasswordProps) {
   const {
     authClient,
     baseURL,
@@ -79,7 +80,7 @@ export function ForgotPassword({ cardHeader, className }: ForgotPasswordProps) {
     onSubmit: async ({ value }) =>
       await requestPasswordReset({
         email: value.email,
-        redirectTo: getViewURL(
+        redirectTo: resetRedirect ?? getViewURL(
           baseURL,
           basePaths.auth,
           viewPaths.auth.resetPassword,

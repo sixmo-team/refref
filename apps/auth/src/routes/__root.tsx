@@ -50,7 +50,10 @@ function RootLayout() {
   // the auth app returns through the callback page, which checks it.
   const navigate = useCallback(
     ({ to, replace }: { to: string; replace?: boolean }) =>
-      void router.navigate({ href: authAppHref(to, window.location), replace }),
+      void router.navigate({
+        href: authAppHref(to, window.location),
+        replace: window.location.pathname === "/reset-password" || replace,
+      }),
     [router],
   );
   return (

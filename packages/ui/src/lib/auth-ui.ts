@@ -9,11 +9,7 @@ import type { OrganizationPluginOptions } from "@better-auth-ui/core/plugins/org
 import { Google } from "@better-auth-ui/react";
 import type { AuthAppConfig } from "@refref/types";
 
-/**
- * The social sign-in providers that the pages offer. The list is fixed;
- * core enforces its own `ENABLED_SOCIAL_AUTH`, so a core without Google
- * refuses the button.
- */
+/** Available providers. Each installation enables its own subset. */
 export const socialSignInProviders = [
   { provider: "google", name: getProviderName("google"), icon: Google },
 ] as const;
@@ -179,7 +175,9 @@ export function authUIOptions(
       minPasswordLength: minLength,
       maxPasswordLength: maxLength,
     },
-    socialProviders: socialSignInProviders.map(({ provider }) => provider),
+    socialProviders: signInMethods.google
+      ? socialSignInProviders.map(({ provider }) => provider)
+      : [],
     localization: authLocalization,
   } satisfies Omit<AuthConfigOptions, "authClient">;
 }

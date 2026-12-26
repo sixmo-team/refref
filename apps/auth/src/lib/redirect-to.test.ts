@@ -139,30 +139,24 @@ describe("callback path", () => {
 });
 
 describe("email verification pages", () => {
-  it("opens only a callback page of the auth app after a verification", () => {
-    for (const page of [
-      "/callback?redirectTo=abc",
-      "/accept-invitation/inv_abc?email=a%40b.test",
-    ])
-      expect(verifiedCallback(`${authApp}${page}`, authApp)).toBe(
-        `${authApp}${page}`,
-      );
-    // A sign-in page sends a relative callback URL.
-    expect(verifiedCallback("/callback?redirectTo=abc", authApp)).toBe(
-      `${authApp}/callback?redirectTo=abc`,
-    );
-    for (const value of [
-      undefined,
-      "/",
-      "//evil.test/callback",
-      "/sign-out",
-      `${app}/callback`,
-      `${authApp}/sign-out`,
-      "not a url",
-    ])
-      expect(verifiedCallback(value, authApp)).toBeUndefined();
+  it("opens checked return and invitation pages after verification", () => {
+    const page = callbackPath(`${app}/orders?one=1&two=2#detail`);
+    for (const path of [page, "/accept-invitation/inv_abc?email=a%40b.test"]) {
+      expect(verifiedCallback(path, authApp, config)).toBe(`${authApp}${path}`);
+      expect(verifiedCallback(`${authApp}${path}`, authApp, config)).toBe(`${authApp}${path}`);
+    }
+    expect(verifiedCallback(`${app}/next`, authApp, config)).toBe(`${app}/next`);
+    for (const value of [undefined, "/", "//evil.test/callback", "/sign-out", `${authApp}/sign-out`,
+      "not a url", "/callback?redirectTo=abc", callbackPath("https://evil.test")])
+      expect(verifiedCallback(value, authApp, config)).toBeUndefined();
   });
 
+  it("does not leak reset credentials, errors or duplicate returns through a navigation", () => {
+    const current = { pathname: "/reset-password", search: "?token=secret&error=x&redirectTo=dest&email=a" };
+    expect(authAppHref("/sign-in", current)).toBe("/sign-in?redirectTo=dest&email=a");
+    expect(authAppHref("/callback", current)).toBe(callbackPath("dest"));
+    expect(authAppHref("/forgot-password", { ...current, search: current.search + "&redirectTo=y" })).toBe("/forgot-password");
+  });
   it("sends a destination outside the auth app through the callback page", () => {
     const current = { pathname: "/sign-in", search: "" };
     const to = `${app}/acme-demo`;
@@ -172,7 +166,7 @@ describe("email verification pages", () => {
     );
   });
 
-  it("keeps the query of the current page on a page without one", () => {
+  it("keeps only the return and email hint on a sign-up link", () => {
     const current = { pathname: "/sign-in", search: "?redirectTo=x&email=e" };
     expect(authAppHref("/sign-up", current)).toBe(
       "/sign-up?redirectTo=x&email=e",

@@ -22,6 +22,23 @@ function parseError(source: NodeJS.ProcessEnv) {
 }
 
 describe("API environment", () => {
+  it("methodMatrix: accepts magic-only but not an empty or invalid selection", () => {
+    const env = { DATABASE_URL: databaseUrl, ENABLE_PASSWORD_AUTH: "false" };
+    expect(parseEnv({ ...env, ENABLE_MAGIC_LINK_AUTH: "true" })).toMatchObject({
+      ENABLE_PASSWORD_AUTH: false, ENABLE_MAGIC_LINK_AUTH: true, ENABLED_SOCIAL_AUTH: [],
+    });
+    expect(() => parseEnv(env)).toThrow("ENABLE_PASSWORD_AUTH");
+    expect(() => parseEnv({ ...env, ENABLE_MAGIC_LINK_AUTH: "1" })).toThrow("ENABLE_MAGIC_LINK_AUTH");
+    expect(() => parseEnv({ ...env, ENABLED_SOCIAL_AUTH: "google", GOOGLE_CLIENT_ID: "  ", GOOGLE_CLIENT_SECRET: "unused" }))
+      .toThrow("GOOGLE_CLIENT_ID");
+  });
+  it("rejects incomplete or overlapping classic origins", () => {
+    const env = { ...production, PARTNER_ORIGIN: "https://partner.test",
+      CLASSIC_API_ORIGIN: "https://classic-api.test", CLASSIC_REFER_ORIGIN: "https://classic-refer.test" };
+    expect(parseEnv(env).CLASSIC_REFER_ORIGIN).toBe(env.CLASSIC_REFER_ORIGIN);
+    for (const value of ["", env.CLASSIC_API_ORIGIN, env.PARTNER_ORIGIN, "https://classic.test/r", "http://classic.test"])
+      expect(() => parseEnv({ ...env, CLASSIC_REFER_ORIGIN: value })).toThrow();
+  });
   it("applies the local defaults outside production", () => {
     expect(parseEnv({ DATABASE_URL: databaseUrl, PORT: "" })).toEqual({
       NODE_ENV: "development",
@@ -32,12 +49,15 @@ describe("API environment", () => {
       APP_URL: "http://localhost:3000",
       REFERRAL_HOST_URL: "http://localhost:3002",
       TRUST_PROXY: false,
+      WEBHOOK_ALLOWED_ORIGINS: [],
       WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
       CORE_URL: "http://localhost:3004",
       AUTH_APP_URL: "http://localhost:3006",
       TRUSTED_ORIGINS: ["http://localhost:3000", "http://localhost:3006"],
       AUTH_COOKIE_SAME_SITE: "lax",
       ENABLE_PASSWORD_AUTH: true,
+      ENABLE_MAGIC_LINK_AUTH: false,
+      DISABLE_SIGN_UP: false,
       ENABLED_SOCIAL_AUTH: [],
     });
   });
@@ -71,6 +91,7 @@ describe("API environment", () => {
           " https://console.example.test, https://docs.example.test ,",
         AUTH_COOKIE_SAME_SITE: "none",
         ENABLE_PASSWORD_AUTH: "false",
+        DISABLE_SIGN_UP: "true",
         ENABLED_SOCIAL_AUTH: "google",
         GOOGLE_CLIENT_ID: "google-id",
         GOOGLE_CLIENT_SECRET: "google-secret",
@@ -82,6 +103,8 @@ describe("API environment", () => {
       ],
       AUTH_COOKIE_SAME_SITE: "none",
       ENABLE_PASSWORD_AUTH: false,
+      ENABLE_MAGIC_LINK_AUTH: false,
+      DISABLE_SIGN_UP: true,
       ENABLED_SOCIAL_AUTH: ["google"],
     });
   });

@@ -10,7 +10,7 @@ The shared [Better Auth](https://www.better-auth.com) configuration of core (`ap
 | `authEnvSchema(production)`              | The Zod schema of the auth environment variables. Core and `apps/api` join it to their own variables. |
 | `authConfigFromEnv(env, runtime)`        | Makes the `getAuth` configuration from the parsed variables, the database, and the logger.            |
 | `apiKeyEnvironment(configId)`            | The Project environment (`sandbox` or `live`) of an API key.                                          |
-| `EmailSender`, `Email`, `logEmailSender` | The email boundary. See [Email](#email).                                                              |
+| `EmailSender`, `Email`                   | The email boundary. See [Email](#email).                                                              |
 
 The instance has:
 
@@ -42,30 +42,19 @@ In production, each URL must be an `https://` origin and has no default.
 
 Better Auth sends three emails: email verification, password reset, and Workspace invitation. `@refref/email-templates` renders them. Each email goes to an `EmailSender` with the recipient, the subject, the HTML, and the action link.
 
-The default sender, `logEmailSender`, sends nothing. It writes the recipient, the subject, and the link to the server log, so that you can open the link during development. The link signs in or acts for the recipient, so do not use the default where other people can read the log.
-
-To send real email, give `getAuth` your own sender:
+`getAuth` and `authConfigFromEnv` require a sender. [Core](../../apps/core/README.md#email) selects one private route. A trusted integrator can instead pass an `EmailSender` directly. Reject failed deliveries and never log message content, action URLs, recipients or provider diagnostics.
 
 ```ts
-import { authConfigFromEnv, getAuth, type EmailSender } from "@refref/auth";
-
-const sendEmail: EmailSender = async (kind, { to, subject, html }) => {
-  // Send `html` to `to` with your mail provider. Throw when it fails.
-};
-
-const auth = getAuth({
-  ...authConfigFromEnv(env, { db, schema, logger }),
-  sendEmail,
-});
+const auth = getAuth(authConfigFromEnv(env, { db, schema, logger, sendEmail }));
 ```
 
-Better Auth catches a sender error and still answers with success, so log failures in your sender.
+A successful account request does not guarantee delivery. Rendering and delivery run in the background. Stop accepting requests, then `await auth.drainMail()` before closing the database. Tests must also drain before reading their private receiver.
 
 ## Tests
 
 `test/workspace-slug.test.ts` and `test/mail.test.ts` are unit tests. `test/api-keys.integration.test.ts` runs Better Auth on PostgreSQL. All of them run with `test:db`, which needs `TEST_DATABASE_URL` and the built workspace dependencies:
 
 ```bash
-TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/refref_test \
-  pnpm turbo run test:db --filter=@refref/auth
+# Only in the isolated runner described in packages/coredb/README.md
+pnpm turbo run test:db --filter=@refref/auth
 ```

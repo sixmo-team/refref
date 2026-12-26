@@ -17,7 +17,7 @@ function VerifyEmail() {
   );
   // A token works once: a change of email address fails the second time.
   const sent = useRef(false);
-  const next = verifiedCallback(callbackURL, window.location.origin);
+  const next = verifiedCallback(callbackURL, window.location.origin, config);
 
   useEffect(() => {
     if (!token || sent.current) return;

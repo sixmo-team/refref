@@ -8,7 +8,7 @@ export const sentEmails: Email[] = [];
  * HTML does not hold its link, as the HTML escapes it.
  */
 export const testEmailSender: EmailSender = (kind, email) => {
-  if (!email.html.includes(email.link.replaceAll("&", "&amp;")))
+  if (!email.html.includes(`href="${email.link.replaceAll("&", "&amp;")}"`))
     return Promise.reject(new Error(`The ${kind} email has no link.`));
   sentEmails.push(email);
   return Promise.resolve();
@@ -17,7 +17,7 @@ export const testEmailSender: EmailSender = (kind, email) => {
 /** The newest email to `to`. */
 export function newestEmail(to: string) {
   const email = sentEmails.filter((sent) => sent.to === to).at(-1);
-  if (!email) throw new Error(`No email to ${to}`);
+  if (!email) throw new Error("No matching email");
   return email;
 }
 

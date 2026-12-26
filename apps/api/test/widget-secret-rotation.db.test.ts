@@ -131,12 +131,11 @@ describe("Widget authentication lookup on PostgreSQL", () => {
         expect.objectContaining({
           level: 50,
           msg: "Project secret not found",
-          programId,
-          projectId,
-          workspaceId,
         }),
       ]);
       expect(logs[1]).not.toHaveProperty("event");
+      for (const id of ["unknown-program", workspaceId, projectId, programId])
+        expect(lines.join("\n")).not.toContain(id);
     } finally {
       await server.close();
     }

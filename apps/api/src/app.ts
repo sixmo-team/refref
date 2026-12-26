@@ -10,6 +10,10 @@ import {
   type RequestLimit,
 } from "@refref/utils";
 import { schema, type DBType } from "@refref/coredb";
+import {
+  webhookTransportFromEnv,
+  type WebhookTransport,
+} from "@refref/referral";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import healthRoutes from "./routes/health.js";
@@ -46,6 +50,7 @@ const v1RequestLimits: V1RequestLimits = {
 export async function buildApp(options: {
   env: ApiEnv;
   db?: DBType;
+  webhookTransport?: WebhookTransport;
   /** Tests give lower limits. */
   requestLimits?: V1RequestLimits;
 }): Promise<FastifyInstance> {
@@ -85,9 +90,12 @@ export async function buildApp(options: {
     config: authConfigFromEnv(env, {
       db,
       schema,
+      sendEmail: async () => {
+        throw new Error("API does not send email");
+      },
       logger: {
-        info: (message, meta) => app.log.info(meta ?? {}, message),
-        error: (message, meta) => app.log.error(meta ?? {}, message),
+        info: (message) => app.log.info(message),
+        error: (message, meta) => app.log.error({ error: meta?.error }, message),
       },
     }),
   });
@@ -132,9 +140,12 @@ export async function buildApp(options: {
       // The landing script's handoff exchange; the handoff is its credential.
       await fastify.register(captureRoutes);
 
-      const webhookTransport = {
-        allowPrivateTargets: env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
-      };
+      const webhookTransport =
+        options.webhookTransport ??
+        webhookTransportFromEnv(
+          env.WEBHOOK_ALLOWED_ORIGINS,
+          env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
+        );
       await fastify.register(referralIntakeRoutes);
       // The management operations.
       await fastify.register(catalogRoutes, { webhookTransport });

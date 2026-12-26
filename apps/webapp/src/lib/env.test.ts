@@ -2,6 +2,18 @@ import { describe, expect, it } from "vitest";
 import { webappConfigFromEnv } from "./env";
 
 describe("build-time configuration", () => {
+  it("keeps password sign-in on closed installations and refuses an unusable method set", () => {
+    expect(webappConfigFromEnv({ VITE_DISABLE_SIGN_UP: "true" }).signInMethods).toEqual({
+      password: true, signUp: false, google: false, magicLink: false,
+    });
+    expect(webappConfigFromEnv({ VITE_ENABLE_PASSWORD_AUTH: "false", VITE_ENABLE_MAGIC_LINK_AUTH: "true" }).signInMethods)
+      .toEqual({ password: false, magicLink: true, google: false, signUp: true });
+    expect(webappConfigFromEnv({ VITE_ENABLE_MAGIC_LINK_AUTH: "true", VITE_ENABLED_SOCIAL_AUTH: "google" }).signInMethods)
+      .toEqual({ password: true, magicLink: true, google: true, signUp: true });
+    expect(() => webappConfigFromEnv({ VITE_ENABLE_MAGIC_LINK_AUTH: "yes" })).toThrow("VITE_ENABLE_MAGIC_LINK_AUTH");
+    expect(() => webappConfigFromEnv({ VITE_ENABLE_PASSWORD_AUTH: "false" })).toThrow("sign-in method");
+    expect(() => webappConfigFromEnv({ VITE_ENABLED_SOCIAL_AUTH: "unknown" })).toThrow("VITE_ENABLED_SOCIAL_AUTH");
+  });
   it("uses the local services without build variables", () => {
     expect(webappConfigFromEnv({})).toEqual({
       coreURL: "http://localhost:3004",
@@ -9,7 +21,8 @@ describe("build-time configuration", () => {
       authAppURL: "http://localhost:3006",
       referURL: "http://localhost:3002",
       assetsURL: "http://localhost:3005",
-      signInMethods: { password: true },
+      partnerOrigin: "http://localhost:4310",
+      signInMethods: { password: true, signUp: true, google: false, magicLink: false },
     });
   });
 
@@ -34,7 +47,10 @@ describe("build-time configuration", () => {
         VITE_AUTH_APP_URL: "https://auth.example.test",
         VITE_REFER_URL: "https://refer.example.test",
         VITE_ASSETS_URL: "http://127.0.0.1:3005",
+        VITE_PARTNER_ORIGIN: "https://partner.example.test",
         VITE_ENABLE_PASSWORD_AUTH: "false",
+        VITE_ENABLED_SOCIAL_AUTH: "google",
+        VITE_DISABLE_SIGN_UP: "true",
       }),
     ).toMatchObject({
       coreURL: "https://core.example.test",
@@ -42,7 +58,8 @@ describe("build-time configuration", () => {
       authAppURL: "https://auth.example.test",
       referURL: "https://refer.example.test",
       assetsURL: "http://127.0.0.1:3005",
-      signInMethods: { password: false },
+      partnerOrigin: "https://partner.example.test",
+      signInMethods: { password: false, signUp: false, google: true, magicLink: false },
     });
   });
 
@@ -64,6 +81,7 @@ describe("build-time configuration", () => {
       "VITE_AUTH_APP_URL",
       "VITE_REFER_URL",
       "VITE_ASSETS_URL",
+      "VITE_PARTNER_ORIGIN",
     ] as const)
       expect(() => webappConfigFromEnv({ [name]: value })).toThrow(
         `${name} must be an HTTP(S) origin`,

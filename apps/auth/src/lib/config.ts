@@ -1,5 +1,6 @@
 import {
   authAppConfigSchema,
+  signInMethodsFromEnv,
   originSchema,
   type AuthAppConfig,
 } from "@refref/types";
@@ -7,7 +8,12 @@ import {
 /** The build variables of the configuration. */
 export type AuthAppEnv = Pick<
   ImportMetaEnv,
-  "VITE_APP_URL" | "VITE_TRUSTED_ORIGINS" | "VITE_ENABLE_PASSWORD_AUTH"
+  | "VITE_APP_URL"
+  | "VITE_TRUSTED_ORIGINS"
+  | "VITE_ENABLE_PASSWORD_AUTH"
+  | "VITE_ENABLE_MAGIC_LINK_AUTH"
+  | "VITE_DISABLE_SIGN_UP"
+  | "VITE_ENABLED_SOCIAL_AUTH"
 >;
 
 /** A comma-separated list. Blank entries are ignored. */
@@ -16,14 +22,6 @@ const list = (value: string) =>
     .split(",")
     .map((entry) => entry.trim())
     .filter(Boolean);
-
-/** `true` or `false`. An empty or missing value gives the fallback. */
-function flag(name: string, value: string | undefined, fallback: boolean) {
-  if (!value) return fallback;
-  if (value !== "true" && value !== "false")
-    throw new Error(`${name} must be true or false`);
-  return value === "true";
-}
 
 /** An HTTP(S) origin with no path or trailing slash, as core requires. */
 function origin(name: string, value: string) {
@@ -54,13 +52,7 @@ export function authAppConfigFromEnv(env: AuthAppEnv): AuthAppConfig {
     env.VITE_APP_URL || "http://localhost:3000",
   );
   return authAppConfigSchema.parse({
-    signInMethods: {
-      password: flag(
-        "VITE_ENABLE_PASSWORD_AUTH",
-        env.VITE_ENABLE_PASSWORD_AUTH,
-        true,
-      ),
-    },
+    signInMethods: signInMethodsFromEnv(env),
     appURL,
     // Core also trusts the auth app by default. `safeRedirectTo` never
     // accepts the auth app, so the webapp is enough.

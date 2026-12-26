@@ -2,9 +2,21 @@ import { describe, expect, it } from "vitest";
 import { authAppConfigFromEnv, coreURLFromEnv } from "./config";
 
 describe("build-time configuration", () => {
+  it("keeps password sign-in on closed installations and refuses an unusable method set", () => {
+    expect(authAppConfigFromEnv({ VITE_DISABLE_SIGN_UP: "true" }).signInMethods).toEqual({
+      password: true, signUp: false, google: false, magicLink: false,
+    });
+    expect(authAppConfigFromEnv({ VITE_ENABLE_PASSWORD_AUTH: "false", VITE_ENABLE_MAGIC_LINK_AUTH: "true" }).signInMethods)
+      .toEqual({ password: false, magicLink: true, google: false, signUp: true });
+    expect(authAppConfigFromEnv({ VITE_ENABLE_MAGIC_LINK_AUTH: "true", VITE_ENABLED_SOCIAL_AUTH: "google" }).signInMethods)
+      .toEqual({ password: true, magicLink: true, google: true, signUp: true });
+    expect(() => authAppConfigFromEnv({ VITE_ENABLE_MAGIC_LINK_AUTH: "yes" })).toThrow("VITE_ENABLE_MAGIC_LINK_AUTH");
+    expect(() => authAppConfigFromEnv({ VITE_ENABLE_PASSWORD_AUTH: "false" })).toThrow("sign-in method");
+    expect(() => authAppConfigFromEnv({ VITE_ENABLED_SOCIAL_AUTH: "unknown" })).toThrow("VITE_ENABLED_SOCIAL_AUTH");
+  });
   it("uses the defaults of core without build variables", () => {
     expect(authAppConfigFromEnv({})).toEqual({
-      signInMethods: { password: true },
+      signInMethods: { password: true, signUp: true, google: false, magicLink: false },
       appURL: "http://localhost:3000",
       trustedOrigins: ["http://localhost:3000"],
     });
@@ -27,9 +39,11 @@ describe("build-time configuration", () => {
         VITE_TRUSTED_ORIGINS:
           "https://app.example.test, https://auth.example.test,,",
         VITE_ENABLE_PASSWORD_AUTH: "false",
+        VITE_ENABLED_SOCIAL_AUTH: "google",
+        VITE_DISABLE_SIGN_UP: "true",
       }),
     ).toEqual({
-      signInMethods: { password: false },
+      signInMethods: { password: false, signUp: false, google: true, magicLink: false },
       appURL: "https://app.example.test",
       trustedOrigins: ["https://app.example.test", "https://auth.example.test"],
     });

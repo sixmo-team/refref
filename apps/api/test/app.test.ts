@@ -35,10 +35,17 @@ it("builds the Better Auth configuration of core", async () => {
     ENABLED_SOCIAL_AUTH: "google",
     GOOGLE_CLIENT_ID: "google-id",
     GOOGLE_CLIENT_SECRET: "google-secret",
+    REFREF_MAIL_FILE: "/not-mounted/mail.json",
+    REFREF_RESEND_API_KEY: "do-not-read",
   });
   const app = await buildApp({ env, db: createDb("mock-url") });
   await app.close();
   expect(getAuth).toHaveBeenCalledOnce();
+  expect(env).not.toHaveProperty("REFREF_MAIL_FILE");
+  expect(env).not.toHaveProperty("REFREF_RESEND_API_KEY");
+  await expect(getAuth.mock.calls[0]?.[0].sendEmail("verification", {
+    to: "user@example.test", subject: "private", html: "private", link: "token=private",
+  })).rejects.toEqual(new Error("API does not send email"));
   expect(getAuth.mock.calls[0]?.[0]).toMatchObject({
     baseURL: "https://core.example.test",
     linkBaseURL: "https://auth.example.test",
@@ -86,6 +93,8 @@ it("mounts no Better Auth handler", async () => {
   for (const [method, url] of [
     ["GET", "/api/auth/get-session"],
     ["POST", "/api/auth/sign-in/email"],
+    ["POST", "/api/auth/request-password-reset"],
+    ["POST", "/api/auth/send-verification-email"],
   ] as const) {
     const response = await app.inject({
       method,

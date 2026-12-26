@@ -1,7 +1,6 @@
 import Fastify, {
   type FastifyInstance,
   type FastifyPluginAsync,
-  type FastifyRequest,
 } from "fastify";
 import cors from "@fastify/cors";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -14,11 +13,15 @@ import { appsV1Prefix } from "@refref/api-contracts/apps/v1";
 import { authConfigFromEnv, getAuth, type EmailSender } from "@refref/auth";
 import { schema, type DBType } from "@refref/coredb";
 import {
+  webhookTransportFromEnv,
+  type WebhookTransport,
+} from "@refref/referral";
+import {
   coredbPlugin,
   errorServerOptions,
   errorsPlugin,
   notFoundHandler,
-  serializeRequest,
+  loggerOptions,
   type RequestLimit,
 } from "@refref/utils";
 import authRoutes from "./auth.js";
@@ -26,7 +29,7 @@ import consoleRoutes from "./console-routes.js";
 import consoleScope from "./console.js";
 import type { CoreEnv } from "./env.js";
 import healthRoutes from "./health.js";
-import { logCause } from "./log-cause.js";
+import { mailSender } from "./mail.js";
 import { startReferralWorker } from "./referral-worker.js";
 
 /** The request limit of `/apps/v1`: one user in a window of one minute. */
@@ -41,6 +44,7 @@ export async function buildApp(options: {
   env: CoreEnv;
   /** A database to use instead of a new connection to `DATABASE_URL`. */
   db?: DBType;
+  webhookTransport?: WebhookTransport;
   /**
    * The routes of the Console scope instead of the Console routes. Only
    * the guard tests give routes.
@@ -50,10 +54,7 @@ export async function buildApp(options: {
   requestLimit?: RequestLimit;
   /** Where the log lines go instead of stdout. Only tests give one. */
   logStream?: { write(line: string): void };
-  /**
-   * Sends the verification, password reset, and invitation emails. Default:
-   * each email goes to the log (`logEmailSender`).
-   */
+  /** Required only for explicit in-process test capture. */
   sendEmail?: EmailSender;
 }): Promise<FastifyInstance> {
   const { env } = options;
@@ -64,36 +65,14 @@ export async function buildApp(options: {
     db = drizzle(client, { schema });
   }
 
-  // A stack can name paths and values that a message does not, so a cause
-  // has its stack only at debug level or in development.
-  const causeStack =
-    env.NODE_ENV === "development" ||
-    env.LOG_LEVEL === "debug" ||
-    env.LOG_LEVEL === "trace";
-  const serializeCause = (cause: unknown) => logCause(cause, causeStack);
   const app = Fastify({
     ...errorServerOptions,
     // Behind a reverse proxy, the client IP comes from the forwarding
     // headers.
     trustProxy: env.TRUST_PROXY,
     logger: {
-      level: env.LOG_LEVEL,
+      ...loggerOptions(env.LOG_LEVEL),
       ...(options.logStream && { stream: options.logStream }),
-      serializers: {
-        // No log line holds a sign-in link. The query string of a
-        // verification link or an OAuth callback holds a token or a code,
-        // so the request log has the path only.
-        req: (request: FastifyRequest) => ({
-          ...serializeRequest(request),
-          host: request.host,
-          remoteAddress: request.ip,
-        }),
-        // `error` is a caught exception and `cause` the cause of a failure
-        // that a package returns. The `err` field of a request error keeps
-        // the Fastify serializer.
-        cause: serializeCause,
-        error: serializeCause,
-      },
     },
   });
 
@@ -118,23 +97,26 @@ export async function buildApp(options: {
   });
   await app.register(coredbPlugin, { db });
 
-  // One Better Auth configuration, with the core URL as its base URL and the
-  // auth app as the base of email links. `apps/api` builds it from the same
-  // variables. Its default email sender writes each email to the log.
+  // Only Core has the private mail profile. API verifies keys without it.
   const auth = getAuth(
     authConfigFromEnv(env, {
       db,
       schema,
       logger: {
-        info: (message, meta) => app.log.info(meta ?? {}, message),
-        error: (message, meta) => app.log.error(meta ?? {}, message),
+        info: (message) => app.log.info(message),
+        error: (message, meta) => app.log.error({ error: meta?.error }, message),
       },
-      sendEmail: options.sendEmail,
+      sendEmail: mailSender(env, options.sendEmail),
     }),
   );
-  const webhookTransport = {
-    allowPrivateTargets: env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
-  };
+  // Fastify runs onClose in reverse registration order, before pool shutdown.
+  app.addHook("onClose", async () => auth.drainMail());
+  const webhookTransport =
+    options.webhookTransport ??
+    webhookTransportFromEnv(
+      env.WEBHOOK_ALLOWED_ORIGINS,
+      env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
+    );
 
   await app.register(healthRoutes);
   await app.register(authRoutes, {

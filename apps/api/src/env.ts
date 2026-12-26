@@ -1,4 +1,6 @@
 import { authEnvSchema, flag } from "@refref/auth";
+import { webhookTransportFromEnv } from "@refref/referral";
+import { originSchema } from "@refref/types";
 import { logLevels } from "@refref/utils";
 import { z } from "zod";
 
@@ -31,9 +33,16 @@ function envSchema(production: boolean) {
         ),
       // The redirect service: the origin of the share links of the Widget.
       REFERRAL_HOST_URL: publicUrl("http://localhost:3002"),
+      PARTNER_ORIGIN: originSchema.optional(),
+      CLASSIC_API_ORIGIN: originSchema.optional(),
+      CLASSIC_REFER_ORIGIN: originSchema.optional(),
       // `true` when a reverse proxy is in front of the API: the client IP
       // then comes from the forwarding headers (Fastify `trustProxy`).
       TRUST_PROXY: flag("false"),
+      WEBHOOK_ALLOWED_ORIGINS: z
+        .string()
+        .optional()
+        .transform((csv) => csv?.split(",").map((s) => s.trim()) ?? []),
       // `true` lets a webhook endpoint that a Workspace API
       // key creates use an http URL or a private address, for local
       // development and tests. Never in production.
@@ -59,7 +68,21 @@ export function parseEnv(source: NodeJS.ProcessEnv): ApiEnv {
   );
   const production = values.NODE_ENV === "production";
   const result = envSchema(production).safeParse(values);
-  if (result.success) return result.data;
+  if (result.success) {
+    const { CLASSIC_API_ORIGIN: api, CLASSIC_REFER_ORIGIN: refer, PARTNER_ORIGIN: partner } = result.data;
+    if (api || refer) {
+      if (!api?.startsWith("https://") || !refer?.startsWith("https://") ||
+          !partner?.startsWith("https://") || new Set([api, refer, partner, result.data.REFERRAL_HOST_URL]).size !== 4)
+        throw new Error("Classic API and Refer require separate HTTPS origins");
+    }
+    if (production && partner && !partner.startsWith("https://"))
+      throw new Error("PARTNER_ORIGIN requires HTTPS in production");
+    webhookTransportFromEnv(
+      result.data.WEBHOOK_ALLOWED_ORIGINS,
+      result.data.WEBHOOK_ALLOW_PRIVATE_TARGETS,
+    );
+    return result.data;
+  }
   const problems = result.error.issues.map(({ path, message }) => {
     const name = String(path[0]);
     return values[name] === undefined

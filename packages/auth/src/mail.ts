@@ -10,37 +10,37 @@ export type Email = {
   link: string;
 };
 
-/**
- * Sends the email of `kind`, a short name for the logs, such as
- * "password reset". It throws when the email was not sent. Better Auth
- * catches the error and still answers with success, so a sender logs its
- * own failures.
- *
- * `authConfigFromEnv` uses `logEmailSender` unless it gets a `sendEmail`.
- * To send real email, write a sender for your mail provider and give it to
- * core's `buildApp` as `sendEmail`.
- */
+/** The sender rejects on failure. Never log the message or provider error. */
 export type EmailSender = (kind: string, email: Email) => Promise<void>;
 
-type EmailLogger = {
-  info: (message: string, meta?: Record<string, unknown>) => void;
-};
-
-/**
- * The default sender: it sends nothing and writes the recipient, the
- * subject, and the action link to the server log, so that a developer can
- * open the link. The link signs in or acts for the recipient, so use another
- * sender where other people can read the log.
- */
-export function logEmailSender(logger: EmailLogger): EmailSender {
-  return (kind, { to, subject, link }) => {
-    logger.info(`Email not sent (${kind}): open its link from this log`, {
-      to,
-      subject,
-      link,
-    });
-    return Promise.resolve();
-  };
+/** One lifetime per auth instance. Track rendering too, including sync throws. */
+export function mailTasks(send: EmailSender, report: (message: string) => void) {
+  if (typeof send !== "function") throw new Error("Email sender required");
+  const pending = new Set<Promise<void>>();
+  function handler(task: Promise<unknown>) {
+    const settled = task.then(
+      () => undefined,
+      () => report("Email delivery failed"),
+    ).finally(() => pending.delete(settled));
+    pending.add(settled);
+  }
+  function enqueue(
+    kind: string,
+    to: string,
+    subject: string,
+    link: string,
+    render: (link: string) => Promise<string>,
+  ) {
+    handler(Promise.resolve().then(async () => {
+      const html = await render(link);
+      await send(kind, { to, subject, html, link });
+    }));
+  }
+  async function drainMail() {
+    // A Better Auth task can enqueue another task while we drain.
+    while (pending.size) await Promise.all(pending);
+  }
+  return { handler, enqueue, drainMail };
 }
 
 /**

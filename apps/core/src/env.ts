@@ -1,6 +1,8 @@
 import { authEnvSchema, flag } from "@refref/auth";
+import { webhookTransportFromEnv } from "@refref/referral";
 import { logLevels } from "@refref/utils";
 import { z } from "zod";
+import { readMailProfile, type MailConfig } from "./mail.js";
 
 /**
  * Every environment variable that the core process reads: the variables of
@@ -30,6 +32,10 @@ function envSchema(production: boolean) {
       // `true` when a reverse proxy is in front of core: the client IP then
       // comes from the forwarding headers (Fastify `trustProxy`).
       TRUST_PROXY: flag("false"),
+      WEBHOOK_ALLOWED_ORIGINS: z
+        .string()
+        .optional()
+        .transform((csv) => csv?.split(",").map((s) => s.trim()) ?? []),
       // `true` lets webhooks go to http URLs and private addresses, for
       // local development and tests. Never in production.
       WEBHOOK_ALLOW_PRIVATE_TARGETS: flag("false").refine(
@@ -40,7 +46,9 @@ function envSchema(production: boolean) {
     .and(authEnvSchema(production));
 }
 
-export type CoreEnv = z.infer<ReturnType<typeof envSchema>>;
+export type CoreEnv = z.infer<ReturnType<typeof envSchema>> & {
+  mail: MailConfig;
+};
 
 /**
  * Parses the core environment once at startup. An empty value counts as
@@ -48,12 +56,23 @@ export type CoreEnv = z.infer<ReturnType<typeof envSchema>>;
  * shows no value.
  */
 export function parseEnv(source: NodeJS.ProcessEnv): CoreEnv {
+  return { ...parseLocalSetupEnv(source), mail: readMailProfile(source) };
+}
+
+/** For one-shot bootstrap/demo only. This cannot start an HTTP server. */
+export function parseLocalSetupEnv(source: NodeJS.ProcessEnv) {
   const values = Object.fromEntries(
     Object.entries(source).filter(([, value]) => value !== ""),
   );
   const production = values.NODE_ENV === "production";
   const result = envSchema(production).safeParse(values);
-  if (result.success) return result.data;
+  if (result.success) {
+    webhookTransportFromEnv(
+      result.data.WEBHOOK_ALLOWED_ORIGINS,
+      result.data.WEBHOOK_ALLOW_PRIVATE_TARGETS,
+    );
+    return result.data;
+  }
   const problems = result.error.issues.map(({ path, message }) => {
     const name = String(path[0]);
     return values[name] === undefined

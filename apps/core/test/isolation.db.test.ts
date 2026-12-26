@@ -1,7 +1,7 @@
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { z } from "zod";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   appsV1Prefix,
   consoleContracts,
@@ -22,6 +22,7 @@ import {
   seedTenantFacts,
   type TenantProjectFacts,
 } from "../../../packages/referral/test/tenant-facts.js";
+import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 import { consoleRequest, consoleRouteTable } from "./console-route-table.js";
@@ -101,13 +102,29 @@ async function setActive(session: Session, workspaceId: string) {
   expect(active.statusCode, active.body).toBe(200);
 }
 
+const isolatedTransport = {
+  allowPrivateTargets: false,
+  allowedOrigins: new Set([
+    "https://isolation.example.com",
+    "https://scoped.example.test",
+    "https://role.example.test",
+    "https://p1.example.com",
+    "https://p2.example.com",
+    "https://p3.example.com",
+  ]),
+  resolve: vi.fn(async () => ["93.184.216.34"]),
+  send: vi.fn(async () => 204),
+};
 beforeAll(async () => {
   cluster = await startPostgres();
   sql = await migratedDatabase(cluster, "console");
   db = drizzle(sql, { schema });
   world = await createTenantWorld(sql);
   app = await buildApp({
+    webhookTransport: isolatedTransport,
+    sendEmail: testEmailSender,
     env: parseEnv({
+      REFREF_MAIL_TRANSPORT: "capture",
       NODE_ENV: "test",
       LOG_LEVEL: "silent",
       DATABASE_URL: "postgres://core-db@127.0.0.1:9/unused",
@@ -532,9 +549,21 @@ describe("Console isolation on PostgreSQL", () => {
         entry.request(ids[other], ids[own]),
       );
       expect(refusal(response)).toEqual(notFound);
+      expect(isolatedTransport.resolve).not.toHaveBeenCalled();
+      expect(isolatedTransport.send).not.toHaveBeenCalled();
       expect(await tableChecksums(sql)).toEqual(before);
     },
   );
+
+  it("only sends the owner's signed sample to its own endpoint", async () => {
+    const response = await call(users.ownerA, "webhooks.sendTest", ids.p1.projectId, {
+      endpointId: ids.p1.webhookEndpointId,
+      eventType: "reward.earned",
+    });
+    expect(response.statusCode).toBe(200);
+    expect(isolatedTransport.resolve).toHaveBeenCalledExactlyOnceWith("p1.example.com");
+    expect(isolatedTransport.send).toHaveBeenCalledTimes(1);
+  });
 
   it.each(cases(lists))(
     "returns no records for $label",

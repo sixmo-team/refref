@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { schema, type DBType } from "@refref/coredb";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
 import { migratedDatabase } from "../../../packages/coredb/test/tenant-world.js";
+import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 
@@ -23,6 +24,7 @@ beforeAll(async () => {
     schema,
   });
   const env = parseEnv({
+    REFREF_MAIL_TRANSPORT: "capture",
     NODE_ENV: "test",
     LOG_LEVEL: "silent",
     DATABASE_URL: "postgres://core-db@127.0.0.1:9/unused",
@@ -30,8 +32,10 @@ beforeAll(async () => {
     APP_URL: "http://app.test",
     AUTH_APP_URL: "http://auth.test",
     REFERRAL_WORKER_ENABLED: "false",
+    ENABLE_MAGIC_LINK_AUTH: "true",
   });
-  instances = await Promise.all([buildApp({ env, db }), buildApp({ env, db })]);
+  const options = { env, db, sendEmail: testEmailSender };
+  instances = await Promise.all([buildApp(options), buildApp(options)]);
 }, 60_000);
 afterAll(async () => {
   await Promise.all(instances.map((instance) => instance.close()));
@@ -51,6 +55,18 @@ const signIn = (index: number, remoteAddress: string) => {
 };
 
 describe("Better Auth rate limit", () => {
+  it("methodMatrix: shares magic link delivery limits across Core instances", async () => {
+    const request = (index: number, remoteAddress: string) => instances[index]!.inject({
+      method: "POST", remoteAddress, url: "/api/auth/sign-in/magic-link",
+      headers: { origin: "http://auth.test" },
+      payload: { email: "login@example.test", callbackURL: "http://app.test" },
+    });
+    expect((await request(0, "198.51.100.10")).statusCode).toBe(200);
+    const limited = await request(1, "198.51.100.10");
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    expect((await request(1, "198.51.100.11")).statusCode).toBe(200);
+  });
   it("shares the sign-in count of a client IP between instances", async () => {
     // Better Auth allows 3 sign-in requests in 10 seconds for each client IP.
     for (const index of [0, 1, 0])

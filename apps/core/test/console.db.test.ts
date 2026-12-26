@@ -16,6 +16,7 @@ import {
   type TenantWorld,
 } from "../../../packages/coredb/test/tenant-world.js";
 import type { RequestLimit } from "@refref/utils";
+import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 import { requestId } from "./console-route-table.js";
@@ -65,7 +66,9 @@ const coreApp = (
   requestLimit?: RequestLimit,
 ) =>
   buildApp({
+    sendEmail: testEmailSender,
     env: parseEnv({
+      REFREF_MAIL_TRANSPORT: "capture",
       NODE_ENV: "test",
       LOG_LEVEL: "silent",
       DATABASE_URL: "postgres://core-db@127.0.0.1:9/unused",
@@ -290,15 +293,13 @@ describe("Better Auth through core", () => {
         `/api/auth/verify-email?token=verify-token-4711&callbackURL=${encodeURIComponent(`${appOrigin}/`)}`,
         "/api/auth/callback/google?code=oauth-code-4711&state=oauth-state-4711",
         `${probe(world.workspaceA)}?token=console-token-4711`,
+        "/unknown/canary-path-4711",
       ])
         await logged.inject({ method: "GET", url });
       const log = lines.join("");
-      for (const path of [
-        "/api/auth/verify-email",
-        "/api/auth/callback/google",
-        probe(world.workspaceA),
-      ])
-        expect(log).toContain(`"url":"${path}"`);
+      expect(log).toContain('"method":"GET"');
+      expect(log).toContain('"route":"/apps/v1/workspaces/:workspaceId/probe"');
+      expect(log).not.toContain(probe(world.workspaceA));
       expect(log).not.toContain("4711");
     } finally {
       await logged.close();

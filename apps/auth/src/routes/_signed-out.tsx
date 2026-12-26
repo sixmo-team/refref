@@ -1,5 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { authClient } from "../lib/auth-client";
+import { checkedCallback } from "@refref/types";
 
 /** The sign-in pages of a sign-in method that the build can turn off. */
 const requiredMethod: Partial<Record<string, "password">> = {
@@ -13,7 +14,7 @@ const requiredMethod: Partial<Record<string, "password">> = {
  * callback page checks it. `email` is an email that sign-in and sign-up fill
  * in; it stays in the auth app. A page of a sign-in method that the build
  * turns off opens sign-in. A signed-in user goes to
- * the webapp root.
+ * the checked return page, falling back to the webapp root.
  */
 export const Route = createFileRoute("/_signed-out")({
   validateSearch: (search): { redirectTo?: string; email?: string } => ({
@@ -23,7 +24,8 @@ export const Route = createFileRoute("/_signed-out")({
   }),
   beforeLoad: async ({ context, location, search }) => {
     const method = requiredMethod[location.pathname.replace(/\/$/, "")];
-    if (method && !context.config.signInMethods[method])
+    if (method && (!context.config.signInMethods[method] ||
+      (location.pathname.replace(/\/$/, "") === "/sign-up" && !context.config.signInMethods.signUp)))
       redirect({
         to: "/sign-in",
         search: { redirectTo: search.redirectTo, email: search.email },
@@ -32,6 +34,10 @@ export const Route = createFileRoute("/_signed-out")({
       });
     const { data } = await authClient.getSession();
     if (data)
-      redirect({ href: context.config.appURL, replace: true, throw: true });
+      redirect({
+        href: checkedCallback(search.redirectTo, context.config, window.location.origin) ?? context.config.appURL,
+        replace: true,
+        throw: true,
+      });
   },
 });

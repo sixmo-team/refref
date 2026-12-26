@@ -69,6 +69,7 @@ const catalogServices = vi.hoisted((): Record<string, string> => ({
 vi.mock("@refref/referral", async (importOriginal) => {
   const original = await importOriginal<typeof import("@refref/referral")>();
   return {
+    webhookTransportFromEnv: original.webhookTransportFromEnv,
     environmentMismatch: original.environmentMismatch,
     catalogOperations: original.catalogOperations.filter(
       (operation) => operation.name in catalogServices,
@@ -140,13 +141,16 @@ describe("canonical referral intake boundary", () => {
       config: authConfigFromEnv(silentProductionEnv, {
         db,
         schema,
+        sendEmail: async () => {
+          throw new Error("API does not send email");
+        },
         logger: { info: () => undefined, error: () => undefined },
       }),
     });
     await app.register(referralIntakeRoutes, { prefix: "/v1" });
     await app.register(catalogRoutes, {
       prefix: "/v1",
-      webhookTransport: { allowPrivateTargets: false },
+      webhookTransport: { allowPrivateTargets: false, allowedOrigins: new Set<string>(["https://hooks.example.com"]) },
     });
   });
 
@@ -295,7 +299,7 @@ describe("canonical referral intake boundary", () => {
         environment: "live",
       },
       payload,
-      { allowPrivateTargets: false },
+      { allowPrivateTargets: false, allowedOrigins: new Set<string>(["https://hooks.example.com"]) },
     );
   });
 

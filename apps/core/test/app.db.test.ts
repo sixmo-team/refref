@@ -13,6 +13,7 @@ import {
   vi,
 } from "vitest";
 import { appsV1Prefix } from "@refref/api-contracts/apps/v1";
+import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 import { requestId } from "./console-route-table.js";
@@ -26,6 +27,7 @@ vi.mock("../src/referral-worker.js", () => ({ startReferralWorker }));
 const appOrigin = "http://app.test";
 const foreignOrigin = "https://foreign.example.test";
 const testEnv = {
+  REFREF_MAIL_TRANSPORT: "capture",
   NODE_ENV: "test",
   LOG_LEVEL: "silent",
   DATABASE_URL: "postgres://core-unit@127.0.0.1:9/unused",
@@ -46,6 +48,7 @@ beforeAll(async () => {
   db = drizzle(await migratedDatabase(cluster, "app"), { schema });
   app = await buildApp({
     db,
+    sendEmail: testEmailSender,
     env: parseEnv(testEnv),
     consoleRoutes: async (scope) => {
       scope.get("/workspaces/:workspaceId/probe", async () => ({ ok: true }));
@@ -147,6 +150,7 @@ describe("client IP (TRUST_PROXY)", () => {
     async ({ trustProxy, ip }) => {
       const instance = await buildApp({
         db,
+        sendEmail: testEmailSender,
         env: parseEnv({ ...testEnv, TRUST_PROXY: trustProxy }),
       });
       instance.get("/ip-probe", async (request) => ({ ip: request.ip }));
@@ -239,6 +243,7 @@ describe("referral worker", () => {
     async ({ flag, runs }) => {
       const instance = await buildApp({
         db,
+        sendEmail: testEmailSender,
         env: parseEnv({ ...testEnv, REFERRAL_WORKER_ENABLED: flag }),
       });
       expect(startReferralWorker).not.toHaveBeenCalled();
@@ -257,7 +262,7 @@ describe("referral worker", () => {
           finishPass = done;
         }),
     );
-    const instance = await buildApp({ db, env: parseEnv(testEnv) });
+    const instance = await buildApp({ db, env: parseEnv(testEnv), sendEmail: testEmailSender });
     await instance.ready();
     let closed = false;
     const closing = instance.close().then(() => {
@@ -280,6 +285,7 @@ describe("cause log", () => {
     const lines: string[] = [];
     const instance = await buildApp({
       db,
+      sendEmail: testEmailSender,
       env: parseEnv({
         ...testEnv,
         LOG_LEVEL: logLevel,
@@ -303,25 +309,12 @@ describe("cause log", () => {
     return JSON.parse(line ?? "{}") as Record<string, unknown>;
   };
 
-  it("logs the class and redacted message of the cause, without its stack", async () => {
-    const logged = await loggedCause("info");
-    expect(logged).toMatchObject({
-      level: 50,
-      cause: {
-        type: "RangeError",
-        message: "The endpoint answered 401: it refused [redacted] for [email]",
-      },
-    });
-    expect(logged.cause).not.toHaveProperty("stack");
-  });
-
-  it("adds the redacted stack at debug level", async () => {
-    const logged = await loggedCause("debug");
-    expect(logged.cause).toMatchObject({
-      type: "RangeError",
-      stack: expect.stringContaining(
-        "RangeError: The endpoint answered 401: it refused [redacted] for [email]",
-      ) as unknown,
-    });
-  });
+  it.each(["info", "debug", "trace"])(
+    "logs the error class only, including at %s",
+    async (level) => {
+      const logged = await loggedCause(level);
+      expect(logged.level).toBe(50);
+      expect(logged.cause).toEqual({ type: "RangeError" });
+    },
+  );
 });
