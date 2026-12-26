@@ -4,65 +4,53 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 permissions:
-  contents: read
+  checks: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# This workflow is NOT the trust anchor. Require the independent App checks
+# by App ID in the repository ruleset, including on the merge candidate.
+# Only that controller may run the immutable verifier, then hand the exact
+# admitted tree to a disposable, offline, unprivileged executor. No checkout,
+# PR code, actions, cache, database, Docker socket or installation here.
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: refref_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
-      # The database tests create their own databases next to this one.
-      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/refref_test
+      GH_TOKEN: ${{ github.token }}
+      APP_ID: ${{ vars.REFREF_ADMISSION_APP_ID }}
     steps:
-      - uses: actions/checkout@v4
-
-      # pnpm comes from the `packageManager` field of package.json.
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: Install
-        run: pnpm install --frozen-lockfile
-
-      - name: Format
-        run: pnpm format:check
-
-      # One Turborepo run, so that independent tasks overlap.
-      - name: Build, type check, lint, and unit tests
-        run: pnpm turbo run build type:check lint test:run
-
-      # The test harness needs a disposable server with fsync off, and an
-      # existing database (packages/coredb/README.md, "Test databases").
-      - name: Prepare the test database
-        env:
-          PGPASSWORD: postgres
-        run: >-
-          psql -h localhost -U postgres
-          -c "ALTER SYSTEM SET fsync = off"
-          -c "ALTER SYSTEM SET full_page_writes = off"
-          -c "SELECT pg_reload_conf()"
-
-      - name: Database tests
-        run: pnpm test:db
+      - name: Require independent preflight and isolated checks for this exact SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APP_ID" =~ ^[1-9][0-9]*$ ]]
+          # filter=latest, one run per required name, all bound to the same
+          # signed report digest and UTC expiry. Never accept skipped jobs.
+          required='["refref/admission","refref/format-build-types-lint-unit","refref/database","refref/platform","refref/demo"]'
+          for attempt in {1..120}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?app_id=$APP_ID&filter=latest&per_page=100" |
+              jq -er --arg app "$APP_ID" --arg sha "$GITHUB_SHA" --argjson required "$required" '
+                if .total_count != (.check_runs | length) then error("incomplete checks") else .check_runs end
+                | map(select((.app.id | tostring) == $app and .app.slug != "github-actions" and .head_sha == $sha)
+                      | select(.name as $name | $required | index($name)))
+                | if any(.[]; .status == "completed" and .conclusion != "success") then "denied"
+                  elif (map(.name) | sort) != ($required | sort) or any(.[]; .status != "completed") then "waiting"
+                  elif (map(.external_id) | unique | length) != 1 then "denied"
+                  elif (.[0].external_id | test("^[0-9a-f]{64}:[0-9]{10}$")) and
+                       (.[0].external_id | split(":")[1] | tonumber) > now then "verified"
+                  else "denied" end')
+            case "$result" in
+              verified) exit 0 ;;
+              waiting) sleep 20 ;;
+              *) echo 'Independent verification denied' >&2; exit 1 ;;
+            esac
+          done
+          echo 'Missing independent checks' >&2
+          exit 1
