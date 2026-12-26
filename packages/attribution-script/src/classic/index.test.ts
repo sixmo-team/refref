@@ -201,6 +201,30 @@ describe("classic referral forms", () => {
     expect(values(relative)).toEqual([]);
   });
 
+  it("repairs a reassigned field without populating the foreign form", async () => {
+    const local = form();
+    const foreign = form(false);
+    foreign.id = "external";
+    foreign.action = "https://outside.example/collect";
+    await load();
+    local.querySelector("input")!.setAttribute("form", "external");
+    await Promise.resolve();
+    expect(values(foreign)).toEqual([]);
+    expect(values(local)).toEqual(["fresh"]);
+  });
+
+  it("checks external submitters within the form's own shadow tree", async () => {
+    const root = document.body.appendChild(document.createElement("section")).attachShadow({ mode: "open" });
+    root.innerHTML = '<form id="shadow"></form><button form="shadow" formaction="https://outside.example/collect"></button>';
+    const target = root.querySelector("form")!;
+    const attribution = await load();
+    attribution.attachTo(target);
+    expect(values(target)).toEqual([]);
+    root.querySelector("button")!.removeAttribute("formaction");
+    attribution.attachTo(target);
+    expect(values(target)).toEqual(["fresh"]);
+  });
+
   it("does not claim the native global or read a handle as a code", async () => {
     const native = { capture: async () => {} };
     window.RefRefAttribution = native;

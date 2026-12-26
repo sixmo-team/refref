@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
+import { packClassic } from "./pack-classic.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const source = join(root, "packages/attribution-script");
@@ -16,20 +17,30 @@ const name = "@refref/attribution-script";
 const require = createRequire(join(source, "package.json"));
 const manifest = async (dir) => JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
 
-async function unpack(t, cwd) {
+async function install(t, classic) {
   const dir = await mkdtemp(join(tmpdir(), "attribution-consumer-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.ok(!dir.startsWith(`${root}/`), "TMPDIR must be outside the checkout");
-  execFileSync("pnpm", ["pack", "--pack-destination", dir], {
-    cwd,
-    env: { ...process.env, COREPACK_ENABLE_NETWORK: "0", npm_config_offline: "true", npm_config_ignore_scripts: "true" },
-    stdio: "inherit",
+  const env = { ...process.env, COREPACK_ENABLE_NETWORK: "0", npm_config_offline: "true", npm_config_ignore_scripts: "true" };
+  const noSwitch = "--config.manage-package-manager-versions=false";
+  let archive;
+  if (classic) {
+    archive = packClassic(source, dir);
+  } else {
+    execFileSync("pnpm", ["pack", noSwitch, "--pack-destination", dir], {
+      cwd: source, env, stdio: "inherit",
+    });
+    const archives = (await readdir(dir)).filter((file) => file.endsWith(".tgz"));
+    assert.equal(archives.length, 1);
+    archive = join(dir, archives[0]);
+  }
+  await writeFile(join(dir, "package.json"), JSON.stringify({
+    private: true, dependencies: { [name]: `file:${archive}` },
+  }));
+  execFileSync("pnpm", ["install", "--offline", "--ignore-scripts", "--no-frozen-lockfile", noSwitch], {
+    cwd: dir, env, stdio: "inherit",
   });
-  const archives = (await readdir(dir)).filter((file) => file.endsWith(".tgz"));
-  assert.equal(archives.length, 1);
   const pkg = join(dir, "node_modules", name);
-  await mkdir(pkg, { recursive: true });
-  execFileSync("tar", ["-xzf", join(dir, archives[0]), "--strip-components=1", "-C", pkg]);
   const packed = await manifest(pkg);
   assert.equal(packed.name, name);
   assert.equal(packed.private, true);
@@ -84,14 +95,22 @@ async function consume(dir, specifier, classic) {
       assert.equal(document.cookie, '');
       assert.equal(document.forms[0].elements.length, 0);`;
     const file = esm ? "run.mjs" : "run.cjs";
-    await writeFile(join(dir, file), `${loader}\n${setup}\nconst assert = load('node:assert/strict'); const api = ${entry}; ${check} window.close();`);
+    await writeFile(join(dir, file), `${loader}
+      ${setup}
+      (async () => {
+        const assert = load('node:assert/strict');
+        const api = ${entry};
+        if (document.readyState === 'loading') await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {once:true}));
+        ${check}
+        window.close();
+      })();`);
     execFileSync(process.execPath, [file], { cwd: dir, stdio: "inherit", timeout: 10000 });
   }
 }
 
 test("packedBrowser: native, classic subpath and independent classic root", async (t) => {
-  const combined = await unpack(t, source);
-  const standalone = await unpack(t, join(source, "dist/classic"));
+  const combined = await install(t, false);
+  const standalone = await install(t, true);
   const nativeLoader = createRequire(join(combined, "consumer.cjs"));
   const classicLoader = createRequire(join(standalone, "consumer.cjs"));
   const legacy = `${name}/dist/attribution-script.umd.js`;
@@ -105,6 +124,84 @@ test("packedBrowser: native, classic subpath and independent classic root", asyn
   await consume(standalone, name, true);
 });
 
+async function listen(t, handler) {
+  const server = createServer(handler);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function body(req) {
+  let text = "";
+  for await (const chunk of req) text += chunk;
+  return text;
+}
+
+test("mixed UMD: first owner, duplicate loads and final parser configuration", async (t) => {
+  const { chromium } = createRequire(join(root, "apps/api/package.json"))("playwright");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const classic = await readFile(join(source, "dist/classic/attribution-script.umd.js"));
+  const native = await readFile(join(source, "dist/attribution-script.umd.js"));
+  const captures = [];
+  let html;
+  const origin = await listen(t, async (req, res) => {
+    if (req.url === "/classic.js" || req.url === "/native.js") {
+      return res.writeHead(200, { "content-type": "application/javascript" }).end(req.url === "/classic.js" ? classic : native);
+    }
+    if (req.url === "/v1/capture") {
+      captures.push(await body(req));
+      return res.writeHead(400).end();
+    }
+    res.writeHead(200, { "content-type": "text/html" }).end(html);
+  });
+  const nativeTag = `<script src="/native.js" data-api-url="${origin}"></script>`;
+  for (const [first, last] of [["all", "false"], ["false", "all"], ["native", "all"]]) {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    const unexpected = [];
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin) return route.continue();
+      unexpected.push(url.origin);
+      return route.abort();
+    });
+    html = `<!doctype html><link rel="icon" href="data:,">
+      ${first === "native" ? nativeTag : `<script src="/classic.js" data-auto-attach="${first}" data-cookie-options='{"Path":"/wrong"}'></script>`}
+      <script>window.first = window.RefRefAttribution; window.early = first.getCode?.()</script>
+      <form method="post"></form>
+      <script src="/classic.js" data-auto-attach="${last}" data-cookie-options='{"Path":"/landing"}'></script>
+      ${nativeTag}${nativeTag}`;
+    await page.goto(`${origin}/landing?refcode=fresh&refref_handoff=token`);
+    const isNative = first === "native";
+    assert.deepEqual((await page.context().cookies()).map(({ name, value, path }) => [name, value, path]),
+      isNative ? [] : [["refref-refcode", "fresh", "/landing"]]);
+    const result = await page.evaluate(async () => {
+      const owner = window.RefRefAttribution;
+      await owner.capture?.();
+      const late = document.body.appendChild(document.createElement("form"));
+      await Promise.resolve();
+      const codes = () => [...document.forms].map((form) => new FormData(form).getAll("refcode"));
+      const previous = codes();
+      owner.setConsent?.(false);
+      late.setAttribute("data-refref", "");
+      await Promise.resolve();
+      return [window.first === owner, window.early, previous, codes(), document.cookie, location.search];
+    });
+    assert.deepEqual(unexpected, []);
+    assert.deepEqual(result, [
+      true, isNative ? undefined : "fresh", !isNative && last === "all" ? [["fresh"], ["fresh"]] : [[], []],
+      [[], []], "", isNative ? "?refcode=fresh" : "?refcode=fresh&refref_handoff=token",
+    ]);
+    assert.deepEqual(await page.context().cookies(), []);
+    assert.deepEqual(captures.splice(0), isNative ? ['{"handoffToken":"token"}'] : []);
+    await page.close();
+  }
+});
+
 test("formExtensions: parser-loaded UMD, real Chromium submission and last-moment destination change", async (t) => {
   const { chromium } = createRequire(join(root, "apps/api/package.json"))("playwright");
   const browser = await chromium.launch();
@@ -112,7 +209,12 @@ test("formExtensions: parser-loaded UMD, real Chromium submission and last-momen
   const context = await browser.newContext({ serviceWorkers: "block" });
   const bundle = await readFile(join(source, "dist/classic/attribution-script.umd.js"));
   const submissions = [];
-  const server = createServer(async (req, res) => {
+  const rejected = [];
+  const foreign = await listen(t, async (req, res) => {
+    rejected.push(new URLSearchParams(await body(req)));
+    res.writeHead(204).end();
+  });
+  const origin = await listen(t, async (req, res) => {
     if (req.url === "/attribution.classic.v1.js") {
       res.writeHead(200, { "content-type": "application/javascript" }).end(bundle);
     } else if (req.url === "/?refcode=fresh&refref_handoff=unused") {
@@ -121,26 +223,17 @@ test("formExtensions: parser-loaded UMD, real Chromium submission and last-momen
         <body><form method="post" action="/submit" data-refref><input type="hidden" name="refcode" value="old"></form>
         <form method="post" action="/submit"></form></body>`);
     } else if (req.url === "/submit" && req.method === "POST") {
-      let body = "";
-      for await (const chunk of req) body += chunk;
-      submissions.push(new URLSearchParams(body));
+      submissions.push(new URLSearchParams(await body(req)));
       res.writeHead(204).end();
     } else res.writeHead(404).end();
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  const origin = `http://127.0.0.1:${server.address().port}`;
   const unexpected = [];
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin === origin && ["/", "/submit", "/attribution.classic.v1.js", "/favicon.ico"].includes(url.pathname)) {
       return route.continue();
     }
-    if (url.href === "https://outside.example/rejected") return route.fulfill({ status: 204 });
+    if (url.href === `${foreign}/rejected`) return route.continue();
     unexpected.push(url.origin + url.pathname);
     return route.abort();
   });
@@ -159,12 +252,36 @@ test("formExtensions: parser-loaded UMD, real Chromium submission and last-momen
   }
   assert.deepEqual(submissions.map((data) => data.getAll("refcode")), [["fresh"], [], ["fresh"]]);
   // Direct submit bypasses submit listeners and runs before mutation delivery.
-  const refused = page.waitForRequest("https://outside.example/rejected");
-  await page.evaluate(() => {
-    const form = document.forms[2];
-    form.action = "https://outside.example/rejected";
-    form.submit();
-  });
-  assert.equal(new URLSearchParams((await refused).postData() ?? "").has("refcode"), false);
+  for (const scenario of ["action", "reassign", "shadow"]) {
+    const action = `${foreign}/rejected`;
+    const received = page.waitForResponse(action);
+    await page.evaluate(({ action, scenario }) => {
+      const target = document.createElement("form");
+      target.method = "post";
+      target.innerHTML = `<input name="case" value="${scenario}">`;
+      if (scenario === "shadow") {
+        const root = document.body.appendChild(document.createElement("section")).attachShadow({ mode: "open" });
+        target.id = "checkout";
+        root.append(target);
+        window.RefRefAttribution.attachTo(target);
+        const submitter = document.createElement("button");
+        submitter.setAttribute("form", target.id);
+        submitter.formAction = action;
+        root.append(submitter);
+        target.requestSubmit(submitter);
+        return;
+      }
+      document.body.append(target);
+      if (scenario === "action") window.RefRefAttribution.attachTo(target);
+      target.action = action;
+      if (scenario === "reassign") {
+        target.id = "foreign";
+        document.forms[2].querySelector("input").setAttribute("form", target.id);
+      }
+      target.submit();
+    }, { action, scenario });
+    await received;
+    assert.deepEqual([...rejected.shift()], [["case", scenario]]);
+  }
   assert.deepEqual(unexpected, []);
 });

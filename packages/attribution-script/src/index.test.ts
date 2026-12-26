@@ -22,6 +22,8 @@ declare const jsdom: {
 let cookieWrites: string[];
 beforeEach(() => {
   vi.resetModules();
+  vi.stubEnv("VITE_REFREF_API_ENDPOINT", "https://api.example.test");
+  vi.stubEnv("VITE_ASSETS_URL", "https://cdn.acme.test");
   vi.stubGlobal("navigator", {
     locks: {
       request: (_name: string, callback: () => Promise<void>) => callback(),
@@ -39,6 +41,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  Reflect.deleteProperty(window, "RefRefAttribution");
   jsdom.reconfigure({ url: "http://localhost:3000/" });
 });
 /** Loads the script as a script tag with these data attributes would. */
@@ -59,7 +63,9 @@ describe("handoff exchange with RefRef", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(
       "https://api.example.test/v1/capture",
-      expect.objectContaining({ method: "POST", credentials: "omit" }),
+      expect.objectContaining({
+        method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+      }),
     );
     expect(sent(fetcher)).toEqual([{ handoffToken: "t" }]);
     expect(cookieWrites.at(-1)).toBe(
@@ -124,6 +130,8 @@ describe("handoff exchange with RefRef", () => {
   });
   it.each([
     ["a server error", () => Promise.resolve(answer(503))],
+    ["a redirect", () => Promise.resolve(answer(307))],
+    ["an empty handle", () => Promise.resolve(handled(""))],
     ["a rate limit", () => Promise.resolve(answer(429))],
     ["a network failure", () => Promise.reject(new TypeError("offline"))],
   ])(
@@ -285,6 +293,19 @@ describe("mobile apps", () => {
     expect(interstitial()).toBeNull();
   });
 
+  it.each([
+    undefined, "", "undefined", "/tracking", "//foreign.test",
+    "http://api.example.test", "https://user@api.example.test",
+    "https://api.example.test?", "https://api.example.test/#fragment",
+  ])("keeps the handoff without a trusted API base (%j)", async (apiUrl) => {
+    vi.stubEnv("VITE_REFREF_API_ENDPOINT", undefined);
+    const { fetcher } = await arrive(agents.iPhone, respond(), apiUrl === undefined ? {} : { apiUrl });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(window.location.search).toBe("?refref_handoff=signed-token&keep=1");
+    expect(interstitial()).toBeNull();
+    expect(cookieWrites).toEqual([]);
+  });
+
   it("does nothing without a handoff on this page load", async () => {
     window.history.replaceState({}, "", "/?refcode=untrusted");
     document.cookie = "refref_handle=hdl_phone; Path=/";
@@ -336,6 +357,7 @@ describe("mobile apps", () => {
     expect(root?.querySelector("img")?.getAttribute("src")).toBe(
       app.brand.logoUrl,
     );
+    expect(root?.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(
       root
         ?.querySelector('source[media="(prefers-color-scheme: dark)"]')
@@ -356,6 +378,24 @@ describe("mobile apps", () => {
         "https://apps.apple.com/app/id1234567890",
       ),
     );
+  });
+
+  it.each([
+    "https://foreign.test/dark.png",
+    "https://user@cdn.acme.test/dark.png",
+    "https://cdn.acme.test/dark.png 1x, https://foreign.test/alt.png 2x",
+    "https://cdn.acme.test/dark.png,https://foreign.test/alt.png",
+  ])("does not activate an untrusted dark srcset (%s)", async (logoDarkUrl) => {
+    await arrive(agents.iPhone, respond({ brand: { ...app.brand, logoDarkUrl } }));
+    expect(interstitial()?.querySelector("source")).toBeNull();
+    expect(interstitial()?.querySelector("img")?.src).toBe(app.brand.logoUrl);
+  });
+
+  it.each([undefined, "https://other.example.test"])("uses text alone outside the configured asset origin (%j)", async (origin) => {
+    vi.stubEnv("VITE_ASSETS_URL", origin);
+    await arrive(agents.iPhone, respond());
+    expect(interstitial()?.querySelector(".name")?.textContent).toBe("Acme");
+    expect(interstitial()?.querySelector("img,source")).toBeNull();
   });
 
   it("keeps the focus in the dialog: Tab and Shift+Tab cycle its controls", async () => {

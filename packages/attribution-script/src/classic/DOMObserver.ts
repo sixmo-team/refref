@@ -34,10 +34,10 @@ export class DOMObserver {
           if (node instanceof HTMLFormElement) this.forms.detach(node);
           for (const form of node.querySelectorAll("form")) this.forms.detach(form);
         }
-        if (change.type === "attributes" && change.target instanceof HTMLFormElement) {
-          const form = change.target;
-          if (this.mode === "all" || form.hasAttribute("data-refref")) this.forms.attachTo(form, code);
-          else this.forms.detach(form);
+        if (change.type === "attributes" && change.target instanceof Element) {
+          const form = change.target.closest("form");
+          if (form && (this.mode === "all" || form.hasAttribute("data-refref"))) this.forms.attachTo(form, code);
+          else if (form && change.attributeName === "data-refref") this.forms.detach(form);
         }
         for (const node of change.addedNodes) {
           if (!(node instanceof Element) || !node.isConnected) continue;
@@ -51,7 +51,7 @@ export class DOMObserver {
     });
     this.observer.observe(document.body, {
       childList: true, subtree: true, attributes: true,
-      attributeFilter: ["data-refref", "action"],
+      attributeFilter: ["data-refref", "action", "form", "formaction"],
     });
   }
 

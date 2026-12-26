@@ -11,8 +11,7 @@ function lastAttribute(name: string) {
   return scripts[scripts.length - 1]?.getAttribute(name);
 }
 
-function cookieOptions(): CookieOptions {
-  const json = lastAttribute("data-cookie-options");
+function cookieOptions(json: string | null | undefined): CookieOptions {
   if (json) {
     try {
       const options: unknown = JSON.parse(json);
@@ -37,26 +36,32 @@ interface Attribution {
   restart(): void;
 }
 
+function autoAttachMode(): AutoAttachMode {
+  const value = lastAttribute("data-auto-attach");
+  return value === "false" || value === "all" ? value : "data-refref";
+}
+
 function createAttribution(): Attribution {
-  const modeValue = lastAttribute("data-auto-attach");
-  const mode: AutoAttachMode = modeValue === "false" || modeValue === "all" ? modeValue : "data-refref";
+  let parsing = globalThis.document?.readyState === "loading";
+  let mode = autoAttachMode();
   const script = globalThis.document?.currentScript;
   const consent = script ? script.getAttribute("data-refref-consent") : lastAttribute("data-refref-consent");
   const origin = script ? script.getAttribute("data-refref-form-origin") : lastAttribute("data-refref-form-origin");
-  const cookies = new CookieManager(cookieOptions());
+  const initialOptions = lastAttribute("data-cookie-options");
+  let cookies = new CookieManager(cookieOptions(initialOptions));
   const forms = new FormManager(getCode, origin ?? undefined);
-  const observer = new DOMObserver(forms, mode, getCode);
+  let observer: DOMObserver | undefined;
   let permitted = consent == null || consent === "true" || consent === "granted";
   let active = false;
   let observing = true;
   let code: string | undefined;
   let lastQuery: string | null | undefined;
-  let expiresAt = 0;
+  let expiresAt = Infinity;
   let timer: number | undefined;
 
   function clear() {
     window.clearTimeout(timer);
-    observer.stop();
+    observer?.stop();
     forms.clear();
     code = undefined;
   }
@@ -71,22 +76,41 @@ function createAttribution(): Attribution {
     if (getCode()) timer = window.setTimeout(expire, Math.min(0x7fffffff, expiresAt - Date.now()));
   }
 
+  function persist(value: string) {
+    window.clearTimeout(timer);
+    expiresAt = cookies.set(value);
+    expire();
+  }
+
+  // A blocking tag exposes getCode and manual attachment immediately. Wait
+  // for the last parser-inserted options before writing or attaching en masse.
+  function ready() {
+    parsing = false;
+    mode = autoAttachMode();
+    const options = lastAttribute("data-cookie-options");
+    if (options !== initialOptions) cookies = new CookieManager(cookieOptions(options));
+    if (code) persist(code);
+    if (observing) rescan();
+  }
+
   function rescan() {
     if (!active || !permitted) return;
     const query = new URLSearchParams(window.location.search).get(FIELD);
     const next = lastQuery === undefined ? query || cookies.get() : query !== lastQuery && query;
     lastQuery = query;
     if (next) {
-      window.clearTimeout(timer);
       code = next;
-      expiresAt = cookies.set(next);
-      expire();
+      if (!parsing) persist(next);
     }
     const current = getCode();
     if (!current) return;
     if (next) forms.updateCode(current);
+    if (parsing) return;
     forms.attachToAll(mode, current);
-    if (observing) observer.start();
+    if (observing && mode !== "false") {
+      observer ??= new DOMObserver(forms, mode, getCode);
+      observer.start();
+    }
   }
 
   function teardown() {
@@ -98,6 +122,7 @@ function createAttribution(): Attribution {
   function restart() {
     if (host?.RefRefAttribution !== RefRefAttribution) return;
     if (!active) lastQuery = undefined;
+    if (parsing) document.addEventListener("DOMContentLoaded", ready, { once: true });
     active = true;
     observing = true;
     rescan();
@@ -113,7 +138,7 @@ function createAttribution(): Attribution {
     },
     stopObserver(): void {
       observing = false;
-      observer.stop();
+      observer?.stop();
     },
     startObserver(): void {
       observing = true;

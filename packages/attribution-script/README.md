@@ -10,7 +10,7 @@ The landing script exchanges a referral handoff for the browser's referral handl
 ></script>
 ```
 
-- `data-api-url` is the RefRef API. Without it, the script uses the `VITE_REFREF_API_ENDPOINT` of its build.
+- `data-api-url` is the canonical HTTPS origin of the RefRef API, without a path, credentials, query or fragment. HTTP is for loopback testing only. Without the attribute, the script uses the `VITE_REFREF_API_ENDPOINT` of its build. A missing or invalid origin leaves the handoff in place and sends nothing. Capture sends neither cookies nor a referrer and does not follow redirects.
 - `data-cookie-domain` is optional. It sets the `Domain` of the cookie. Without it, the cookie gets the registrable domain of the page (`www.example.co.uk` gives `example.co.uk`), so every subdomain, such as `app.` or `api.`, gets the handle. The script finds that domain with a short-lived test cookie, `refref_probe`. On `localhost`, the cookie is host-only.
 
 ## Capture
@@ -46,13 +46,21 @@ The script tag can change this on its page:
 - `data-play-package` and `data-app-store-id` replace the identifiers of the Project, for example for a test build. A value without the format of the Project setting is ignored.
 - `data-mobile="off"` turns the behavior off, for example on a page with mobile web signup.
 
-The redirect and the interstitial come after the exchange, and a failure leaves the page as it is. The styles of the interstitial are a constructable stylesheet, so `style-src` needs no `'unsafe-inline'`; `img-src` must allow the host of the Project's logo and icon.
+The redirect and the interstitial come after the exchange, and a failure leaves the page as it is. The styles of the interstitial are a constructable stylesheet, so `style-src` needs no `'unsafe-inline'`. The interstitial accepts logos and icons only from the HTTPS origin configured as `VITE_ASSETS_URL` at build time. Allow that origin in `img-src`. Without an approved image the interstitial still displays the Project name.
 
 The app carries the handle from the store to account creation: it reads `refref_handle` from the Play Install Referrer (Android) or from the copied link (iOS), keeps the newest handle until the account exists, and its backend then identifies the handle as on the web.
 
 ## Server-set cookie
 
 Safari limits a cookie that a script writes to 7 days. A backend can keep the handle longer: in its responses, it sets the same cookie again with the value that the request carries, the same attributes, and not `HttpOnly`. The backend does not create or change the value; only RefRef creates handles. The [Better Auth plugin](../refref-better-auth/README.md) has an endpoint that does this.
+
+## Classic referral forms
+
+Use `@refref/attribution-script/classic` or the standalone classic package root for pages that accept `?refcode=` rather than native handoffs. Load only one profile per document: the first script owns `window.RefRefAttribution`. A duplicate cannot switch profiles or reset consent.
+
+Classic exposes `getCode()` and `attachTo(form)` immediately. It resolves the last `data-cookie-options` and `data-auto-attach` independently after parsing, before writing the cookie and automatically filling forms. The default targets `form[data-refref]`; `all` includes unmarked forms and `false` leaves only manual attachment. `stopObserver()` stops dynamic discovery. Set `data-refref-consent="false"` on the first script to require `setConsent(true)`; `setConsent(false)` revokes consent and removes the script's cookie and field values.
+
+By default the recipient must be on the page's origin. To permit one other recipient, set `data-refref-form-origin` on the first script to its exact HTTPS origin. This applies to the form action and submit-button overrides, including manually attached forms in shadow roots.
 
 ## Checks
 

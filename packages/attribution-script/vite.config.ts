@@ -70,8 +70,8 @@ export default defineConfig(({ mode }) => {
       target: "esnext",
       lib: {
         entry: resolve(import.meta.dirname, entryRoot, "index.ts"),
-        // The classic entry itself installs RefRefAttribution only if unowned.
-        name: classic ? "RefRefClassicAttribution" : "RefRefAttribution",
+        // Only the entry can claim the shared global; the UMD wrapper must not overwrite it.
+        name: classic ? "RefRefClassicAttribution" : "RefRefNativeAttribution",
         fileName: (format) => format === "cjs" ? "attribution-script.cjs" : `attribution-script.${format}.js`,
         formats: ["es", "umd", "cjs"],
       },

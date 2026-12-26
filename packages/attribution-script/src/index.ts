@@ -9,11 +9,15 @@ const probeName = "refref_probe";
 const cookieMaxAge = 90 * 24 * 60 * 60;
 // `document.currentScript` names the loading script only while it runs.
 const script = typeof document === "undefined" ? null : document.currentScript;
-const apiUrl = (
-  script?.dataset.apiUrl ??
-  import.meta.env.VITE_REFREF_API_ENDPOINT ??
-  ""
-).replace(/\/$/, "");
+const apiUrl = captureOrigin(script?.dataset.apiUrl ?? import.meta.env.VITE_REFREF_API_ENDPOINT);
+
+function captureOrigin(value: string | undefined) {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if (value !== url.origin && value !== `${url.origin}/`) return;
+  if (url.protocol === "https:" || (url.protocol === "http:" &&
+      /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname))) return url.origin;
+}
 const cookieDomain = script?.dataset.cookieDomain;
 // The patterns and the package length limit of
 // `packages/types/src/mobile-app.ts`. The script has no runtime dependencies,
@@ -109,6 +113,8 @@ async function exchange(handoffToken: string) {
   const response = await fetch(`${apiUrl}/v1/capture`, {
     method: "POST",
     credentials: "omit",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(handle ? { handoffToken, handle } : { handoffToken }),
   });
@@ -117,11 +123,11 @@ async function exchange(handoffToken: string) {
       handle?: unknown;
       app?: App;
     };
-    if (typeof handle !== "string")
+    if (typeof handle !== "string" || !/^[A-Za-z0-9_-]+$/.test(handle))
       throw new Error("Referral capture returned no handle.");
     writeHandle(handle);
     arrival = app && { handle, app };
-  } else if (response.status >= 500 || response.status === 429) {
+  } else if (response.status < 400 || response.status >= 500 || response.status === 429) {
     throw new Error("Referral capture failed. A later capture retries it.");
   }
   // A refused handoff (forged, expired, or of an ended Program) stays refused.
@@ -196,21 +202,32 @@ function element<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+// The response supplies an image, not permission to load a new origin.
+// A source.srcset must also be exactly one URL, not a list of candidates.
+function brandAsset(value: string | null) {
+  if (!value) return;
+  const origin = import.meta.env.VITE_ASSETS_URL;
+  if (origin && typeof value === "string" && value.startsWith("https://") &&
+      !/[\\,\s]/.test(value) && URL.canParse(value)) {
+    const url = new URL(value);
+    if (url.origin === origin && !url.username && !url.password) return url.href;
+  }
+  console.warn("RefRef: blocked an image outside the configured asset policy.");
+}
+
 /** The logo, with the dark logo under a dark color scheme, else the icon. */
-function brandImage({ logoUrl, logoDarkUrl, iconUrl }: App["brand"]) {
-  if (!logoUrl)
-    return iconUrl ? [element("img", { src: iconUrl, alt: "" })] : [];
-  const dark = logoDarkUrl
-    ? [
-        element("source", {
-          media: "(prefers-color-scheme: dark)",
-          srcset: logoDarkUrl,
-        }),
-      ]
-    : [];
-  return [
-    element("picture", {}, ...dark, element("img", { src: logoUrl, alt: "" })),
-  ];
+function brandImage(brand: App["brand"]) {
+  const logo = brandAsset(brand.logoUrl);
+  const src = logo ?? brandAsset(brand.iconUrl);
+  if (!src) return [];
+  const image = element("img", { alt: "" });
+  image.setAttribute("referrerpolicy", "no-referrer");
+  image.src = src;
+  if (!logo) return [image];
+  const dark = brandAsset(brand.logoDarkUrl);
+  if (!dark) return [image];
+  const source = element("source", { media: "(prefers-color-scheme: dark)", srcset: dark });
+  return [element("picture", {}, source, image)];
 }
 
 // The WCAG text rule of `readableOn` in `packages/types/src/color-contrast.ts`,
@@ -387,7 +404,9 @@ let pending: Promise<void> | undefined;
  * capture never blocks the page.
  */
 export function capture(): Promise<void> {
-  if (!pending && !handoff()) return Promise.resolve();
+  // A later import (including a named import) cannot start another exchange.
+  if (incumbent) return "capture" in incumbent ? incumbent.capture() : Promise.resolve();
+  if (!apiUrl || (!pending && !handoff())) return Promise.resolve();
   pending ??= underLock(drain)
     .catch(() => {
       // The handoff stays in the URL; the next capture retries it.
@@ -398,7 +417,11 @@ export function capture(): Promise<void> {
     });
   return pending;
 }
-const RefRefAttribution = { capture };
+const incumbent = globalThis.window?.RefRefAttribution as
+  | { capture: typeof capture }
+  | { getCode(): string | undefined }
+  | undefined;
+const RefRefAttribution = incumbent && "capture" in incumbent ? incumbent : { capture };
 
 declare global {
   interface Window {
@@ -409,7 +432,7 @@ declare global {
     userAgentData?: { mobile: boolean };
   }
 }
-if (typeof window !== "undefined") {
+if (typeof window !== "undefined" && !incumbent) {
   window.RefRefAttribution = RefRefAttribution;
   void RefRefAttribution.capture();
 }
