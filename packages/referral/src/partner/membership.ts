@@ -16,12 +16,12 @@ import { hasPostgresCode } from "../transaction-retry.js";
 // IDs come from the authenticated session, never the enrollment payload. A
 // normal native user need not have an account_state row. A ban needs an
 // explicit lift, even if its historical expiry has passed.
-async function requirePerson(tx: Transaction, userId: string) {
+export async function requirePerson(tx: Transaction, userId: string) {
   if (!(await verifiedPerson(tx, userId)))
     fail("forbidden", "Verified person account required.");
 }
 
-async function ownerId(tx: Transaction, projectId: string, userId: string, lock = false) {
+export async function ownerId(tx: Transaction, projectId: string, userId: string, lock = false) {
   const query = tx
     .select({ participantId: p.owner.participantId, verifier: p.owner.verifiedBy, evidence: p.owner.evidence })
     .from(p.owner)
@@ -32,10 +32,12 @@ async function ownerId(tx: Transaction, projectId: string, userId: string, lock 
   return owner?.participantId;
 }
 
-export async function requireOwner(tx: Transaction, userId: string, projectId: string): Promise<string> {
+export async function requireOwner(
+  tx: Transaction, userId: string, projectId: string, missing: "forbidden" | "not_found" = "forbidden",
+): Promise<string> {
   await requirePerson(tx, userId);
   const id = await ownerId(tx, projectId, userId);
-  if (!id) fail("forbidden", "Verified ownership required.");
+  if (!id) fail(missing, missing === "not_found" ? "Partner resource not found." : "Verified ownership required.");
   return id;
 }
 
@@ -85,13 +87,17 @@ type Program = typeof p.program.$inferSelect;
 type EffectiveRule = Pick<typeof p.rule.$inferSelect, "id" | "type" | "origin" | "priority" | "config">;
 
 /** Publication and acceptance both read this projection under the program lock. */
-export async function partnerEffectiveRules(tx: Transaction, projectId: string, programId: string): Promise<EffectiveRule[]> {
+async function resolvedRules(tx: Transaction, projectId: string, programId: string) {
   const { id, type, origin, priority, config } = p.rule;
   const rules = await tx.select({ id, type, origin, priority, config }).from(p.rule)
     .where(and(eq(p.rule.projectId, projectId), eq(p.rule.programId, programId), eq(p.rule.isActive, true)))
     .orderBy(asc(priority), sql`${id} COLLATE "C"`).for("share");
-  if (rules.some((rule) => rule.origin === "unresolved"))
-    fail("conflict", "Effective rules have unresolved provenance.");
+  return rules.some((rule) => rule.origin === "unresolved") ? null : rules;
+}
+
+export async function partnerEffectiveRules(tx: Transaction, projectId: string, programId: string): Promise<EffectiveRule[]> {
+  const rules = await resolvedRules(tx, projectId, programId);
+  if (!rules) fail("conflict", "Effective rules have unresolved provenance.");
   return rules;
 }
 
@@ -105,14 +111,21 @@ export function partnerTermsFingerprint(program: Program, effectiveRules: readon
   });
 }
 
-async function requireCurrentTerms(tx: Transaction, program: Program, termsId: string) {
-  const rules = await partnerEffectiveRules(tx, program.projectId, program.id);
+export async function currentTermsId(tx: Transaction, program: Program) {
+  const rules = await resolvedRules(tx, program.projectId, program.id);
+  if (!rules) return null;
+  const current = await latestTerms(tx, program, rules, false);
+  return current?.matches && current.fingerprint === partnerTermsFingerprint(program, rules) ? current.id : null;
+}
+
+export async function latestTerms(tx: Transaction, program: Program, rules: readonly EffectiveRule[], withText: boolean) {
   const { terms } = p;
   // Check the newest publication, not merely the newest one that matches the
   // request. Compare the immutable snapshot to the live review independently
   // of its fingerprint; PostgreSQL retains sub-millisecond date precision.
   const [current] = await tx.select({
-    id: terms.id, fingerprint: terms.fingerprint,
+    id: terms.id, fingerprint: terms.fingerprint, createdAt: terms.createdAt,
+    body: withText ? terms.body : sql<null>`null`,
     matches: sql<boolean>`
       ${p.program.config} #>> '{selfService,termsId}' = ${terms.id}
       AND ${terms.version} = ${p.program.version} AND ${terms.mode} = ${p.program.mode}
@@ -123,14 +136,19 @@ async function requireCurrentTerms(tx: Transaction, program: Program, termsId: s
   }).from(terms).innerJoin(p.program, and(eq(p.program.projectId, terms.projectId), eq(p.program.id, terms.programId)))
     .where(and(eq(terms.projectId, program.projectId), eq(terms.programId, program.id)))
     .orderBy(desc(terms.createdAt), desc(terms.id)).limit(1);
-  if (!current?.matches || current.id !== termsId || current.fingerprint !== partnerTermsFingerprint(program, rules))
-    fail("conflict", "Review and accept the current published terms.");
+  return current;
 }
 
-async function issueCode(
+export function activeAt(program: Program, now: Date) {
+  return program.status === "active" && (!program.startDate || program.startDate <= now)
+    && (!program.endDate || program.endDate >= now);
+}
+
+export async function issueCode(
   tx: Transaction, projectId: string, programId: string, participantId: string, chosen: string | undefined,
+  budget: 3 | 5 = 5,
 ) {
-  const options = chosen ? undefined : codeSuggestions();
+  const options = chosen ? undefined : codeSuggestions(undefined, budget);
   for (;;) {
     const code = chosen ?? suggestCode(options);
     if (!code) fail("conflict", "Could not allocate a referral code.");
@@ -138,7 +156,7 @@ async function issueCode(
       // The AFTER trigger can raise a cross-engine conflict even when the
       // partner code itself was free. Roll back only this generated attempt.
       const [created] = await tx.transaction((savepoint) => savepoint.insert(p.code)
-        .values({ id: randomUUID(), projectId, programId, participantId, code })
+        .values({ id: randomUUID(), projectId, programId, participantId, code, createdAt: sql`clock_timestamp()` })
         .onConflictDoNothing({ target: p.code.code }).returning({ id: p.code.id }));
       if (created) return created.id;
     } catch (error) {
@@ -156,9 +174,16 @@ export async function joinProgram(
   if (chosen === null) fail("invalid", "Invalid referral code.");
   const [scope] = await tx.select({ projectId: p.program.projectId, workspaceId: schema.project.workspaceId })
     .from(p.program).innerJoin(schema.project, eq(schema.project.id, p.program.projectId))
-    .where(eq(p.program.id, programId));
+    .where(and(eq(p.program.id, programId), eq(schema.project.environment, "live")));
   if (!scope) fail("not_found", "Partner program not found.");
-  const { projectId, workspaceId } = scope;
+  return enrollProgram(tx, scope.workspaceId, scope.projectId, programId, userId, { kind: "self", termsId, chosen });
+}
+
+/** A single R1/R2 and first-code protocol. Only a personal join can record consent. */
+export async function enrollProgram(
+  tx: Transaction, workspaceId: string, projectId: string, programId: string, userId: string,
+  enrollment: { kind: "self"; termsId: string; chosen: string | undefined } | { kind: "admin"; actorId: string; evidence: string },
+) {
   let owned = await ownerId(tx, projectId, userId);
   const ref = { kind: "individual", externalId: userId } as const;
   if (!owned) {
@@ -170,7 +195,9 @@ export async function joinProgram(
   if (!participantId) {
     if (await participantByRef(tx, projectId, ref))
       fail("conflict", "Existing participants require explicit ownership verification.");
-    const [created] = await ensureParticipants(tx, { workspaceId, kind: "user", id: userId }, projectId, "joinProgram", [ref]);
+    const actor = enrollment.kind === "admin" ? enrollment.actorId : userId;
+    const [created] = await ensureParticipants(tx, { workspaceId, kind: "user", id: actor }, projectId,
+      enrollment.kind === "admin" ? "enrollReferrer" : "joinProgram", [ref]);
     participantId = created.id;
   }
   await lockProgramParticipant(tx, projectId, participantId);
@@ -183,12 +210,26 @@ export async function joinProgram(
   const [first] = await tx.select({ id: p.code.id }).from(p.code)
     .where(and(eq(p.code.projectId, projectId), eq(p.code.programId, programId), eq(p.code.participantId, participantId)))
     .orderBy(asc(p.code.createdAt), asc(p.code.id)).limit(1);
+  if (enrollment.kind === "admin") {
+    const now = await serverNow(tx);
+    if (!activeAt(program, now)) fail("conflict", "An active program is required.");
+    if (owned) {
+      const [prior] = await tx.select({ evidence: p.owner.evidence }).from(p.owner)
+        .where(and(eq(p.owner.projectId, projectId), eq(p.owner.userId, userId)));
+      if (prior?.evidence !== enrollment.evidence) fail("conflict", "Ownership evidence cannot be replaced.");
+    } else await bindOwner(tx, { projectId, userId, participantId, verifiedAt: now,
+      verifiedBy: enrollment.actorId, evidence: enrollment.evidence });
+    const codeId = first?.id ?? await issueCode(tx, projectId, programId, participantId, undefined, 3);
+    return { participantId, codeId };
+  }
+  const { termsId, chosen } = enrollment;
   if (program.status !== "active" || (!program.selfService && !first))
     fail("forbidden", "Enrollment is closed.");
-  await requireCurrentTerms(tx, program, termsId);
+  if (await currentTermsId(tx, program) !== termsId)
+    fail("conflict", "Review and accept the current published terms.");
   await requirePerson(tx, userId);
   const now = await serverNow(tx);
-  if ((program.startDate && program.startDate > now) || (program.endDate && program.endDate < now))
+  if (!activeAt(program, now))
     fail("forbidden", "Program is outside its active period.");
   if (!owned) await bindOwner(tx, { projectId, userId, participantId, verifiedBy: userId, verifiedAt: now });
   const codeId = first?.id ?? await issueCode(tx, projectId, programId, participantId, chosen);

@@ -83,14 +83,14 @@ describe("CORS", () => {
       headers: {
         origin: appOrigin,
         "access-control-request-method": "POST",
-        "access-control-request-headers": "content-type",
+        "access-control-request-headers": "content-type, x-refref-user",
       },
     });
     expect(response.statusCode).toBe(204);
     expect(response.headers).toMatchObject({
       "access-control-allow-origin": appOrigin,
       "access-control-allow-credentials": "true",
-      "access-control-allow-headers": "Content-Type",
+      "access-control-allow-headers": "Content-Type, X-RefRef-User",
       "access-control-max-age": "7200",
     });
   });

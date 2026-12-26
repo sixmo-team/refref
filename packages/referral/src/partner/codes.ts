@@ -18,8 +18,8 @@ function draw() {
 }
 
 /** Share one budget between rejected text and concurrent uniqueness conflicts. */
-export function* codeSuggestions(generate = draw): Generator<string, null> {
-  for (let i = 0; i < 5; i++) {
+export function* codeSuggestions(generate = draw, budget: 3 | 5 = 5): Generator<string, null> {
+  for (let i = 0; i < budget; i++) {
     const code = requestedCode(generate());
     if (code) yield code;
   }

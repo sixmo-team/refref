@@ -30,14 +30,15 @@ import consoleScope from "./console.js";
 import type { CoreEnv } from "./env.js";
 import healthRoutes from "./health.js";
 import { mailSender } from "./mail.js";
+import partnerScope from "./partner.js";
 import { startReferralWorker } from "./referral-worker.js";
 
-/** The request limit of `/apps/v1`: one user in a window of one minute. */
+/** Per-user scope budgets, or per IP for partner rules documents. */
 const consoleRequestLimit: RequestLimit = { max: 600, windowMs: 60_000 };
 
 /**
  * The server of the first-party browser apps: Better Auth at `/api/auth/*`
- * and the guarded Console scope of `/apps/v1`. With
+ * and the separate Console and partner scopes of `/apps/v1`. With
  * `REFERRAL_WORKER_ENABLED`, it also runs the referral worker.
  */
 export async function buildApp(options: {
@@ -50,7 +51,7 @@ export async function buildApp(options: {
    * the guard tests give routes.
    */
   consoleRoutes?: FastifyPluginAsync;
-  /** The request limit of the Console scope. Only tests give one. */
+  /** The request limit of each browser scope. Only tests give one. */
   requestLimit?: RequestLimit;
   /** Where the log lines go instead of stdout. Only tests give one. */
   logStream?: { write(line: string): void };
@@ -92,7 +93,7 @@ export async function buildApp(options: {
       callback(null, origin !== undefined && origins.has(origin)),
     credentials: true,
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type"],
+    allowedHeaders: ["Content-Type", "X-RefRef-User"],
     maxAge: 7200,
   });
   await app.register(coredbPlugin, { db });
@@ -124,7 +125,7 @@ export async function buildApp(options: {
     baseURL: env.CORE_URL,
     consoleOrigins: env.TRUSTED_ORIGINS,
   });
-  // The Console API. An unknown path of the prefix gets the not-found answer
+  // The browser APIs. An unknown path of the prefix gets the not-found answer
   // of this scope, without a guard. The Zod compilers validate each request
   // and serialize each response.
   await app.register(
@@ -132,10 +133,14 @@ export async function buildApp(options: {
       apps.setNotFoundHandler(notFoundHandler);
       apps.setValidatorCompiler(validatorCompiler);
       apps.setSerializerCompiler(serializerCompiler);
-      await apps.register(consoleScope, {
+      const browserScope = {
         auth,
         trustedOrigins: env.TRUSTED_ORIGINS,
         requestLimit: options.requestLimit ?? consoleRequestLimit,
+      };
+      await apps.register(partnerScope, browserScope);
+      await apps.register(consoleScope, {
+        ...browserScope,
         routes:
           options.consoleRoutes ??
           (async (scope) => {

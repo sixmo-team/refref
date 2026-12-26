@@ -19,6 +19,12 @@ describe("legacyCodes", () => {
     expect(suggestCode(codeSuggestions(() => "bastard"))).toBeNull();
   });
 
+  it("limits assisted enrollment to three draws, including filtered values", () => {
+    let draws = 0;
+    const stream = codeSuggestions(() => ++draws === 2 ? "abc2345" : "bastard", 3);
+    expect([...stream]).toEqual(["abc2345"]);
+    expect(draws).toBe(3);
+  });
   it("does not give SQL retries a new draw budget", () => {
     let draws = 0;
     const stream = codeSuggestions(() => `abc234${++draws + 1}`);
