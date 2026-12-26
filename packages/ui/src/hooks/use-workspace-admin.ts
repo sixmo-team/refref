@@ -16,7 +16,7 @@ import {
 export function useIsWorkspaceAdmin() {
   const authClient = useConsoleAuthClient();
   const workspaceId = useConsoleWorkspaceId();
-  const { data } = useQuery({
+  const role = useQuery({
     queryKey: ["workspace-role", workspaceId],
     queryFn: workspaceId
       ? () =>
@@ -26,5 +26,5 @@ export function useIsWorkspaceAdmin() {
           })
       : skipToken,
   });
-  return data === undefined ? undefined : isWorkspaceAdmin(data.role);
+  return role.isSuccess ? isWorkspaceAdmin(role.data.role) : undefined;
 }

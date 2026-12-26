@@ -41,6 +41,7 @@ import {
   workspaceProject,
   workspaceTeam,
   searchProject,
+  searchPartnerProject,
   updateProject,
   updateQualifyingEventTypes,
   updateProjectMobileApp,
@@ -396,6 +397,13 @@ const rows: Row[] = [
     input: (own, other) => ({ projectId: own.projectId, query: other.key }),
     foreign: { empty: { participants: [], programs: [] } },
     // The matches have no Project ID; a test below checks their IDs.
+    projectIds: () => [],
+  },
+  {
+    name: "partner.search",
+    run: searchPartnerProject,
+    input: (own, other) => ({ projectId: own.projectId, query: other.key }),
+    foreign: { empty: { participants: [], programs: [] } },
     projectIds: () => [],
   },
   {

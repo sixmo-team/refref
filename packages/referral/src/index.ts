@@ -148,6 +148,7 @@ export {
   listBenefitRules,
   listRewardTerms,
   searchProject,
+  searchPartnerProject,
   getAnalyticsPeriod,
   getProgramSummary,
 } from "./console.js";

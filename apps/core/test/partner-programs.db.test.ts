@@ -75,9 +75,11 @@ it("memberShell: one slot, presentation only, no hidden coupon or status escalat
   // by this client. Neither disappears when the merchant edits a single color.
   const legacy = { ...view.json().widgetConfig, extension: "private", referralLink: "https://old.test/r/secret",
     cssVariables: { "--radius": "1rem", "--unknown": "url(https://old.test)" } };
-  await app.db.update(p.program).set({ config: sql`jsonb_set(${p.program.config}, '{widgetConfig}', ${JSON.stringify(legacy)}::jsonb)` })
-    .where(eq(p.program.id, programId));
-  const patch = await send(member, "partner.update", { programId, revision: single.json().revision,
+  const [imported] = await app.db.update(p.program).set({
+    config: sql`jsonb_set(${p.program.config}, '{widgetConfig}', ${JSON.stringify(legacy)}::jsonb)`,
+    revision: sql`${p.program.revision} + 1`,
+  }).where(eq(p.program.id, programId)).returning({ revision: p.program.revision });
+  const patch = await send(member, "partner.update", { programId, revision: imported!.revision,
     widgetConfig: { title: "Приглашение", cssVariables: { "--primary": "#884422" } } });
   expect(patch.statusCode).toBe(200);
   expect((await send(owner, "partner.configure", { programId, revision: patch.json().revision,

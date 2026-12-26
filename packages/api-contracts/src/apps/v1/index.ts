@@ -116,6 +116,7 @@ const projectPath = `${workspacePath}/projects/:projectId`;
  */
 export const consoleRoutes = {
   "partner.catalog": { method: "GET", path: `${projectPath}/partner/catalog` },
+  "partner.search": { method: "POST", path: `${projectPath}/partner/search` },
   "partner.create": { method: "POST", path: `${projectPath}/partner/programs` },
   "partner.get": { method: "GET", path: `${projectPath}/partner/programs/:programId` },
   "partner.payouts": { method: "GET", path: `${projectPath}/partner/payouts` },

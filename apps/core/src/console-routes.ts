@@ -106,6 +106,7 @@ import {
   rotateProjectSecret,
   rotateWebhookSecret,
   searchProject,
+  searchPartnerProject,
   sendWebhookTest,
   updateCustomUnitInConsole,
   updateDeliverySettings,
@@ -156,13 +157,14 @@ const programInput = ({ id, ...request }: Record<string, unknown>) => ({
 
 function memberCommand(edit: Auth["editWorkspaceMember"], operation: "workspace.updateRole" | "workspace.removeMember") {
   return (principal: Principal, input: unknown) => Effect.gen(function* () {
-    const body = consoleContracts[operation].request.parse(input);
-    const role = "role" in body ? body.role : null;
-    const status = yield* Effect.promise(() => edit(principal.id, principal.workspaceId, body.memberId, role));
+    const { memberId, role } = operation === "workspace.updateRole"
+      ? consoleContracts[operation].request.parse(input)
+      : { ...consoleContracts[operation].request.parse(input), role: null };
+    const status = yield* Effect.promise(() => edit(principal.id, principal.workspaceId, memberId, role));
     if (status === "not_member") return yield* Effect.fail(new ReferralError({ code: "not_found", message: "Member not found." }));
     if (status === "forbidden") return yield* Effect.fail(new ReferralError({ code: "forbidden", message: "Member change not allowed." }));
     if (status === "last_owner") return yield* Effect.fail(new ReferralError({ code: "conflict", message: "A Workspace must keep an owner." }));
-    return { memberId: body.memberId };
+    return { memberId };
   });
 }
 export const consoleServiceRoutes = (
@@ -173,6 +175,7 @@ export const consoleServiceRoutes = (
   invite?: ConsoleInviteConfig,
 ): ConsoleRoutes => ({
   "partner.catalog": { service: partnerCatalog },
+  "partner.search": { service: searchPartnerProject },
   "partner.create": { service: createPartnerProgram },
   "partner.get": { service: getPartnerProgram },
   "console.invite": { service: (principal, input) => consoleInvite(invite, principal, input) },

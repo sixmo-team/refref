@@ -12,7 +12,7 @@ import {
 import { partnerSchema as partner, schema, type DBType } from "@refref/coredb";
 import { publishFixture } from "../../../packages/referral/test/partner-portal-fixture.js";
 import { requestPayout } from "../../../packages/referral/src/partner/payouts.js";
-import { defaultProject } from "@refref/referral";
+import { defaultProject, intakeEvent } from "@refref/referral";
 import { defaultWidgetConfig } from "@refref/types";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
 import {
@@ -22,6 +22,7 @@ import {
   type TenantWorld,
 } from "../../../packages/coredb/test/tenant-world.js";
 import {
+  accepted,
   seedTenantFacts,
   type TenantProjectFacts,
 } from "../../../packages/referral/test/tenant-facts.js";
@@ -52,6 +53,9 @@ type Ids = TenantProjectFacts & {
   partnerFingerprint: string;
   claimId: string;
   rejectId: string;
+  purchaseId: string;
+  attemptId: string;
+  evaluationId: string;
 };
 
 // Native purchase history and partner-only ingress must not share a Project.
@@ -159,9 +163,27 @@ beforeAll(async () => {
     ...own, draftProgramId: "", partnerCodeId: `${own.key}-partner-code`,
     partnerParticipantId: `${own.key}-partner`, partnerTermsId: "", partnerFingerprint: "",
     payeeId: `${own.key}-withdrawal`, claimId: "", rejectId: "",
+    purchaseId: "", attemptId: "", evaluationId: "",
   });
   ids = { p1: initial(facts.p1), p2: initial(facts.p2), p3: initial(facts.p3) };
   for (const own of Object.values(ids)) {
+    const payment = await accepted(db, intakeEvent({
+      kind: "api_key", id: "history-fixture", workspaceId: own.workspaceId, environment: "live",
+    }, {
+      projectId: own.projectId, type: "purchase",
+      participant: { kind: "individual", externalId: own.refereeExternalId },
+      purchase: { resourceType: "invoice", externalResourceId: `page-${own.key}`, paidAt: new Date().toISOString(),
+        currency: "USD", currencyExponent: 2, paidAmountMinor: "350", commissionableAmountMinor: "350", taxMinor: "0" },
+    }));
+    const [history] = await sql<{ purchase: string; attempt: string; evaluation: string }[]>`
+      SELECT p.id AS purchase, a.id AS attempt, r.evaluation_id AS evaluation
+        FROM purchase p, webhook_delivery_attempt a, earned_reward r
+       WHERE p.event_id=${payment.eventId} AND a.delivery_id=${own.webhookDeliveryId} AND r.id=${own.earnedRewardId}
+       LIMIT 1`;
+    if (!history) throw new Error("Missing tenant history");
+    own.purchaseId = history.purchase;
+    own.attemptId = history.attempt;
+    own.evaluationId = history.evaluation;
     own.draftProgramId = `${own.programId}-draft`;
     const draftRuleId = `${own.programId}-draft-rule`;
     await sql`INSERT INTO program (id, project_id, kind, name, status, config)
@@ -217,7 +239,8 @@ beforeAll(async () => {
     const userId = world.users.memberA.userId;
     await db.insert(schema.participant).values({ id: payee, projectId, kind: "individual", externalId: "withdrawal",
       provenance: { principal: "system:seed", operation: "historical" } });
-    await db.insert(partner.owner).values({ projectId, participantId: payee, userId, verifiedBy: publisher.userId });
+    await db.insert(partner.owner).values({ projectId, participantId: payee, userId,
+      verifiedBy: publisher.userId, evidence: `verified payee ${payee}` });
     await db.insert(partner.commission).values([
       { projectId, programId, participantId: payee, id: `earned-${own.key}`, currency: "RUB", amountMinor: 300n,
         type: "cash", initialStatus: "approved" },
@@ -381,6 +404,8 @@ const reads: Entry[] = [
   entry("referrals.getById", (o) => ({ id: o.referralId })),
   entry("events.getById", (o) => ({ id: o.signupEventId })),
   entry("events.diagnosis", (o) => ({ eventId: o.signupEventId })),
+  entry("events.purchases", o => ({ referralId: o.referralId })),
+  entry("rewards.getAll", o => ({ referralId: o.referralId })),
   entry("rewards.getById", (o) => ({ id: o.earnedRewardId })),
   entry("analytics.summary", (o) => ({ programId: o.programId })),
   entry("analytics.period", (o) => ({ ...period, programId: o.programId })),
@@ -540,6 +565,8 @@ const writes: Entry[] = [
 ];
 // Routes that return only the records of the route's Project for another ID.
 const lists: Entry[] = [
+  entry("events.getAll", o => ({ participantId: o.refereeParticipantId })),
+  entry("referrals.getAll", o => ({ referrerParticipantId: o.referrerParticipantId })),
   entry("partner.payouts", o => ({ participantId: o.payeeId })),
   entry("rewards.directory", o => ({ ...directoryPage, programId: o.programId })),
   entry("partner.activity", o => ({ ...directoryPage, programId: o.draftProgramId }), "partner.activity program"),
@@ -558,7 +585,19 @@ const lists: Entry[] = [
   })),
   // World IDs and names contain the Project key, for example "p2-referrer".
   entry("search.global", (o) => ({ query: o.key })),
+  entry("partner.search", (o) => ({ query: o.key })),
 ];
+// A cursor is validated inside its parent scope; an out-of-scope cursor
+// must not disclose whether the other project's record exists.
+const cursors = [
+  entry("events.getAll", (o, own) => ({ participantId: own.refereeParticipantId, beforeId: o.signupEventId })),
+  entry("events.diagnosis", (o, own) => ({ eventId: own.signupEventId, beforeId: o.evaluationId })),
+  entry("events.purchases", (o, own) => ({ referralId: own.referralId, beforeId: o.purchaseId })),
+  entry("referrals.getAll", (o, own) => ({ referrerParticipantId: own.referrerParticipantId, beforeId: o.referralId })),
+  entry("rewards.getAll", (o, own) => ({ referralId: own.referralId, beforeId: o.earnedRewardId })),
+  entry("webhooks.attempts", (o, own) => ({ deliveryId: own.webhookDeliveryId, beforeId: o.attemptId })),
+];
+
 /** The records of a list response; search has two lists. */
 const records = (value: unknown): unknown[] =>
   Array.isArray(value)
@@ -675,7 +714,7 @@ describe("Console route table", () => {
       },
     );
     const covered = [
-      ...[...reads, ...writes, ...lists].flatMap(otherIdFields),
+      ...[...reads, ...writes, ...lists, ...cursors].flatMap(otherIdFields),
       // These identify global accounts or workspace membership, not a
       // project record. Each has a separate cross-scope case below.
       "workspace.team userId", "workspace.updateRole memberId", "workspace.removeMember memberId",
@@ -736,6 +775,12 @@ describe("Console isolation on PostgreSQL", () => {
     expect(response.statusCode).toBe(200);
     expect(isolatedTransport.resolve).toHaveBeenCalledExactlyOnceWith("p1.example.com");
     expect(isolatedTransport.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(cases(cursors))("rejects a foreign cursor for $label", async ({ entry, user, own, other }) => {
+    const read = (scope: Ids) => call(users[user], entry.operation, ids[own].projectId, entry.request(scope, ids[own]));
+    expect((await read(ids[own])).statusCode).toBe(200);
+    expect(refusal(await read(ids[other]))).toEqual({ status: 400, code: "INVALID_REQUEST" });
   });
 
   it.each(cases(lists))(
@@ -892,6 +937,7 @@ const projectRequests: Partial<
   Record<ConsoleOperation, (own: Ids) => Request>
 > = {
   "partner.catalog": () => ({}),
+  "partner.search": (own) => ({ query: own.key }),
   "partner.get": o => ({ programId: o.programId }),
   "partner.create": () => ({ templateId: "double-sided", name: "New" }),
   "partner.update": o => ({ ...editPartner(o), name: "Local" }),

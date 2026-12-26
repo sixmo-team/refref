@@ -1,4 +1,4 @@
-import { partnerSchema, schema, type DBType } from "@refref/coredb";
+import { partnerInstalled, partnerSchema, schema, type DBType } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { consoleContracts, type ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { participantKindSchema } from "@refref/api-contracts/v1";
@@ -62,6 +62,8 @@ const byRule =
   consoleContracts["benefitRules.terms"].request.safeExtend(projectScope);
 const searchQuery =
   consoleContracts["search.global"].request.safeExtend(projectScope);
+const partnerSearchQuery =
+  consoleContracts["partner.search"].request.safeExtend(projectScope);
 const programSummary =
   consoleContracts["analytics.summary"].request.safeExtend(projectScope);
 const analyticsPeriod =
@@ -267,14 +269,16 @@ export function getProject(principal: Principal, input: unknown) {
   return operation(projectOnly, principal, input, async (tx, body) => {
     pairReader(principal);
     const policy = partnerSchema.projectPolicy;
+    const admitted = await partnerInstalled(tx)
+      ? exists(tx.select({ id: policy.projectId }).from(policy).where(eq(policy.projectId, body.projectId)))
+      : sql`false`;
     const [row] = await tx
-      .select({ project: schema.project, admitted: policy.projectId })
+      .select({ project: schema.project, admitted })
       .from(schema.project)
-      .leftJoin(policy, eq(policy.projectId, schema.project.id))
       .where(eq(schema.project.id, body.projectId));
     if (!row) fail("not_found", "Project not found.");
     return { ...row.project, counterpartId: await counterpartId(tx, row.project),
-      ...(row.admitted && { partnerPrograms: true as const }) };
+      ...(row.admitted === true && { partnerPrograms: true as const }) };
   });
 }
 
@@ -1077,47 +1081,53 @@ export function listRewardTerms(principal: Principal, input: unknown) {
  * query matches nothing. The Console matches its own settings pages.
  */
 export function searchProject(principal: Principal, input: unknown) {
-  return operation(
-    searchQuery,
-    principal,
-    input,
-    async (tx, { projectId, query }) => {
-      if (query.trim().length === 0) return { participants: [], programs: [] };
-      const pattern = `%${query}%`;
-      const { participant, program } = schema;
-      const [participants, programs] = await Promise.all([
-        tx
-          .select({
-            id: participant.id,
-            kind: participant.kind,
-            externalId: participant.externalId,
-            name: participant.name,
-            email: participant.email,
-          })
-          .from(participant)
-          .where(
-            and(
-              eq(participant.projectId, projectId),
-              or(
-                ilike(participant.id, pattern),
-                ilike(participant.externalId, pattern),
-                ilike(participant.name, pattern),
-                ilike(participant.email, pattern),
-              ),
-            ),
-          )
-          .limit(5),
-        tx
-          .select({ id: program.id, name: program.name })
-          .from(program)
-          .where(
-            and(eq(program.projectId, projectId), ilike(program.name, pattern)),
-          )
-          .limit(5),
-      ]);
-      return { participants, programs };
-    },
+  return operation(searchQuery, principal, input, async (tx, { projectId, query }) => {
+    if (!query.trim()) return { participants: [], programs: [] };
+    const { participants, programs } = await projectMatches(tx, projectId, query.trim(), false);
+    return { participants, programs: programs.map(({ id, name }) => ({ id, name })) };
+  });
+}
+
+export function searchPartnerProject(principal: Principal, input: unknown) {
+  return operation(partnerSearchQuery, principal, input, (tx, { projectId, query }) =>
+    projectMatches(tx, projectId, query, true));
+}
+
+async function projectMatches(tx: Transaction, projectId: string, query: string, extended: boolean) {
+  const { participant: person, program, referralCode } = schema;
+  const literal = query.replace(/[\\%_]/g, "\\$&");
+  const pattern = `%${literal}%`;
+  const withPartner = extended && await partnerInstalled(tx);
+  const hasCode = (table: typeof referralCode | typeof partnerSchema.code, match: string) =>
+    exists(tx.select({ id: table.id }).from(table).where(and(
+      eq(table.projectId, person.projectId), eq(table.participantId, person.id), ilike(table.code, match),
+    )));
+  const matches = (match: string) => or(
+    ilike(person.id, match), ilike(person.externalId, match),
+    ilike(person.name, match), ilike(person.email, match),
+    extended ? hasCode(referralCode, match) : undefined,
+    withPartner ? hasCode(partnerSchema.code, match) : undefined,
   );
+  const participants = await tx.select({
+    id: person.id, kind: person.kind, externalId: person.externalId, name: person.name, email: person.email,
+  }).from(person).where(and(eq(person.projectId, projectId), matches(pattern)))
+    .orderBy(sql`coalesce(${matches(literal)}, false) DESC`, asc(person.id)).limit(5);
+
+  // The same ID can legitimately name two different programs. Do not join the
+  // catalogs to people: a participant can have several matching codes.
+  const catalog = tx.select({ id: program.id, name: program.name,
+    source: sql<"core" | "partner">`'core'::text`.as("source"),
+  }).from(program).where(and(eq(program.projectId, projectId), ilike(program.name, pattern)));
+  if (withPartner) {
+    const partner = partnerSchema.program;
+    catalog.unionAll(tx.select({ id: partner.id, name: partner.name,
+      source: sql<"core" | "partner">`'partner'::text`.as("source"),
+    }).from(partner).where(and(eq(partner.projectId, projectId), ilike(partner.name, pattern))));
+  }
+  const both = catalog.as("catalog");
+  const programs = await tx.select().from(both)
+    .orderBy(desc(ilike(both.name, literal)), asc(both.id), asc(both.source)).limit(5);
+  return { participants, programs };
 }
 
 /** `analytics.period`: grouped native facts in a single read-only snapshot. */

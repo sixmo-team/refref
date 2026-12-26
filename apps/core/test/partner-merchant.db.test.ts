@@ -15,7 +15,7 @@ const origin = "http://app.test";
 let cluster: Awaited<ReturnType<typeof startPostgres>>;
 let world: TenantWorld;
 let app: FastifyInstance;
-let owner: string, member: string;
+let owner: string, member: string, memberId: string;
 
 async function login(role: "owner" | "member") {
   const session = await signUpVerified(app, {
@@ -25,6 +25,7 @@ async function login(role: "owner" | "member") {
   expect(session.statusCode).toBe(200);
   const { user } = session.json<{ user: { id: string } }>();
   await app.db.insert(schema.workspaceMember).values({ workspaceId: world.workspaceA, userId: user.id, role });
+  if (role === "member") memberId = user.id;
   return session.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
 }
 
@@ -121,6 +122,45 @@ it("Снять URL: keep Sandbox, block a dependent link until its destination c
   expect((await point(`${site}/shop`)).statusCode).toBe(400);
 });
 
+it("Код без имени: two engines, a single old customer, literal matches and scoped POST", async () => {
+  const { projectId, programId, referrerParticipantId, referrerExternalId, refCode } = world.p1;
+  const search = (query: string, project = projectId, source = origin) => {
+    const route = consoleRequest("partner.search", { workspaceId: world.workspaceA, projectId: project }, { query });
+    expect(route.method).toBe("POST");
+    expect(route.url).not.toContain("?");
+    return app.inject({ ...route, headers: { origin: source, cookie: member, "x-refref-user": memberId } });
+  };
+  const native = await search(refCode);
+  expect(native.statusCode).toBe(200);
+  expect(native.headers["cache-control"]).toBe("private, no-store");
+  expect(native.json().participants).toMatchObject([{ id: referrerParticipantId, externalId: referrerExternalId, kind: "individual" }]);
+  await app.db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  await app.db.insert(p.program).values({ projectId, id: programId, name: "Program", templateId: "single-sided",
+    mode: "classic", status: "active", config: { secret: "not-for-search" } });
+  await app.db.insert(p.code).values(["bluesearch", "bluesearch2"].map(code => ({
+    id: code, projectId, programId, participantId: referrerParticipantId, code,
+  })));
+  const [person] = native.json().participants;
+  const prior = await app.db.query.participant.findFirst({ where: (t, { eq }) => eq(t.id, person.id) });
+  await app.db.insert(schema.participant).values(Array.from({ length: 250 }, (_, i) => ({
+    id: `recent-${i}`, projectId, externalId: `recent-${i}`, kind: "individual" as const,
+    name: `Recent ${i} bluesearch2`, provenance: prior!.provenance,
+  })));
+  const result = await search("  BlueSEARCH2 ");
+  expect(result.json().participants).toHaveLength(5);
+  expect(result.json().participants[0]).toEqual(person);
+  expect((await search("bluesear")).json().participants.filter((x: { id: string }) => x.id === person.id)).toHaveLength(1);
+  expect((await search("program")).json().programs).toEqual([
+    { id: programId, source: "partner", name: "Program" },
+    { id: programId, source: "core", name: expect.stringContaining("Program") },
+  ]);
+  for (const q of ["%", "_", "\\", world.p3.refCode])
+    expect((await search(q)).json()).toEqual({ participants: [], programs: [] });
+  expect((await search("bluesearch", world.p2.projectId)).json().participants).toEqual([]);
+  expect((await search("bluesearch", world.p3.projectId)).statusCode).toBe(404);
+  expect((await search("abc", projectId, "https://foreign.test")).statusCode).toBe(403);
+  for (const q of [" ", "x".repeat(101)]) expect((await search(q)).statusCode).toBe(400);
+});
 it("memberCatalog: only this project's program summaries and referral counts, never admin settings", async () => {
   const { projectId, sandboxProjectId, programId, referrerParticipantId } = world.p2;
   await app.db.insert(p.projectPolicy).values([projectId, sandboxProjectId].map(id => ({

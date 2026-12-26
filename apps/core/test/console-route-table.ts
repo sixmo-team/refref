@@ -32,6 +32,7 @@ export interface ConsoleScope {
 /** The operations that only a Workspace owner or admin can use. */
 const adminOnly: Record<ConsoleOperation, boolean> = {
   "partner.catalog": false,
+  "partner.search": false,
   "partner.create": false,
   "partner.get": false,
   "console.invite": false,
@@ -192,9 +193,9 @@ export function consoleRequest(
         url: path,
         query: Object.fromEntries(
           Object.entries(fields).map(([key, value]) => {
-            if (typeof value !== "string")
-              throw new Error(`${operation} sends ${key} as a string`);
-            return [key, value];
+            if (typeof value !== "string" && typeof value !== "number")
+              throw new Error(`${operation} needs a scalar query value for ${key}`);
+            return [key, String(value)];
           }),
         ),
       }

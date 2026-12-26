@@ -975,6 +975,14 @@ describe("financial ingress", () => {
     await migrate(database, native);
     const { p1 } = await createTenantWorld(client);
     const key = principal("workspaceA");
+    const consoleUser = { kind: "user", workspaceId: p1.workspaceId, id: "workspaceA-admin" } as const;
+    const project = { projectId: p1.projectId };
+    expect(await accepted(database, consoleModule.getProject(consoleUser, project)))
+      .toMatchObject({ id: p1.projectId, counterpartId: p1.sandboxProjectId });
+    expect(await accepted(database, consoleModule.searchPartnerProject(consoleUser, { ...project, query: p1.refCode })))
+      .toMatchObject({ participants: [{ id: p1.referrerParticipantId }] });
+    expect(await accepted(database, consoleModule.searchPartnerProject(consoleUser, { ...project, query: "Program" })))
+      .toMatchObject({ programs: [{ source: "core", id: p1.programId }] });
     const input = purchase(p1.projectId, p1.refereeExternalId, "first");
     const fact = await accepted(database, intakeEvent(key, input));
     const history = {
@@ -1088,12 +1096,13 @@ describe("financial ingress", () => {
     expect(await tableChecksums(client)).toEqual(before);
 
     // Stack an independently published bonus with the world's once rule.
+    const effectiveAt = tenantWorldStart.toISOString();
     await client`INSERT INTO public.benefit_rule (id,project_id,program_id,event_type,beneficiary_role,purpose,name,initial_effective_at)
-      VALUES ('bonus','p1-project','p1-program','purchase','referrer','bonus','Bonus',${tenantWorldStart})`;
+      VALUES ('bonus','p1-project','p1-program','purchase','referrer','bonus','Bonus',${effectiveAt})`;
     await client`INSERT INTO public.reward_terms_version (id,project_id,program_id,rule_id,beneficiary_role,benefit_kind,
       version,published_at,effective_at,enabled,calculation,fixed_amount_minor,currency,currency_exponent,duration_mode,author,change_note)
-      VALUES ('bonus-v1','p1-project','p1-program','bonus','referrer','credit',1,${tenantWorldStart},
-        ${tenantWorldStart},true,'fixed',25,'USD',2,'once','system:seed','Bonus')`;
+      VALUES ('bonus-v1','p1-project','p1-program','bonus','referrer','credit',1,${effectiveAt},
+        ${effectiveAt},true,'fixed',25,'USD',2,'once','system:seed','Bonus')`;
     await accepted(database, intakeEvent(key, {
       type: "signup", projectId, participant: input.participant, occurredAt: "2024-01-02T00:00:00Z",
     }));

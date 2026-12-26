@@ -98,6 +98,7 @@ describe("Console contracts", () => {
         "participants.getAll",
         "participants.getById",
         "partner.catalog",
+        "partner.search",
         "partner.create",
         "partner.get",
         "partner.update",
