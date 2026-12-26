@@ -184,8 +184,13 @@ it("backdatedPurchaseDoesNotLoseConversion: one native buyer beyond the first 10
   expect((await read()).current.revenue).toEqual([
     { currency: "USD", exponent: 2, amount: 9223372036854776053n },
   ]);
-  expect((await accepted(db, listReferrals(user, { projectId })))[0]?.facts?.revenue)
-    .toContainEqual({ currency: "USD", exponent: 2, amount: 9223372036854776053n });
+  // The all-time referral includes the end boundary and both DST payments.
+  const lifetime = (await accepted(db, listReferrals(user, { projectId })))[0]?.facts;
+  expect(lifetime?.purchaseCount).toBe(6);
+  expect(lifetime?.revenue).toEqual([
+    { currency: "JPY", exponent: 0, amount: 246n },
+    { currency: "USD", exponent: 2, amount: 9223372036854775807n + 3n * 123n },
+  ]);
   for (let n = 0; n < 250; n++) await refer(p, `later-referral-${n}`, db);
   expect((await read()).current).toMatchObject({ signups: 1, paid: 1, known: 1 });
   await accepted(db, submitPaidHistory(principal, {
