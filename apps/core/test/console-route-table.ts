@@ -42,6 +42,8 @@ const adminOnly: Record<ConsoleOperation, boolean> = {
   "partner.ruleToggle": true,
   "partner.ruleRemove": true,
   "partner.ruleReorder": true,
+  "partner.eventCreate": true,
+  "partner.eventStatus": true,
   "partner.list": true,
   "partner.settings": true,
   "partner.publish": true,

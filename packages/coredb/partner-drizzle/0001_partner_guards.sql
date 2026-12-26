@@ -17,6 +17,8 @@ CREATE TRIGGER immutable_owner BEFORE UPDATE OR DELETE ON partner.owner FOR EACH
 --> statement-breakpoint
 CREATE TRIGGER immutable_identity BEFORE UPDATE OR DELETE ON partner.identity FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
 --> statement-breakpoint
+CREATE TRIGGER immutable_order_evidence BEFORE UPDATE OR DELETE ON partner.order_evidence FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
+--> statement-breakpoint
 CREATE TRIGGER immutable_review BEFORE UPDATE OR DELETE ON partner.program_review FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
 --> statement-breakpoint
 CREATE TRIGGER immutable_terms BEFORE UPDATE OR DELETE ON partner.terms FOR EACH ROW EXECUTE FUNCTION partner.immutable_fact();
@@ -478,6 +480,32 @@ END;
 $$;
 --> statement-breakpoint
 CREATE TRIGGER reserve_alias AFTER INSERT ON partner.resource_alias FOR EACH ROW EXECUTE FUNCTION partner.reserve_alias();
+--> statement-breakpoint
+-- An unpaid but independently confirmed order also has one engine. Do not
+-- let a direct major payment or an early native adjustment claim it first.
+CREATE FUNCTION partner.guard_proven_order() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  proof partner.order_evidence%ROWTYPE;
+BEGIN
+  IF NEW.resource_type<>'order' THEN RETURN NEW; END IF;
+  SELECT a.* INTO proof FROM partner.order_evidence a JOIN public.source_namespace s
+    ON s.project_id=a.project_id AND s.id=NEW.source_namespace_id AND s.provider='api' AND s.account_key='default'
+    WHERE a.project_id=NEW.project_id AND a.order_id=NEW.external_resource_id;
+  IF FOUND AND (NEW.engine<>'partner' OR NOT EXISTS (
+    SELECT FROM partner.purchase b JOIN partner.event e ON e.project_id=b.project_id AND e.id=b.event_id
+    JOIN partner.referral r ON r.project_id=e.project_id AND r.id=e.referral_id
+    WHERE b.project_id=NEW.project_id AND b.id=NEW.purchase_id AND b.mode='frozen'
+      AND b.program_id=proof.program_id AND r.external_id=proof.external_id
+      AND e.metadata->'referralSnapshot'=proof.snapshot
+  )) THEN
+    RAISE EXCEPTION 'Verified checkout already owns order' USING ERRCODE='23505';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER guard_proven_order BEFORE INSERT ON partner.resource_owner FOR EACH ROW EXECUTE FUNCTION partner.guard_proven_order();
 --> statement-breakpoint
 CREATE FUNCTION partner.protect_resource() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

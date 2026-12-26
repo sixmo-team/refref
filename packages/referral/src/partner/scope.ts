@@ -22,6 +22,16 @@ export async function partnerKeyMember(tx: Transaction, issuedBy: string, grant:
 }
 
 
+/** Never let a project-wide classic key turn an arbitrary external ID into
+ * evidence of a trusted tenant. Retired aliases are not tenant bindings. */
+export async function requireTenantIdentity(tx: Transaction, projectId: string, participantId: string, externalId: string) {
+  const i = partner.identity;
+  const [binding] = await tx.select({ id: i.participantId }).from(i).where(and(
+    eq(i.projectId, projectId), eq(i.participantId, participantId), eq(i.kind, "group"),
+    eq(i.origin, "tenant"), eq(i.externalId, externalId),
+  ));
+  if (!binding) fail("conflict", "Unverified tenant.");
+}
 /** Within a transaction already authorized for this exact Project. A matching
  * native Program ID never grants access to a partner Program. */
 export async function requirePartnerScope(

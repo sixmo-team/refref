@@ -16,6 +16,8 @@ export {
   reorderPartnerRules,
 } from "./partner/rule-writers.js";
 export { resolveReferralCode } from "./partner/resolve.js";
+export { acceptClassic, createPartnerEvent, updatePartnerEventStatus } from "./partner/events.js";
+export { recordMinorPurchase } from "./partner/checkout.js";
 export { canIssuePartnerKey, readPartnerProgram } from "./partner/access.js";
 export {
   enrollParticipant,

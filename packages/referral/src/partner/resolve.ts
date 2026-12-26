@@ -4,27 +4,29 @@ import {
 import { partnerSchema as p, schema } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
 import type { PartnerKey } from "@refref/types";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import type { Effect } from "effect";
 import { participantByRef } from "../participants.js";
 import { serverNow } from "../programs.js";
 import { fail, ReferralError, transaction, type Transaction } from "../service.js";
 import { activeAt, currentTermsId, requireOwner } from "./membership.js";
 import { approvedEconomics } from "./program-policy.js";
-import { partnerKeyMember } from "./scope.js";
+import { partnerKeyMember, requireTenantIdentity } from "./scope.js";
 
 // Preserve the distinction on the partner wire without expanding native error codes.
-class EligibilityError extends ReferralError {
+export class EligibilityError extends ReferralError {
   constructor(readonly reason: "missing" | "inactive" | "self" | "claimed", message: string) {
     super({ code: reason === "missing" ? "not_found" : "conflict", message });
   }
 }
 
-async function checkAcceptance(tx: Transaction, program: typeof p.program.$inferSelect, participantId: string, userId: string) {
+export async function checkAcceptance(tx: Transaction, program: typeof p.program.$inferSelect, participantId: string,
+  userId: string, acceptedBy?: Date) {
   const a = p.acceptance;
   const accepted = (termsId?: string) => tx.select({ id: a.id }).from(a).where(and(
     eq(a.projectId, program.projectId), eq(a.programId, program.id), eq(a.participantId, participantId),
     eq(a.userId, userId), termsId === undefined ? undefined : eq(a.termsId, termsId),
+    termsId && acceptedBy ? lte(a.createdAt, acceptedBy) : undefined,
   )).limit(1);
   // Closing enrollment does not waive a previous participant's consent. An
   // administrative enrollment alone, however, was never a personal acceptance.
@@ -33,9 +35,9 @@ async function checkAcceptance(tx: Transaction, program: typeof p.program.$infer
   if (!termsId || !(await accepted(termsId)).length) fail("conflict", "Current acceptance required.");
 }
 
-async function checkBuyer(
+export async function checkBuyer(
   tx: Transaction, projectId: string, customerExternalId: string, referrerId: string,
-  kind: "individual" | "group", ingress: "partner" | "mixed", firstPaidOnly: boolean,
+  kind: "individual" | "group", ingress: "partner" | "mixed", firstPaidOnly: boolean, claim = false,
 ) {
   // Current and retired IDs address the same party, scoped to exactly one
   // kind. A verified owner is unique per project and participant.
@@ -46,12 +48,8 @@ async function checkBuyer(
   }
   if (buyer.id === referrerId) throw new EligibilityError("self", "Self-referral is not eligible");
   if (kind === "group") {
-    const i = p.identity;
-    const [bound] = await tx.select({ id: i.participantId }).from(i).where(and(
-      eq(i.projectId, projectId), eq(i.participantId, buyer.id), eq(i.kind, kind),
-      eq(i.origin, "tenant"), eq(i.externalId, customerExternalId),
-    ));
-    if (!bound || buyer.externalId !== customerExternalId) fail("conflict", "Unverified tenant.");
+    if (buyer.externalId !== customerExternalId) fail("conflict", "Unverified tenant.");
+    await requireTenantIdentity(tx, projectId, buyer.id, customerExternalId);
   }
   const { purchaseScope: scope, purchaseDomain: domain, firstClaim } = p;
   let subject: string | undefined;
@@ -61,6 +59,12 @@ async function checkBuyer(
       .where(and(eq(scope.projectId, projectId), eq(scope.participantId, buyer.id), eq(domain.engine, "partner")));
     if (!mapped) fail("conflict", "Unmapped buyer.");
     subject = mapped.id;
+    if (claim && firstPaidOnly) {
+      // Different participant aliases can name one approved economic subject.
+      // Read the claim after the domain lock, never in the locking statement.
+      const key = JSON.stringify(["partner.first", projectId, subject]);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+    }
     const [self] = await tx.select({ id: scope.participantId }).from(scope).where(and(
       eq(scope.projectId, projectId), eq(scope.domainId, subject), eq(scope.participantId, referrerId),
     ));

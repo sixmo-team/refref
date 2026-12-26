@@ -183,6 +183,7 @@ beforeAll(async () => {
   });
   await setActive(users.adminAB, world.workspaceB);
   const target = await consoleSession("role-target", world.workspaceA, "member");
+  await db.insert(partner.eventDefinition).values({ id: "known-signup", type: "signup", name: "Imported signup" });
   const [member] = await sql`SELECT id FROM workspace_member WHERE workspace_id=${world.workspaceA} AND user_id=${target.userId}`;
   memberForRole = member!.id as string;
   for (const own of Object.values(ids)) {
@@ -198,6 +199,11 @@ beforeAll(async () => {
     await db.insert(schema.participant).values({ id: participantId, projectId, kind: "individual",
       externalId: "same-verified-person", provenance: { principal: "system:seed", operation: "historical" } });
     await db.insert(partner.code).values({ id: own.partnerCodeId, projectId, programId, participantId, code: `peer${own.key}` });
+    await db.insert(partner.referral).values({ id: own.referralId, projectId, programId: own.draftProgramId,
+      referrerId: participantId, externalId: `incoming-${own.key}` });
+    await db.insert(partner.event).values({ id: own.signupEventId, projectId, programId: own.draftProgramId,
+      participantId, definitionId: "known-signup", mode: "classic", profile: "partner", transport: "web", status: "pending",
+      outcome: "processed", occurredAt: new Date("2024-01-01T00:00:00Z"), ruleSnapshot: { revision: 1, rules: [] } });
   }
 }, 60_000);
 afterAll(async () => {
@@ -362,6 +368,10 @@ const writes: Entry[] = [
     return [entry(op, (o, own) => ({ ...editPartner(o), id: own.signupRuleId, ...patch })),
       entry(op, (o, own) => ({ ...editPartner(own), id: o.signupRuleId, ...patch }), `${op} rule ID`)];
   }),
+  entry("partner.eventCreate", o => ({ eventType: "signup", programId: o.draftProgramId })),
+  entry("partner.eventCreate", o => ({ eventType: "signup", participantId: o.partnerParticipantId }), "partner.eventCreate participant"),
+  entry("partner.eventCreate", o => ({ eventType: "signup", referralId: o.referralId }), "partner.eventCreate referral"),
+  entry("partner.eventStatus", o => ({ id: o.signupEventId, status: "failed", reason: "Manual review" })),
   entry("partner.publish", (o, own) => ({ ...review(own), programId: o.programId })),
   entry("partner.publish", (o, own) => ({ ...review(own), expectedTermsId: o.partnerTermsId }), "partner.publish previous edition"),
   entry("partner.selfService", (o) => ({ programId: o.programId, enabled: false })),
@@ -803,6 +813,8 @@ const partnerRequests = {
   "partner.verifyOwnership": (own: Ids) => ({ ...proof(), participantId: own.partnerParticipantId }),
   "partner.enrollReferrer": (own: Ids) => ({ ...proof(), programId: own.programId }),
   "partner.setCodeActive": (own: Ids) => ({ codeId: own.partnerCodeId, isActive: false }),
+  "partner.eventCreate": (o: Ids) => ({ eventType: "signup", programId: o.draftProgramId, participantId: o.partnerParticipantId }),
+  "partner.eventStatus": (o: Ids) => ({ id: o.signupEventId, status: "failed", reason: "Manual review" }),
   "partner.ruleReorder": (o: Ids) => ruleOrder(o, o),
   "partner.ruleUpdate": (o: Ids) => ({ ...editPartner(o), id: o.signupRuleId, name: "Updated" }),
   "partner.ruleToggle": (o: Ids) => ({ ...editPartner(o), id: o.signupRuleId }),

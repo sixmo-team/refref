@@ -180,6 +180,25 @@ export const programReview = partner.table("program_review", {
     jsonb_typeof(${t.economics})='object' AND jsonb_typeof(${t.rewardConfig})='object' AND
     jsonb_typeof(${t.effectiveRules})='array' AND jsonb_typeof(${t.confirmation})='object'`),
 ]);
+// Only the offline, reconciled order ledger may supply pre-cutover proof.
+// A merchant API key cannot create evidence to approve a superseded price.
+export const orderEvidence = partner.table("order_evidence", {
+  projectId: text("project_id").notNull(),
+  orderId: text("order_id").notNull(),
+  programId: text("program_id").notNull(),
+  version: integer("version").notNull(),
+  externalId: text("external_id").notNull(),
+  snapshot: jsonb("snapshot").notNull(),
+  closedAt: instant("closed_at").notNull(),
+  evidence: text("evidence").notNull(),
+}, t => [
+  primaryKey({ columns: [t.projectId, t.orderId] }),
+  foreignKey({ name: "order_review_fk", columns: [t.projectId, t.programId, t.version],
+    foreignColumns: [programReview.projectId, programReview.programId, programReview.version] }).onDelete("restrict"),
+  check("order_evidence_shape", sql`(btrim(${t.evidence})<>'' AND btrim(${t.externalId})<>'' AND btrim(${t.orderId})<>''
+    AND ${t.snapshot}#>>'{attribution,productId}'=${t.projectId} AND ${t.snapshot}#>>'{attribution,programId}'=${t.programId}
+    AND (${t.snapshot}->>'acceptedAt')::timestamptz<=${t.closedAt}) IS TRUE`),
+]);
 export const terms = partner.table("terms", {
   ...record(),
   projectId: text("project_id").notNull(),

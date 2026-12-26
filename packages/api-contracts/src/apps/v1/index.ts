@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { partnerAdminContracts } from "../../partner/admission";
 import { partnerProgramContracts } from "../../partner/programs";
+import { classicEventContracts } from "../../partner/events";
 import { classicRuleContracts } from "../../partner/classic-rules";
 import { analyticsContracts } from "./analytics";
 import { benefitRuleContracts } from "./benefit-rules";
@@ -52,6 +53,7 @@ export { templateTermsInput } from "./program-templates";
 export const consoleContracts = {
   ...projectContracts,
   ...partnerProgramContracts,
+  ...classicEventContracts,
   ...classicRuleContracts,
   ...partnerAdminContracts,
   ...programContracts,
@@ -113,6 +115,8 @@ export const consoleRoutes = {
   "partner.ruleToggle": { method: "POST", path: `${projectPath}/partner/rules/:id/toggle` },
   "partner.ruleRemove": { method: "POST", path: `${projectPath}/partner/rules/:id/remove` },
   "partner.ruleReorder": { method: "POST", path: `${projectPath}/partner/rules/reorder` },
+  "partner.eventCreate": { method: "POST", path: `${projectPath}/partner/events` },
+  "partner.eventStatus": { method: "PATCH", path: `${projectPath}/partner/events/:id` },
   "partner.list": { method: "GET", path: `${projectPath}/partner/programs` },
   "partner.settings": { method: "GET", path: `${projectPath}/partner/programs/:programId/settings` },
   "partner.publish": { method: "POST", path: `${projectPath}/partner/programs/:programId/terms` },

@@ -108,6 +108,8 @@ describe("Console contracts", () => {
         "partner.ruleToggle",
         "partner.ruleRemove",
         "partner.ruleReorder",
+        "partner.eventCreate",
+        "partner.eventStatus",
         "partner.list",
         "partner.settings",
         "partner.publish",
