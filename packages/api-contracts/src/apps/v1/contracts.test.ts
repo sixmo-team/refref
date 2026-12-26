@@ -658,6 +658,33 @@ describe("Console contracts", () => {
     expect(update.safeParse({ url: "ftp://acme.example" }).success).toBe(false);
   });
 
+  it("Анкета: only explicit, complete answers can become Project metadata", () => {
+    const request = consoleContracts["project.create"].request;
+    const name = "ACME";
+    const answers = {
+      appType: "mobile_app", useCase: ["referrals", "affiliates"],
+      paymentProvider: "other", otherPaymentProvider: "  Local  ",
+    };
+    expect(request.parse({ name })).toEqual({ name });
+    expect(request.parse({ name, onboarding: answers })).toEqual({
+      name, onboarding: { ...answers, otherPaymentProvider: "Local" },
+    });
+    for (const paymentProvider of ["stripe", "chargebee", "paddle", "lemonsqueezy"]) {
+      const onboarding = { appType: "ecommerce", useCase: ["affiliates"], paymentProvider };
+      expect(request.parse({ name, onboarding })).toEqual({ name, onboarding });
+    }
+    for (const onboarding of [
+      { ...answers, otherPaymentProvider: "   " }, { ...answers, otherPaymentProvider: undefined },
+      { ...answers, paymentProvider: "paddle" }, { ...answers, onboardingCompleted: true },
+      { ...answers, useCase: [] }, { ...answers, useCase: ["referrals", "referrals"] },
+      { ...answers, appType: "data_uri" }, { ...answers, useCase: ["other"] },
+    ]) expect(request.safeParse({ name, onboarding }).success).toBe(false);
+    expect(request.safeParse({ name, metadata: "{}" }).success).toBe(false);
+    const update = consoleContracts["project.update"].request;
+    expect(update.parse({ url: null })).toEqual({ url: null });
+    expect(update.parse({ name })).toEqual({ name });
+    expect(update.safeParse({ name, metadata: null }).success).toBe(false);
+  });
   it("takes qualifying event types: at least one, each once, each a known format", () => {
     const qualifying =
       consoleContracts["project.updateQualifyingEventTypes"].request;

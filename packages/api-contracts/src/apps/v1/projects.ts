@@ -21,18 +21,28 @@ const projectName = z
   .trim()
   .min(1, "Name is required")
   .max(100, "Name is too long");
+const onboarding = z.strictObject({
+  appType: z.enum(["saas", "ecommerce", "mobile_app", "marketplace", "content_platform", "other"]),
+  useCase: z.array(z.enum(["referrals", "affiliates"]))
+    .min(1).max(2).refine((goals) => new Set(goals).size === goals.length, "Select each goal once"),
+  paymentProvider: z.enum(["stripe", "chargebee", "lemonsqueezy", "paddle", "other"]),
+  otherPaymentProvider: z.string().trim().min(1).optional(),
+}).refine((answers) => (answers.paymentProvider === "other") === (answers.otherPaymentProvider !== undefined), {
+  path: ["otherPaymentProvider"], message: "Enter a provider name only when choosing Other",
+});
 /** A new Project pair. A product without a website has no `url`. */
 const createProjectInput = z.strictObject({
   name: projectName,
   url: httpUrl().nullable().optional(),
   logo: httpUrl().max(2048).nullable().optional(),
+  onboarding: onboarding.optional(),
 });
 /** An HTTPS image of the brand, or null to remove it. */
 const brandImage = brandImageUrlSchema.nullable().optional();
 // The service refuses an update that changes nothing.
 const updateProjectInput = z.strictObject({
   name: projectName.optional(),
-  url: httpUrl().optional(),
+  url: httpUrl().nullable().optional(),
   // The brand of the Project; null removes an image or the color.
   logo: brandImage,
   logoDark: brandImage,
