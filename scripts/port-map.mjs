@@ -107,6 +107,7 @@ export function register(row) {
   return sha256(JSON.stringify(cols.map(k => row[k])));
 }
 
+import { verifySourceEvidence } from './source-offer.mjs';
 function currentCandidate() {
   const [commit, tree, ...parents] = git(['show', '-s', '--format=%H %T %P', 'HEAD']).trim().split(' ');
   if (parents.length === 2 && parents[0] === F) return {commit, tree, revision: 'I'};
@@ -183,9 +184,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (flag !== '--phase' || !['plan', 'release'].includes(phase)) throw Error('Expected --phase plan|release');
   const dir = phase === 'release' ? '/evidence/refref' : reports;
   const trees = inputs();
-  const proof = phase === 'release' ? {
-    files: blobs('HEAD'), verify: evidenceFor(dir, currentCandidate()),
-  } : undefined;
+  let proof;
+  if (phase === 'release') {
+    const candidate = currentCandidate();
+    verifySourceEvidence(dir, candidate);
+    proof = {files: blobs('HEAD'), verify: evidenceFor(dir, candidate)};
+  }
   const map = proof ? load('port-map', dir) : dispositions;
   const parity = proof ? load('parity', dir) : reference;
   const errors = [...checkMap(map, trees, phase, proof), ...checkParity(parity, phase, proof)];
