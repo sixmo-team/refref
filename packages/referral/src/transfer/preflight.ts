@@ -1,0 +1,292 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { DBType } from '@refref/coredb';
+
+// SHA-256 over the exact `git ls-tree -r <sha> <paths>` records. Includes
+// every SQL and snapshot, not just the head schema or the journal labels.
+const roots = {
+  B: { sha: '81af934fec3b20990a4d9af7ed472d0d14d73a82', tree: '142313c3ee19de613c0d96af613bd445364a80125d27623ad53da44b62acdd94' },
+  F: { sha: '3c7a0d0a451d11775af01e9c546d1c5fa4b31686', tree: '9cf153c5ee78a1dabd899daaf4322c976593d05a71884fc8db0034da01187645' },
+  U: { sha: '3ea17bf7766e6e3a34aa70f9742c40ba4bc64827', tree: '6a6e9e92403cfb23f058c022638bc7b9f2a220850b03283d7ee751b1671297ea' },
+};
+type Root = keyof typeof roots;
+const folder = 'packages/coredb/drizzle';
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+const fingerprint = /^[0-9a-f]{64}$/;
+function requireProof(ok: unknown): asserts ok {
+  if (!ok) throw new Error('Unverified transfer input');
+}
+
+type Table = { columns: Record<string, { type: string; primaryKey: boolean; notNull: boolean }> };
+type Entry = { idx: number; tag: string; when: number };
+type Chain = {
+  sha: string; tree: string; files: Record<string, string>; blobs: Record<string, string>;
+  steps: { tag: string; when: number; sql: string; hash: string; blob: string; snapshot: string; tables: Record<string, Table> }[];
+};
+export function validateFiles(root: Root, files: Record<string, string>): Chain {
+  requireProof(Object.hasOwn(roots, root));
+  const blobs: Record<string, string> = {};
+  const tree = digest(Object.keys(files).sort().map(path => {
+    const text = files[path]!;
+    const blob = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex');
+    blobs[path] = blob;
+    return `100644 blob ${blob}\t${path}\n`;
+  }).join(''));
+  requireProof(tree === roots[root].tree);
+  const entries: Entry[] = JSON.parse(files[`${folder}/meta/_journal.json`]!).entries;
+  const steps = entries.map(({ idx, tag, when }, i) => {
+    const path = `${folder}/${tag}.sql`;
+    const snapshot = `${folder}/meta/${tag.slice(0, 4)}_snapshot.json`;
+    const sql = files[path]!;
+    const tables: Record<string, Table> = JSON.parse(files[snapshot]!).tables;
+    requireProof(idx === i && when > (entries[i - 1]?.when ?? 0));
+    return { tag, when, sql, hash: digest(sql), blob: blobs[path]!, snapshot: blobs[snapshot]!, tables };
+  });
+  return { ...roots[root], files, blobs, steps };
+}
+
+export function extract(root: Root) {
+  requireProof(Object.hasOwn(roots, root));
+  const base = fileURLToPath(new URL(`../../../../../inputs/${root}/`, import.meta.url));
+  const paths = root === 'U' ? [] : ['packages/coredb/src/schema.ts', 'packages/coredb/drizzle.config.ts',
+    root === 'B' ? 'docker-compose.yml' : 'infra/migrate.mjs'];
+  for (const dir of [folder, `${folder}/meta`]) {
+    requireProof(realpathSync(base + dir) === base + dir);
+    for (const name of readdirSync(base + dir)) {
+      if (`${dir}/${name}` !== `${folder}/meta`) paths.push(`${dir}/${name}`);
+    }
+  }
+  const files: Record<string, string> = {};
+  for (const path of paths) {
+    requireProof(realpathSync(base + path) === base + path && lstatSync(base + path).isFile());
+    files[path] = readFileSync(base + path, 'utf8');
+  }
+  return validateFiles(root, files);
+}
+
+type Journal = { hash: string; created_at: string }[];
+type Catalogs = Record<string, string>;
+function matches(rows: Journal, steps: { when: number; hash: string }[]) {
+  return rows.length === steps.length && rows.every((row, i) =>
+    row.hash === steps[i]!.hash && row.created_at === String(steps[i]!.when));
+}
+
+// A push is a candidate for forensic recovery only. No journal is created.
+export function classify(fork: Chain, journal: Journal | null, schema: string, references: Catalogs) {
+  if (fork.sha !== roots.F.sha || !fingerprint.test(schema)) return 'UNKNOWN';
+  if (journal === null) return schema === references.B ? 'B_PUSH' : 'UNKNOWN';
+  const n = journal.length;
+  if (n < 3 || !matches(journal, fork.steps.slice(0, n))) return 'UNKNOWN';
+  const stage = n === 3 ? 'B' : n === fork.steps.length ? 'F' : `F:${n}`;
+  return schema === references[stage] ? stage : 'UNKNOWN';
+}
+
+type Sql = DBType['$client'];
+type Tx = Parameters<Parameters<Sql['begin']>[1]>[0];
+// Digest deparsed PostgreSQL 16 definitions, not OIDs or physical column
+// positions (push and ALTER can produce different attnums). Internal FK
+// trigger names contain OIDs; record their state without those names.
+async function catalog(tx: Tx) {
+  const rows = await tx<{ item: string }[]>`
+    WITH ns AS (SELECT oid,nspname FROM pg_namespace WHERE nspname NOT IN
+      ('pg_catalog','information_schema','pg_toast','drizzle','refref_guard') AND nspname !~ '^pg_(toast_)?temp_[0-9]+$'),
+    rel AS (SELECT c.*,n.nspname FROM pg_class c JOIN ns n ON n.oid=c.relnamespace),
+    items AS (
+      SELECT jsonb_build_array('schema',nspname) v FROM ns
+      UNION ALL SELECT jsonb_build_array('extension',extname,extversion) FROM pg_extension
+      UNION ALL SELECT jsonb_build_array('relation',nspname,relname,relkind,relpersistence,relrowsecurity,relforcerowsecurity)
+        FROM rel
+      UNION ALL SELECT jsonb_build_array('column',r.nspname,r.relname,a.attname,format_type(a.atttypid,a.atttypmod),
+        a.attnotnull,a.attidentity,a.attgenerated,a.attcollation::regcollation::text,pg_get_expr(d.adbin,d.adrelid))
+        FROM rel r JOIN pg_attribute a ON a.attrelid=r.oid LEFT JOIN pg_attrdef d ON d.adrelid=r.oid AND d.adnum=a.attnum
+        WHERE a.attnum>0 AND NOT a.attisdropped
+      UNION ALL SELECT jsonb_build_array('constraint',conrelid::regclass::text,conname,convalidated,pg_get_constraintdef(c.oid))
+        FROM pg_constraint c JOIN ns n ON n.oid=c.connamespace
+      UNION ALL SELECT jsonb_build_array('index',pg_get_indexdef(i.indexrelid),i.indisvalid,i.indisready,i.indislive)
+        FROM pg_index i JOIN rel r ON r.oid=i.indrelid
+      UNION ALL SELECT jsonb_build_array('trigger',r.nspname,r.relname,t.tgenabled,
+        CASE WHEN t.tgisinternal THEN t.tgfoid::regproc::text ELSE pg_get_triggerdef(t.oid) END)
+        FROM pg_trigger t JOIN rel r ON r.oid=t.tgrelid
+      UNION ALL SELECT jsonb_build_array('function',pg_get_functiondef(p.oid)) FROM pg_proc p JOIN ns n ON n.oid=p.pronamespace
+        WHERE NOT EXISTS (SELECT FROM pg_depend WHERE classid='pg_proc'::regclass AND objid=p.oid AND deptype='e')
+      UNION ALL SELECT jsonb_build_array('type',nspname,typname,typtype) FROM pg_type JOIN ns ON ns.oid=typnamespace
+      UNION ALL SELECT jsonb_build_array('policy',to_jsonb(p)) FROM pg_policies p JOIN ns ON ns.nspname=p.schemaname
+    ) SELECT v::text AS item FROM items ORDER BY v::text COLLATE "C"`;
+  return digest(rows.map(row => row.item).join('\n'));
+}
+
+async function readOnly<T>(sql: Sql, work: (tx: Tx) => Promise<T>) {
+  return sql.begin('isolation level repeatable read read only', async tx => {
+    await tx`SET LOCAL search_path = pg_catalog`;
+    await tx`SET LOCAL row_security = off`;
+    await tx`SET LOCAL statement_timeout = '30s'`;
+    return work(tx);
+  });
+}
+
+// Generate reference fingerprints on separately provisioned disposable
+// fixtures, never by trusting the inspected database as its own reference.
+export const catalogDigest = (sql: Sql) => readOnly(sql, catalog);
+
+export type Evidence = {
+  catalogs: Catalogs;
+  sourceMarker: string;
+  targetMarker: string;
+  partnerSteps?: { when: number; hash: string }[];
+  time?: { zone: string; dstEvidence: string; precisionEvidence: string };
+  availableBytes?: string;
+  requiredBytes?: string;
+};
+
+type Summary = { version: number; checkpoint: string; bytes: string; schema: string; counts: Record<string, string> };
+export type Inventory = { source: Summary; target: Summary; stage: string; timeBasis: string | null; blockers: string[] };
+
+async function inventory(tx: Tx) {
+  const [info] = await tx`
+    SELECT current_setting('server_version_num')::int AS version, pg_current_snapshot()::text AS checkpoint,
+      pg_database_size(current_database())::text AS bytes,
+      (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS db,
+      CASE WHEN has_function_privilege('pg_control_system()', 'execute') THEN
+        (SELECT system_identifier::text FROM pg_control_system()) END AS cluster,
+      EXISTS (SELECT FROM pg_extension WHERE extname='btree_gist') AS gist,
+      EXISTS (SELECT FROM pg_namespace WHERE nspname='drizzle') AS drizzle,
+      EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('drizzle.__drizzle_migrations') AND relkind='r'
+        AND NOT relrowsecurity) AS journal,
+      EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('refref_guard.installation') AND relkind='r') AS marked,
+      EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('drizzle.partner_migrations') AND relkind='r'
+        AND NOT relrowsecurity) AS partner,
+      NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='drizzle'
+        AND NOT (
+          (c.relname IN ('__drizzle_migrations','partner_migrations') AND c.relkind='r' AND NOT c.relhassubclass
+            AND NOT c.relrowsecurity AND NOT c.relhastriggers
+            AND (SELECT array_agg(a.attname::text||':'||format_type(a.atttypid,a.atttypmod) ORDER BY a.attnum)
+              FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
+              =ARRAY['id:integer','hash:text','created_at:bigint']
+            AND EXISTS (SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary
+              AND i.indisvalid AND i.indnkeyatts=1 AND i.indkey[0]=1)) OR
+          (c.relname IN ('__drizzle_migrations_pkey','partner_migrations_pkey') AND c.relkind='i') OR
+          (c.relname IN ('__drizzle_migrations_id_seq','partner_migrations_id_seq') AND c.relkind='S'))) AS known,
+      NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) AND session_user=current_user
+        AND current_setting('transaction_read_only')='on' AS restricted FROM pg_roles WHERE rolname=current_user`;
+  requireProof(info);
+  const markers = info.marked ? await tx`SELECT marker::text FROM ONLY refref_guard.installation LIMIT 2` : [];
+  const marker = markers.length === 1 ? markers[0]?.marker : null;
+  const journal = !info.known ? [] : info.journal
+    ? await tx<Journal>`SELECT hash,created_at::text FROM ONLY drizzle.__drizzle_migrations ORDER BY id LIMIT 9`
+    : info.drizzle ? [] : null;
+  const schema = await catalog(tx);
+  const tables = await tx<{ name: string; space: string }[]>`
+    SELECT relname AS name,nspname AS space FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE nspname IN ('public','partner') AND relkind IN ('r','p') ORDER BY 2,1`;
+  const summary = { version: Number(info.version), checkpoint: String(info.checkpoint), bytes: String(info.bytes),
+    schema, counts: {} as Record<string, string> };
+  return { info, marker, journal, tables, summary };
+}
+
+async function counts(tx: Tx, db: { tables: { name: string; space: string }[]; summary: Summary }) {
+  for (const { name, space } of db.tables) {
+    const [row] = await tx`SELECT count(*)::text AS n FROM ${tx(space)}.${tx(name)}`;
+    db.summary.counts[`${space}.${name}`] = String(row!.n);
+  }
+}
+
+// Only a private evidence sink may receive these values. They never enter
+// Inventory. PostgreSQL text output avoids rounding decimals or timestamps,
+// and keeps SQL NULL distinct from jsonb 'null' and from an absent column.
+export type SourceRecord = {
+  table: string; id: string; values: Record<string, string | null>;
+  columns: Table['columns']; absent: string[];
+};
+async function scan(tx: Tx, tables: Record<string, Table>, final: Record<string, Table>,
+  receive?: (record: SourceRecord) => Promise<void>) {
+  const columns = await tx<{ table_name: string; col: string; kind: string; required: boolean; pk: boolean }[]>`
+    SELECT 'public.'||c.relname AS table_name,a.attname AS col,format_type(a.atttypid,a.atttypmod) AS kind,
+      a.attnotnull AS required, EXISTS (SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary
+        AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum) AS pk
+    FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+    WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped`;
+  if (columns.length !== Object.values(tables).reduce((n,t) => n + Object.keys(t.columns).length, 0)) return false;
+  for (const row of columns) {
+    const field = tables[row.table_name]?.columns[row.col];
+    if (!field || field.type.replace(', ', ',') !== row.kind.replace('timestamp without time zone', 'timestamp') ||
+      field.notNull !== row.required || field.primaryKey !== row.pk) return false;
+  }
+  if (receive) {
+    await tx`SET LOCAL DateStyle = 'ISO, YMD'`;
+    await tx`SET LOCAL TimeZone = 'UTC'`;
+    for (const [table, { columns }] of Object.entries(tables)) {
+      const absent = Object.keys(final[table]!.columns).filter(k => !Object.hasOwn(columns, k));
+      // Identifiers come exclusively from the pinned snapshots.
+      const fields = Object.keys(columns).map(k => `\"${k}\"::text AS \"${k}\"`).join(',');
+      const query = tx.unsafe<Record<string, string | null>[]>(`SELECT ${fields} FROM public.\"${table.slice(7)}\" ORDER BY id`);
+      for await (const batch of query.cursor(256)) {
+        for (const values of batch) await receive({ table, id: values.id!, values, columns, absent });
+      }
+    }
+  }
+  return true;
+}
+
+export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
+  receive?: (record: SourceRecord) => Promise<void>): Promise<Inventory> {
+  const base = extract('B'), fork = extract('F'), upstream = extract('U');
+  requireProof(base.steps.every((step, i) => step.blob === fork.steps[i]?.blob && step.snapshot === fork.steps[i]?.snapshot));
+  const refs = evidence?.catalogs ?? {};
+  const src = await readOnly(source, async tx => {
+    const db = await inventory(tx);
+    const stage = db.info.partner ? 'UNKNOWN' : classify(fork, db.journal, db.summary.schema, refs);
+    const issues: string[] = [];
+    if (stage !== 'F') issues.push('SOURCE_LINEAGE');
+    if (stage !== 'UNKNOWN') {
+      const tables = fork.steps[(db.journal?.length ?? 3) - 1]!.tables;
+      const permitted = db.marker && db.marker === evidence?.sourceMarker && db.info.restricted && db.info.cluster;
+      if (Object.keys(tables).length !== db.tables.length || db.tables.some(t => !tables[`${t.space}.${t.name}`]) ||
+        !await scan(tx, tables, fork.steps.at(-1)!.tables, permitted ? receive : undefined)) {
+        issues.push('SOURCE_SCHEMA');
+      } else {
+        await counts(tx, db);
+        const [risk] = await tx`
+          SELECT EXISTS (SELECT FROM public.event e JOIN public.event_definition d ON d.id=e.event_definition_id
+            WHERE d.type='purchase' AND e.metadata->>'orderId' IS NOT NULL
+            GROUP BY e.product_id,e.event_definition_id,e.metadata->>'orderId' HAVING count(*)>1) AS duplicates,
+          EXISTS (SELECT FROM public.reward WHERE amount IS NOT NULL AND
+            (currency IS NULL OR currency NOT IN ('USD','EUR','GBP','RUB'))) AS currency,
+          EXISTS (SELECT FROM public.participant WHERE external_id IS NOT NULL
+            GROUP BY external_id HAVING count(DISTINCT product_id)>1) AS ambiguous`;
+        if (risk?.duplicates) issues.push('DUPLICATE_ORDER');
+        if (risk?.currency) issues.push('UNKNOWN_CURRENCY');
+        if (risk?.ambiguous) issues.push('OWNER_MAPPING_REQUIRED');
+      }
+    }
+    const time = evidence?.time;
+    const [zone] = time && fingerprint.test(time.dstEvidence) && fingerprint.test(time.precisionEvidence)
+      ? await tx`SELECT name FROM pg_timezone_names WHERE name=${time.zone}` : [];
+    if (!zone) issues.push('TIME_BASIS');
+    return { ...db, stage, issues, timeBasis: zone?.name ?? null };
+  });
+  const dst = await readOnly(target, async tx => {
+    const db = await inventory(tx);
+    const valid = db.summary.schema === refs.target && db.info.gist && db.journal && matches(db.journal, upstream.steps);
+    if (valid) await counts(tx, db);
+    const partner = db.info.partner
+      ? await tx<Journal>`SELECT hash,created_at::text FROM ONLY drizzle.partner_migrations ORDER BY id LIMIT 6` : [];
+    const steps = evidence?.partnerSteps;
+    const verifiedPartner = steps?.length === 5 && steps.every((s, i) => fingerprint.test(s.hash) &&
+      Number.isSafeInteger(s.when) && s.when > (steps[i - 1]?.when ?? 0)) && matches(partner, steps);
+    return { ...db, valid: Boolean(valid), verifiedPartner };
+  });
+  const blockers = src.issues;
+  if (!dst.valid) blockers.push('TARGET_LINEAGE');
+  if (!dst.verifiedPartner || !dst.tables.some(t => t.space === 'partner' && t.name === 'project_policy')) blockers.push('TARGET_PARTNER');
+  if (Object.values(dst.summary.counts).some(n => n !== '0')) blockers.push('TARGET_NOT_EMPTY');
+  if (src.info.cluster === dst.info.cluster && src.info.db === dst.info.db || src.marker && src.marker === dst.marker)
+    blockers.push('SAME_DATABASE');
+  if (!src.info.cluster || !dst.info.cluster || !src.marker || !dst.marker ||
+    src.marker !== evidence?.sourceMarker || dst.marker !== evidence?.targetMarker) blockers.push('DATABASE_IDENTITY');
+  if (![src, dst].every(db => db.info.restricted && Math.trunc(db.summary.version / 10000) === 16)) blockers.push('DATABASE_POLICY');
+  const { availableBytes, requiredBytes } = evidence ?? {};
+  if (!availableBytes || !requiredBytes || !/^[1-9]\d*$/.test(availableBytes) || !/^[1-9]\d*$/.test(requiredBytes) ||
+      BigInt(availableBytes) < BigInt(requiredBytes) || BigInt(requiredBytes) < BigInt(src.summary.bytes)) blockers.push('CAPACITY');
+  return { source: src.summary, target: dst.summary, stage: src.stage, timeBasis: src.timeBasis, blockers };
+}
