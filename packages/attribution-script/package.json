@@ -4,14 +4,29 @@
   "private": true,
   "description": "Attribution script for tracking referral sources and managing attribution data",
   "type": "module",
-  "main": "./dist/attribution-script.umd.js",
+  "main": "./dist/attribution-script.cjs",
   "module": "./dist/attribution-script.es.js",
   "types": "./dist/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/types/index.d.ts",
-      "import": "./dist/attribution-script.es.js",
-      "require": "./dist/attribution-script.umd.js"
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/attribution-script.es.js"
+      },
+      "require": {
+        "types": "./dist/types/index.d.cts",
+        "default": "./dist/attribution-script.cjs"
+      }
+    },
+    "./classic": {
+      "import": {
+        "types": "./dist/classic/types/index.d.ts",
+        "default": "./dist/classic/attribution-script.es.js"
+      },
+      "require": {
+        "types": "./dist/classic/types/index.d.cts",
+        "default": "./dist/classic/attribution-script.cjs"
+      }
     },
     "./dist/*": "./dist/*"
   },
@@ -20,8 +35,8 @@
   ],
   "scripts": {
     "dev": "vite --port 5174",
-    "build": "vite build --mode development",
-    "build:release": "vite build --mode production",
+    "build": "vite build --mode development && vite build --mode classic-development",
+    "build:release": "vite build --mode production && vite build --mode classic-production",
     "clean": "rm -rf dist src/**/*.js src/**/*.js.map",
     "lint": "eslint . --report-unused-disable-directives",
     "test:run": "vitest run",
