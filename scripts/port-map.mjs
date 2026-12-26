@@ -17,7 +17,7 @@ const headers = {
 // the removal of one table-driven variant, needs a new review before release.
 const inventory = {
   'port-map': '6a423ea2b43b4dc10f910d0f6623c5d8ce08eafb8b234e5016c27c677fd33bd3',
-  parity: 'ecac2af607320beed8e7b4981067dcfc9d830921266db0545a5d344701e2072a',
+  parity: 'f8a28ba95ac250f90b095643df21c3c1139e38adddd85f2937d93010b581a317',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const file = s => typeof s === 'string' && !/[\x00-\x1f\\:]/.test(s) &&
