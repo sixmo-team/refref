@@ -1,4 +1,4 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { Button } from "@refref/ui/components/ui/button";
 import { useSignOut } from "../../lib/sign-out";
 import { useMutation } from "@tanstack/react-query";
@@ -38,6 +38,8 @@ export const Route = createFileRoute("/_app/no-workspace")({
             <Button onClick={() => window.location.assign("/")}>
               Load again
             </Button>
+            <Button nativeButton={false} variant="outline" render={<Link to="/settings/account/profile" />}>Profile</Button>
+            <Button nativeButton={false} variant="outline" render={<Link to="/participant-portal" />}>Partner portal</Button>
             <Button variant="outline" onClick={signOut}>
               Sign out
             </Button>

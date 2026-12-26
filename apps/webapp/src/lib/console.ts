@@ -29,18 +29,20 @@ export const consoleQuery = <Operation extends ConsoleOperation>(
   operation: Operation,
   input: ConsoleRequest<Operation>,
   projectId?: string,
+  expectedUserId?: string,
 ) =>
   queryOptions({
     queryKey: [
       "console",
       workspaceId,
       operation,
-      { projectId: projectId ?? null, input },
+      { projectId: projectId ?? null, input, ...(expectedUserId && { expectedUserId }) },
     ] as const,
-    queryFn: () => {
+    ...(expectedUserId && { gcTime: 0 }),
+    queryFn: ({ signal }) => {
       if (workspaceId === null)
         throw new Error(`${operation} needs the Workspace of the page`);
-      return consoleClient(workspaceId, operation, input, projectId);
+      return consoleClient(workspaceId, operation, input, projectId, { signal, expectedUserId });
     },
     enabled: workspaceId !== null,
   });
@@ -84,11 +86,11 @@ export function useConsoleQuery<Operation extends ConsoleOperation>(
   operation: Operation,
   input: ConsoleRequest<Operation>,
   projectId?: string,
-  options: { enabled?: boolean; staleTime?: number } = {},
+  { expectedUserId, ...options }: { enabled?: boolean; staleTime?: number; expectedUserId?: string } = {},
 ) {
   const workspaceId = useWorkspaceId();
   return useQuery({
-    ...consoleQuery(workspaceId, operation, input, projectId),
+    ...consoleQuery(workspaceId, operation, input, projectId, expectedUserId),
     ...options,
   });
 }
@@ -102,6 +104,8 @@ export function useConsoleHistory<
   Operation extends
     | "events.diagnosis"
     | "webhooks.attempts"
+    | "events.purchases"
+    | "rewards.getAll"
     | "events.getAll"
     | "referrals.getAll",
 >(
@@ -134,7 +138,7 @@ export function useConsoleHistory<
         return page.evaluations.length === page.evaluationsLimit
           ? page.evaluations.at(-1)?.id
           : undefined;
-      const limit = operation === "webhooks.attempts" ? 100 : 50;
+      const limit = operation === "webhooks.attempts" || operation === "events.purchases" ? 100 : 50;
       return page.length === limit ? page.at(-1)?.id : undefined;
     },
     enabled: (query) => Boolean(workspaceId && (!preview || query.state.data)),
@@ -151,8 +155,10 @@ export function useConsoleMutation<Operation extends ConsoleOperation>(
   {
     projectId,
     invalidates = [],
+    expectedUserId,
     ...options
   }: {
+    expectedUserId?: string;
     projectId?: string;
     invalidates?: ConsoleOperation[];
   } & Omit<
@@ -168,10 +174,11 @@ export function useConsoleMutation<Operation extends ConsoleOperation>(
   const workspaceId = useWorkspaceId();
   return useMutation({
     ...options,
+    ...(expectedUserId && { gcTime: 0 }),
     mutationFn: (input) => {
       if (workspaceId === null)
         throw new Error(`${operation} needs the Workspace of the page`);
-      return consoleClient(workspaceId, operation, input, projectId);
+      return consoleClient(workspaceId, operation, input, projectId, { expectedUserId });
     },
     onSuccess: async (...args) => {
       for (const invalidated of invalidates)

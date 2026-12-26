@@ -355,6 +355,11 @@ describe("session guard and bootstrap", () => {
     expect(fetch.mock.invocationCallOrder[0]).toBeGreaterThan(setActiveOrder);
   });
 
+  it("keeps the portal entry independent from a workspace slug or active Project", async () => {
+    await open("/ws_a/projects");
+    await waitFor(() => expect(container?.querySelector('a[href="/participant-portal"]')).toBeTruthy());
+    expect(consoleRequests().filter(path => path.startsWith("/apps/v1/partner/"))).toEqual([]);
+  });
   it("stays on the page when another tab makes another Workspace active", async () => {
     const router = await open("/ws_a/projects");
     await waitFor(() => expect(text()).toContain("Zeta"));
@@ -781,6 +786,21 @@ describe("Workspace URL", () => {
 });
 
 describe("settings", () => {
+  it("accountWithoutWorkspace: Profile has a portal return and no merchant navigation", async () => {
+    authClient.organization.list.mockResolvedValue({ data: [], error: null });
+    const router = await open("/settings");
+    await waitFor(() => expect(text()).toContain("Profile cards"));
+    expect(router.state.location.pathname).toBe("/settings/account/profile");
+    expect(container?.querySelector('a[href="/participant-portal"]')?.textContent).toContain("Back to partner portal");
+    expect(container?.querySelector('a[href$="/settings/members"]')).toBeNull();
+    expect(container?.querySelector('a[href$="/settings/api-keys"]')).toBeNull();
+    expect(consoleRequests()).toEqual([]);
+    expect(authClient.organization.setActive).not.toHaveBeenCalled();
+    const assign = stubPageLoads("http://localhost:3000/settings/account/profile");
+    await act(async () => { auth.state.userId = "other"; auth.notify(); });
+    expect(text()).not.toContain("Profile cards");
+    expect(assign).toHaveBeenCalledWith("/");
+  });
   it("opens the profile from /settings", async () => {
     const router = await open("/settings");
     await waitFor(() =>

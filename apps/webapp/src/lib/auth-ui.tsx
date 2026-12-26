@@ -50,7 +50,7 @@ export function AuthUI({ children }: { children: ReactNode }) {
     [workspaceId, router],
   );
   const plugins = useMemo(
-    () => [organizationPlugin({ ...organizationPluginOptions, slug })],
+    () => slug ? [organizationPlugin({ ...organizationPluginOptions, slug })] : [],
     [slug],
   );
   const navigate = useCallback(

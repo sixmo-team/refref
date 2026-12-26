@@ -8,6 +8,7 @@ import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { useProgramActivity } from "../../../../../../components/programs/program-activity";
 import { ProgramCard } from "../../../../../../components/programs/program-card";
 import { useConsoleQuery } from "../../../../../../lib/console";
+import { tr } from "../../../../../../lib/partner-language";
 
 export const Route = createFileRoute(
   "/_app/$workspaceId/_shell/$projectId/programs/",
@@ -41,6 +42,8 @@ function ProgramsPage() {
   } = useConsoleQuery("program.getAll", {}, projectId);
   const records = useProgramActivity(projectId, 30);
   const isAdmin = useIsWorkspaceAdmin();
+  const { userId } = Route.useRouteContext();
+  const partners = useConsoleQuery("partner.list", {}, projectId, { enabled: !!isAdmin, staleTime: 0, expectedUserId: userId });
   // Live Programs first; the API returns them oldest first.
   const sorted = [...(programs ?? [])].sort(
     (a, b) => statusOrder[a.status] - statusOrder[b.status],
@@ -62,6 +65,29 @@ function ProgramsPage() {
           {error.message}
         </p>
       )}
+      {isAdmin && partners.error && (
+        <div role="alert" className="space-x-2 text-sm">
+          <span>{tr("Не удалось загрузить партнёрские программы.", "Partner programs unavailable.")}</span>
+          <Button size="sm" variant="outline" onClick={() => void partners.refetch()}>{tr("Повторить", "Retry")}</Button>
+        </div>
+      )}
+      {isAdmin && !partners.error && !!partners.data?.length && (
+        <section className="divide-y rounded-xl border px-4" aria-labelledby="partner-programs-title">
+          <h2 id="partner-programs-title" className="py-3 text-sm font-medium">{tr("Партнёрские программы", "Partner programs")}</h2>
+          {partners.data.map(({ programId, name, status }) => (
+            <Link key={programId} to="/$workspaceId/$projectId/partners/$programId" params={{ workspaceId, projectId, programId }}
+              className="flex items-center justify-between gap-4 py-3 text-sm hover:underline">
+              <span>{name}</span><span className="text-muted-foreground">{status}</span>
+            </Link>
+          ))}
+        </section>
+      )}
+      {records.error && (
+        <p role="alert" className="text-danger text-[13px]">
+          {records.error.message}{" "}
+          <Button size="sm" variant="outline" onClick={() => void records.retry()}>Retry report</Button>
+        </p>
+      )}
       {isLoading ? (
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((index) => (
@@ -71,7 +97,7 @@ function ProgramsPage() {
       ) : programs?.length === 0 ? (
         <EmptyState
           icon={<Layers />}
-          title="No programs yet"
+          title={isAdmin && partners.data?.length ? "No native programs yet" : "No programs yet"}
           description="A Program says who earns what: a referral Program rewards referrers and the people they bring, a loyalty Program rewards members for their own purchases. Start from a template in a few clicks."
           action={isAdmin && newProgram("Browse templates")}
         />

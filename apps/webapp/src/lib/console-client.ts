@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type {
+  AppsV1Contract,
+  ConsoleRoute,
   AppsV1ErrorCode,
   ConsoleOperation,
   ConsoleRequest,
@@ -36,6 +38,7 @@ export type ConsoleClient = <Operation extends ConsoleOperation>(
   operation: Operation,
   input: ConsoleRequest<Operation>,
   projectId?: string,
+  request?: { signal?: AbortSignal; expectedUserId?: string },
 ) => Promise<ConsoleResponse<Operation>>;
 
 /**
@@ -46,63 +49,52 @@ export type ConsoleClient = <Operation extends ConsoleOperation>(
  * the calling page; every route names it in its path, so a
  * request never acts in a Workspace that the page does not show.
  */
-export function createConsoleClient({
-  baseURL,
-  fetch: send = (...args) => fetch(...args),
-}: ConsoleClientOptions): ConsoleClient {
+export function createConsoleClient(options: ConsoleClientOptions): ConsoleClient {
   return async function consoleClient<Operation extends ConsoleOperation>(
-    workspaceId: string,
-    operation: Operation,
-    input: ConsoleRequest<Operation>,
-    projectId?: string,
+    workspaceId: string, operation: Operation, input: ConsoleRequest<Operation>, projectId?: string,
+    request?: { signal?: AbortSignal; expectedUserId?: string },
   ) {
-    // Load the contract registry when the client is used. Settings that use
-    // Better Auth do not need every Console request and response schema.
-    const { appsV1Prefix, consoleContracts, consoleRoutes, pathParams } =
-      await import("@refref/api-contracts/apps/v1");
-    const { method, path } = consoleRoutes[operation];
-    const contract = consoleContracts[operation];
-    // TypeScript reads `contract` as the union of all contracts.
-    const wire: unknown = z.encode(contract.request as z.ZodType, input);
-    const fields = { ...(wire as Record<string, unknown>) };
-    let route: string = path;
-    for (const name of pathParams(path)) {
-      const value =
-        name === "workspaceId"
-          ? workspaceId
-          : name === "projectId"
-            ? projectId
-            : fields[name];
-      delete fields[name];
-      if (typeof value !== "string")
-        throw new Error(`${operation} needs the path parameter ${name}`);
-      route = route.replace(`:${name}`, encodeURIComponent(value));
-    }
-    const url = new URL(`${appsV1Prefix}${route}`, baseURL);
-    if (method === "GET")
-      // An optional field without a value sends no parameter.
-      for (const [name, value] of Object.entries(fields).filter(
-        (field) => field[1] !== undefined,
-      ))
-        url.searchParams.set(name, String(value));
-    const response = await send(url, {
-      method,
-      credentials: "include",
-      ...(method === "GET"
-        ? {}
-        : {
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(fields),
-          }),
-    });
-
-    if (!response.ok) throw await errorOf(response);
-    const body: unknown = await response.json();
-    return z.parse(
-      contract.response as z.ZodType,
-      body,
-    ) as ConsoleResponse<Operation>;
+    const { consoleContracts, consoleRoutes } = await import("@refref/api-contracts/apps/v1");
+    return appsRequest(options, operation, consoleRoutes[operation], consoleContracts[operation], input,
+      { ...request, scope: { workspaceId, projectId } }) as Promise<ConsoleResponse<Operation>>;
   };
+}
+
+/** A Portal has no implicit project, workspace or active organization. */
+export async function appsRequest<C extends AppsV1Contract>(
+  { baseURL, fetch: send = globalThis.fetch }: ConsoleClientOptions,
+  operation: string, { method, path }: ConsoleRoute, contract: C, input: z.output<C["request"]>,
+  { scope, signal, expectedUserId }: {
+    scope?: { workspaceId: string; projectId?: string }; signal?: AbortSignal; expectedUserId?: string;
+  } = {},
+): Promise<z.output<C["response"]>> {
+  const { appsV1Prefix, pathParams } = await import("@refref/api-contracts/apps/v1");
+  signal?.throwIfAborted();
+  const fields = z.encode(contract.request as z.ZodType, input) as Record<string, unknown>;
+  let route = path;
+  for (const name of pathParams(path)) {
+    const value = scope && (name === "workspaceId" || name === "projectId") ? scope[name] : fields[name];
+    delete fields[name];
+    if (typeof value !== "string" || !value || value === "." || value === "..")
+      throw new Error(`${operation} needs the path parameter ${name}`);
+    route = route.replace(`:${name}`, encodeURIComponent(value));
+  }
+  const url = new URL(`${appsV1Prefix}${route}`, baseURL);
+  if (method === "GET") for (const [name, value] of Object.entries(fields)) {
+    if (value !== undefined) url.searchParams.set(name, String(value));
+  }
+  const response = await send(url, {
+    method, signal, credentials: "include", redirect: "error", cache: "no-store",
+    headers: {
+      ...(method !== "GET" && { "content-type": "application/json" }),
+      ...(expectedUserId && { "X-RefRef-User": expectedUserId }),
+    },
+    ...(method !== "GET" && { body: JSON.stringify(fields) }),
+  });
+  if (!response.ok) throw await errorOf(response);
+  const body: unknown = await response.json();
+  signal?.throwIfAborted();
+  return contract.response.parse(body) as z.output<C["response"]>;
 }
 
 /**

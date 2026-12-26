@@ -21,7 +21,7 @@ import {
   SidebarProvider,
 } from "@refref/ui/components/ui/sidebar";
 
-const sidebarItems = (workspaceId: string) =>
+const sidebarItems = (workspaceId: string | null) =>
   [
     {
       group: "Account",
@@ -46,7 +46,7 @@ const sidebarItems = (workspaceId: string) =>
         },
       ],
     },
-    {
+    ...(workspaceId === null ? [] : [{
       group: "Workspace",
       items: [
         {
@@ -77,7 +77,7 @@ const sidebarItems = (workspaceId: string) =>
           icon: IconKey,
         },
       ],
-    },
+    }] as const),
   ] as const;
 
 /**
@@ -85,7 +85,7 @@ const sidebarItems = (workspaceId: string) =>
  * pages of one Workspace. `workspaceId` is the Workspace
  * of the URL, or the last-used one on an account page.
  */
-export function SettingsLayout({ workspaceId }: { workspaceId: string }) {
+export function SettingsLayout({ workspaceId }: { workspaceId: string | null }) {
   const pathname = useLocation({ select: (location) => location.pathname });
   return (
     <SidebarProvider
@@ -103,10 +103,10 @@ export function SettingsLayout({ workspaceId }: { workspaceId: string }) {
           <SidebarMenu className="my-4">
             <SidebarMenuItem className="px-2">
               <SidebarMenuButton
-                render={<Link to="/$workspaceId" params={{ workspaceId }} />}
+                render={workspaceId === null ? <Link to="/participant-portal" /> : <Link to="/$workspaceId" params={{ workspaceId }} />}
               >
                 <IconChevronLeft className="size-4" />
-                Back to app
+                {workspaceId === null ? "Back to partner portal" : "Back to app"}
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>

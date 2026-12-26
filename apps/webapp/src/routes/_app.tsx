@@ -6,7 +6,9 @@ import {
 } from "@refref/ui/hooks/use-console-auth-client";
 import { authClient } from "../lib/auth-client";
 import { signInURL } from "../lib/config";
-import { activeWorkspaceQuery } from "../lib/query-client";
+import { activeWorkspaceQuery, queryClient } from "../lib/query-client";
+
+const personalPages = new Set(["/settings", "/settings/account/profile", "/settings/account/appearance", "/settings/account/security"]);
 
 /**
  * The signed-in pages. The session guard sends a signed-out user to the
@@ -24,7 +26,8 @@ export const Route = createFileRoute("/_app")({
         href: signInURL(new URL(location.href, window.location.origin).href),
       });
     }
-    if (active.workspaceId === null && location.pathname !== "/no-workspace")
+    const page = location.pathname.replace(/\/$/, "");
+    if (active.workspaceId === null && page !== "/no-workspace" && !personalPages.has(page))
       throw redirect({ to: "/no-workspace" });
     return active;
   },
@@ -45,7 +48,6 @@ function SignedInLayout() {
     <ConsoleAuthClientProvider value={authClient}>
       <ConsoleWorkspaceProvider value={workspaceId}>
         <SessionWatcher />
-        <Outlet />
       </ConsoleWorkspaceProvider>
     </ConsoleAuthClientProvider>
   );
@@ -65,6 +67,7 @@ function SessionWatcher() {
 
   useEffect(() => {
     if (isPending || isRefetching || error || changing.current) return;
+    if (data?.user.id !== userId) queryClient.clear();
     if (!data) {
       window.location.assign(signInURL(window.location.href));
       return;
@@ -75,5 +78,6 @@ function SessionWatcher() {
     }
   }, [data, error, isPending, isRefetching, userId]);
 
-  return null;
+  if (error || isPending || data?.user.id !== userId) return null;
+  return <Outlet />;
 }

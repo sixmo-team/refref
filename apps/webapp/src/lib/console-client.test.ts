@@ -4,7 +4,7 @@ import {
   type ConsoleOperation,
   type ConsoleRequest,
 } from "@refref/api-contracts/apps/v1";
-import { ConsoleError, createConsoleClient } from "./console-client";
+import { appsRequest, ConsoleError, createConsoleClient } from "./console-client";
 
 const core = "https://core.example.test";
 const at = "2026-09-28T10:11:12.345Z";
@@ -270,6 +270,40 @@ describe("Console client", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it("keeps portal session expectations, codecs and scope outside the Console path", async () => {
+    const { portalContracts, portalRoutes } = await import("@refref/api-contracts/apps/v1");
+    const signal = new AbortController().signal;
+    fetch.mockResolvedValueOnce(json(200, [{
+      codeId: "code1", programId: "program1", programName: "Cash", code: "ab123", isActive: true,
+      metrics: [{ currency: "RUB", paidPurchases: 2, paidAmountMinor: "9223372036854775809", approvedMinor: "0",
+        pendingMinor: "0", rejectedMinor: "0", disbursedMinor: "0" }],
+    }]));
+    const result = await appsRequest({ baseURL: core, fetch }, "codeStats", portalRoutes.codeStats,
+      portalContracts.codeStats, { projectId: "p1", from: new Date(at), to: new Date("2026-10-01") },
+      { signal, expectedUserId: "viewer-a" });
+    expect(result[0]?.metrics[0]?.paidAmountMinor).toBe(9223372036854775809n);
+    expect(requests()[0]?.url).toBe(`${core}/apps/v1/partner/projects/p1/code-stats?from=${encodeURIComponent(at)}&to=2026-10-01T00%3A00%3A00.000Z`);
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({ signal, credentials: "include", redirect: "error",
+      cache: "no-store", headers: { "X-RefRef-User": "viewer-a" } });
+    fetch.mockResolvedValueOnce(refusal(403, "FORBIDDEN", "Session has changed."));
+    await expect(appsRequest({ baseURL: core, fetch }, "join", portalRoutes.join, portalContracts.join,
+      { programId: "program1", code: "abc123", acceptRules: true, termsId: "t1" }, { expectedUserId: "viewer-a" }))
+      .rejects.toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(requests()[1]?.url).toBe(`${core}/apps/v1/partner/programs/program1/join`);
+    expect(fetch.mock.calls[1]?.[1]?.headers).toEqual({ "content-type": "application/json", "X-RefRef-User": "viewer-a" });
+    expect(JSON.parse(requests()[1]?.body as string)).toEqual({ termsId: "t1", code: "abc123", acceptRules: true });
+  });
+
+  it("does not navigate a dot path segment or transmit a cancelled request", async () => {
+    await expect(client("program.getById", { id: ".." }, "project")).rejects.toThrow();
+    await expect(client("project.get", {}, ".")).rejects.toThrow();
+    const { portalContracts, portalRoutes } = await import("@refref/api-contracts/apps/v1");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(appsRequest({ baseURL: core, fetch }, "memberships", portalRoutes.memberships,
+      portalContracts.memberships, {}, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("names the Workspace in the path of every operation", () => {
     const outside = Object.entries(consoleRoutes).filter(
       ([, { path }]) => !path.startsWith("/workspaces/:workspaceId/"),

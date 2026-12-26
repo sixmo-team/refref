@@ -5,9 +5,7 @@ import { SettingsLayout } from "../../components/settings-layout";
  * Workspace pages use the last-used Workspace. */
 export const Route = createFileRoute("/_app/settings")({
   component: function AccountSettingsLayout() {
-    const { workspaceId, workspaces } = Route.useRouteContext();
-    const workspace =
-      workspaces.find((item) => item.id === workspaceId) ?? workspaces[0];
-    return <SettingsLayout workspaceId={workspace?.id ?? ""} />;
+    const { workspaceId } = Route.useRouteContext();
+    return <SettingsLayout workspaceId={workspaceId} />;
   },
 });

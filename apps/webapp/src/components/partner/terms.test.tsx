@@ -1,0 +1,31 @@
+// @vitest-environment jsdom
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { PartnerTerms } from "./terms";
+
+it("keeps publisher markup inert and shows every distinct rate without counting the same commission twice", () => {
+  const body = 'Use the code.\n<img src="/not-a-tracker">';
+  const config = {
+    schemaVersion: 1, participantType: "referrer", trigger: { event: "purchase" },
+    reward: { type: "cash", unit: "percent", amount: 0.123456, currency: "RUB" },
+  } as const;
+  const html = renderToStaticMarkup(
+    <PartnerTerms body={body} startDate={null} endDate={null}
+      economics={{ currency: "RUB", commission: { basis: "payable_amount", rules: [
+        { ruleId: "same", config, priority: 1 },
+        { ruleId: "frozen", config: { ...config, reward: { ...config.reward, amount: 12 } }, priority: 2 },
+      ] }, buyerDiscount: { kind: "percent", percentDecimal: "7.25", minPurchaseAmountMinor: 12005 } }}
+      effectiveRules={[
+        { id: "extra", config: { amountMinor: 308 }, type: "cash", priority: 0 },
+        { id: "same", config, type: "cash", priority: 1 },
+      ]} />,
+  );
+  const page = new DOMParser().parseFromString(html, "text/html");
+  expect(page.querySelector("img")).toBeNull();
+  expect(page.querySelector("article")?.textContent).toBe(body);
+  const text = page.body.textContent;
+  expect(text.match(/0[.,]123456%/g)).toHaveLength(1);
+  expect(text).toMatch(/7[.,]25%/);
+  expect(text).toMatch(/120[.,]05/);
+  expect(text).toMatch(/3[.,]08.*0[.,]123456%.*12%/);
+});

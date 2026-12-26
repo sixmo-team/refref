@@ -131,6 +131,7 @@ vi.mock("./lib/auth-client", () => ({ authClient }));
 
 import { defaultWidgetConfig, programTemplates } from "@refref/types";
 import { consoleQuery } from "./lib/console";
+import * as csv from "./lib/csv";
 import { queryClient } from "./lib/query-client";
 import { config } from "./lib/config";
 import { App, createAppRouter } from "./router";
@@ -342,6 +343,29 @@ const reward = {
     reason: "awaiting_operator",
   },
 };
+const periodPath = "GET /apps/v1/workspaces/ws_a/projects/prj_acme/analytics/period";
+const periodReport = () => {
+  const empty = {
+    signups: 0, known: 0, paid: 0, repeatBuyers: 0, rewarded: 0, purchases: 0,
+    rewardCount: 0, revenue: [], rewards: [], referralRewards: [], adjustments: [], custom: [],
+  };
+  const totals = {
+    ...empty, signups: 251, known: 250, paid: 101, purchases: 110, rewardCount: 260,
+    revenue: [{ currency: "USD", exponent: 2, amount: "123456" }],
+    rewards: [{ currency: "USD", exponent: 2, amount: "10000" }],
+    referralRewards: [{ currency: "USD", exponent: 2, amount: "5000" }],
+  };
+  const series = [{ ...totals, index: 0 }];
+  return {
+    hasRewards: true, hasReferrals: true, activity: [],
+    current: {
+      ...totals, series,
+      byProgram: [{ ...totals, id: "program-a", beneficiaries: 1, series, byRule: [] }],
+      byReferrer: [{ ...totals, id: referrer.id, participant: referrer }],
+    },
+    previous: { ...empty, series: [], byProgram: [], byReferrer: [] },
+  };
+};
 const rewardVoid = {
   id: "void-a",
   reasonCode: "fraud",
@@ -541,6 +565,7 @@ beforeEach(() => {
       ...project,
       counterpartId: "prj_acme_sandbox",
     }),
+    "GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs": () => [],
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/programs": () => [
       { ...program, enrollmentCount: 3, referralCount: 2 },
     ],
@@ -576,8 +601,19 @@ beforeEach(() => {
         referrals: [],
         events: [event],
       }),
+    [periodPath]: periodReport,
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/referrals": () => [
-      referral,
+      {
+        ...referral,
+        facts: {
+          referrer, referee, purchaseCount: 1, known: true,
+          revenue: [{ currency: "USD", exponent: 2, amount: "10000" }],
+          rewards: [{
+            referrer: true, voided: reward.void !== null, count: 1, amount: reward.netAmountMinor,
+            currency: "USD", exponent: 2, benefitKind: "cash", typedBenefitSnapshot: null,
+          }],
+        },
+      },
     ],
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/events": () => [event],
     "GET /apps/v1/workspaces/ws_a/projects/prj_acme/purchases": () => [
@@ -668,11 +704,31 @@ describe("Programs", () => {
     expect(text()).toContain("New program");
   });
 
+  it("opens the selected program's Analytics, not the editor", async () => {
+    const router = await open("/ws_a/prj_acme/programs");
+    await waitFor(() => expect(text()).toContain("View Analytics"));
+    click(find("a", "View Analytics"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_acme/analytics"));
+    await waitFor(() => expect(requests(periodPath).at(-1)?.query.programId).toBe("program-a"));
+    expect(router.state.location.search).toMatchObject({ program: "program-a" });
+  });
+
+  it("links a partner campaign only through the URL Project's partner settings", async () => {
+    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs"] = () => [{
+      programId: "program-a", name: "Merchant program", mode: "frozen", status: "active", version: 1,
+      enabled: false, startDate: null, endDate: null,
+    }];
+    await open("/ws_a/prj_acme/programs");
+    await waitFor(() => expect(text()).toContain("Merchant program"));
+    expect(find('a[href="/ws_a/prj_acme/partners/program-a"]').textContent).toContain("Merchant program");
+    expect(find('a[href="/ws_a/prj_acme/programs/program-a"]').textContent).toContain("Spring referrals");
+  });
   it("hide Program creation from a member", async () => {
     member.role = "member";
     await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("Spring referrals"));
     expect(text()).not.toContain("New program");
+    expect(requests("GET /apps/v1/workspaces/ws_a/projects/prj_acme/partner/programs")).toHaveLength(0);
   });
 
   it("tell that the Project has no Program", async () => {
@@ -976,19 +1032,10 @@ describe("Programs", () => {
     expect(field("name").value).toBe("");
   });
 
-  it("say that Program counts start at the oldest loaded referral when a full page reaches into the period", async () => {
-    // A full page of 50 referrals, all from the last few days: older ones
-    // were not loaded, so the card does not claim 30 days.
-    const now = Date.now();
-    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/referrals"] = () =>
-      Array.from({ length: 50 }, (_, index) => ({
-        ...referral,
-        id: `referral-${index}`,
-        bindingOccurredAt: new Date(now - (index + 1) * 3600_000).toISOString(),
-      }));
+  it("shows a full 30-day program count beyond the first 250 referrals", async () => {
     await open("/ws_a/prj_acme/programs");
-    await waitFor(() => expect(text()).toMatch(/Referred signups, since /));
-    expect(text()).not.toContain("Referred signups, last 30 days");
+    await waitFor(() => expect(text()).toContain("Referred signups, last 30 days251"));
+    expect(text()).toContain("$1,234.56");
   });
 
   it("let a member fill the setup but not create the Program", async () => {
@@ -2127,9 +2174,12 @@ describe("Referrals and Activity", () => {
       ).not.toBeNull(),
     );
     expect(text()).not.toContain("Journey");
+    expect(requests(`GET ${acmePath}/purchases`)).toEqual([]);
     click(find<HTMLButtonElement>('button[aria-label="Expand row"]'));
-    await waitFor(() => expect(text()).toContain("Journey"));
-    expect(text()).toContain("invoice invoice-a");
+    await waitFor(() => expect(text()).toContain("invoice invoice-a"));
+    expect(text()).toContain("Journey");
+    for (const resource of ["purchases", "rewards"])
+      expect(requests(`GET ${acmePath}/${resource}`)[0]?.query.referralId).toBe(referral.id);
   });
 
   it("show a voided reward as voided, with the amount it had", async () => {
@@ -2139,9 +2189,9 @@ describe("Referrals and Activity", () => {
     await waitFor(() => expect(text()).toContain("Reward voided"));
     expect(text()).not.toContain("No reward yet");
     click(find<HTMLButtonElement>('button[aria-label="Expand row"]'));
-    await waitFor(() => expect(text()).toContain("Journey"));
     // The journey shows the earned amount, not the net of 0 after the void.
-    expect(text()).toContain("$25.00");
+    await waitFor(() => expect(text()).toContain("$25.00"));
+    expect(text()).toContain("Journey");
   });
 
   it("filter out the referrals of another stage of the URL", async () => {
@@ -2344,18 +2394,75 @@ describe("Analytics", () => {
     expect(
       find('[role="group"][aria-label^="Referred signups"]').textContent,
     ).toBe("");
-    // The referral list loads its five newest pages, one request each.
-    expect(
-      requests("GET /apps/v1/workspaces/ws_a/projects/prj_acme/referrals").map(
-        (request) => request.query.offset,
-      ),
-    ).toEqual(["0", "50", "100", "150", "200"]);
+    expect(text()).toContain("$1,234.56");
+    expect(text()).toContain("24.7×");
+    expect(requests(periodPath)[0]?.query).toMatchObject({
+      grain: "day", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      end: "2026-10-15T12:00:00.000Z",
+    });
+    expect(requests("GET /apps/v1/workspaces/ws_a/projects/prj_acme/purchases")).toEqual([]);
     click(find('[role="tab"]', "Top referrers"));
     await waitFor(() => expect(text()).toContain("Who drives revenue?"));
-    // The participant list of the test has no name for the referrer.
     expect(
       find('a[href="/ws_a/prj_acme/participants/participant-a"]').textContent,
-    ).toContain("participan…");
+    ).toContain("Grace");
+  });
+
+  it("exports all 101 referrers even when only the top 50 are displayed", async () => {
+    const report = periodReport();
+    const [first] = report.current.byReferrer;
+    report.current.byReferrer = Array.from({ length: 101 }, (_, index) => {
+      const id = `person-${index}`;
+      return {
+        ...first!, id, participant: { ...referrer, id, name: `Member ${index}` },
+        revenue: [{ currency: "USD", exponent: 2, amount: String(9223372036854775809n - BigInt(index)) }],
+      };
+    });
+    core[periodPath] = () => report;
+    await open("/ws_a/prj_acme/analytics");
+    await waitFor(() => expect(text()).toContain("Top 50 of 101 referrers"));
+    expect(text()).not.toContain("Member 100");
+    let exported = "";
+    const save = vi.spyOn(csv, "downloadCsv").mockImplementation((_file, rows) => {
+      exported = csv.toCsv(rows);
+    });
+    try {
+      click(button("Export CSV"));
+      const lines = exported.split("\r\n");
+      expect(lines).toHaveLength(102);
+      expect(lines[1]).toContain("Member 0,");
+      expect(lines[1]).toContain("USD 92233720368547758.09");
+      expect(lines.at(-1)).toContain("Member 100,");
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("never substitutes a product total for a missing program", async () => {
+    core[periodPath] = (_body, url) => url.searchParams.has("programId")
+      ? json(404, { error: { code: "NOT_FOUND", message: "Program not found." } })
+      : periodReport();
+    await open("/ws_a/prj_acme/analytics?program=foreign");
+    await waitFor(() => expect(text()).toContain("Program not found."));
+    expect(text()).not.toContain("$1,234.56");
+    expect(requests(periodPath).map(({ query }) => query.programId)).toEqual(["foreign"]);
+  });
+
+  it("keeps the explicit program and snapshot when retrying a failed period", async () => {
+    core[periodPath] = () => json(409, { error: { code: "CONFLICT", message: "Report unavailable" } });
+    await open("/ws_a/prj_acme/programs/program-a");
+    await waitFor(() => expect(text()).toContain("Report unavailable"));
+    expect(text()).not.toContain("$1,234.56");
+    core[periodPath] = periodReport;
+    click(button("Retry report"));
+    await waitFor(() => expect(text()).toContain("$1,234.56"));
+    expect(requests(periodPath).map(({ query }) => query.programId)).toEqual(["program-a", "program-a"]);
+  });
+
+  it("uses only referral rewards for Home return, including a group purchase", async () => {
+    await open("/ws_a/prj_acme/home");
+    await waitFor(() => expect(text()).toContain("24.7x"));
+    expect(text()).toContain("$1,234.56");
   });
 
   it("break the totals down by Program when the Project has several", async () => {
@@ -2393,8 +2500,7 @@ describe("Analytics", () => {
   });
 
   it("tell that analytics start with the first referral", async () => {
-    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/referrals"] = () => [];
-    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/rewards"] = () => [];
+    core[periodPath] = () => ({ ...periodReport(), hasReferrals: false, hasRewards: false });
     await open("/ws_a/prj_acme/analytics");
     await waitFor(() =>
       expect(text()).toContain("Analytics starts with the first referral"),
@@ -2403,7 +2509,7 @@ describe("Analytics", () => {
 
   it("show the rewards of a Project with loyalty Programs only", async () => {
     // Loyalty Programs earn rewards without referrals.
-    core["GET /apps/v1/workspaces/ws_a/projects/prj_acme/referrals"] = () => [];
+    core[periodPath] = () => ({ ...periodReport(), hasReferrals: false });
     await open("/ws_a/prj_acme/analytics");
     await waitFor(() => expect(text()).toContain("Rewards earned"));
     expect(text()).not.toContain("Analytics starts with the first referral");

@@ -18,7 +18,8 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@refref/ui/components/ui/sidebar";
-import { CircleHelp, MessagesSquare, Search } from "lucide-react";
+import { CircleHelp, Handshake, MessagesSquare, Search } from "lucide-react";
+import { tr } from "../lib/partner-language";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@refref/ui/components/ui/dialog";
 import { config } from "../lib/config";
 import { projectHref, useUrlWorkspaceId } from "../lib/console";
@@ -152,6 +153,11 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton tooltip={tr("Кабинет партнёра", "Partner portal")} render={<Link to="/participant-portal" />}>
+              <Handshake /><span>{tr("Кабинет партнёра", "Partner portal")}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
           <SidebarMenuItem>
             {config.docsOrigin ? (
               <SidebarMenuButton tooltip="Help" render={
