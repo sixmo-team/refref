@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { schema, type DBType } from "@refref/coredb";
+import { partnerSchema, schema, type DBType } from "@refref/coredb";
 import { apiKeyInventory } from "@refref/types";
 import { authConfigFromEnv, getAuth } from "@refref/auth";
 import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
@@ -92,6 +92,40 @@ it.each(["live", "sandbox"])("finds and revokes an issued tail-page %s key acros
   expect(response.statusCode).toBe(200);
   expect(await valid()).toBe(false);
   expect(apiKeyInventory.parse((await inventory(organizationId)).json()).nextCursor).toBeUndefined();
+});
+it("rechecks the current person before inventory, issuance and native key management with an old cookie", async () => {
+  const id = "ws_live_person";
+  await db.insert(schema.workspace).values({ id, name: id });
+  await db.insert(schema.workspaceMember).values({ workspaceId: id, userId, role: "owner" });
+  const issue = () => app.inject({
+    method: "POST", url: "/api/auth/refref/api-keys", headers: { origin, cookie },
+    payload: { organizationId: id, configId: "live", preset: "integration", name: "Eligibility" },
+  });
+  const count = () => db.$count(schema.apikey, eq(schema.apikey.referenceId, id));
+  const denied = async () => {
+    expect((await inventory(id)).statusCode).toBe(403);
+    expect((await issue()).statusCode).toBe(403);
+    const native = await app.inject({ method: "GET", url: "/api/auth/api-key/list",
+      query: { organizationId: id, configId: "live" }, headers: { origin, cookie } });
+    expect(native.statusCode).toBe(403);
+    expect(await count()).toBe(0);
+  };
+  expect((await inventory(id)).statusCode).toBe(200);
+  try {
+    await db.update(schema.user).set({ emailVerified: false }).where(eq(schema.user.id, userId));
+    await denied();
+    await db.update(schema.user).set({ emailVerified: true }).where(eq(schema.user.id, userId));
+    for (const state of [{ service: true }, { banned: true }, { banned: true, banExpires: new Date(0) }]) {
+      await db.insert(partnerSchema.accountState).values({ userId, ...state });
+      await denied();
+      await db.delete(partnerSchema.accountState).where(eq(partnerSchema.accountState.userId, userId));
+    }
+    expect((await issue()).statusCode).toBe(200);
+    expect(await count()).toBe(1);
+  } finally {
+    await db.delete(partnerSchema.accountState).where(eq(partnerSchema.accountState.userId, userId));
+    await db.update(schema.user).set({ emailVerified: true }).where(eq(schema.user.id, userId));
+  }
 });
 it.each([0, 1, 51, 99, 100, 101, 201])("shows all %i keys, including timestamp ties, without secret material", async (count) => {
   const id = `ws_inventory_${count}`;

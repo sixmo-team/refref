@@ -1,7 +1,6 @@
-import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
+import { partnerInstalled, partnerSchema as p, schema, type DBType } from "@refref/coredb";
 import { and, eq, sql } from "drizzle-orm";
 import { historicalKey, partnerDestination } from "./landing.js";
-import { partnerInstalled } from "./scope.js";
 
 /** No match and a disabled link differ for old installations that used
  * /r/health as a probe. Neither is permission to try a native code. */

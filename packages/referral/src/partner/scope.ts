@@ -1,19 +1,9 @@
 import type { ParticipantRef } from "@refref/api-contracts/v1";
-import { partnerSchema as partner, type schema } from "@refref/coredb";
+import { partnerInstalled, partnerSchema as partner, type schema } from "@refref/coredb";
 import { and, eq, sql } from "drizzle-orm";
 import { participantByRef } from "../participants.js";
 import { apiSource, fail, type Transaction } from "../service.js";
 
-// A native-only installation has no partner schema. Don't cache absence across
-// an upgrade or treat a failed query/partial installation as native-only.
-export async function partnerInstalled(tx: Transaction): Promise<boolean> {
-  const [schema] = await tx.execute<{ guarded: boolean }>(sql`
-    SELECT EXISTS (SELECT FROM pg_catalog.pg_proc f
-      WHERE f.pronamespace=n.oid AND f.proname='guard_native') AS guarded
-    FROM pg_catalog.pg_namespace n WHERE n.nspname='partner'`);
-  if (schema && !schema.guarded) throw new Error("Incomplete partner migration.");
-  return schema !== undefined;
-}
 
 /** Within a transaction already authorized for this exact Project. A matching
  * native Program ID never grants access to a partner Program. */

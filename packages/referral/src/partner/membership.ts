@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { partnerSchema as p, schema } from "@refref/coredb";
+import { partnerSchema as p, schema, verifiedPerson } from "@refref/coredb";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   ensureParticipants,
@@ -16,13 +16,7 @@ import { hasPostgresCode } from "../transaction-retry.js";
 // normal native user need not have an account_state row. A ban needs an
 // explicit lift, even if its historical expiry has passed.
 async function requirePerson(tx: Transaction, userId: string) {
-  if (!userId.trim()) fail("forbidden", "Verified person account required.");
-  const [user] = await tx
-    .select({ verified: schema.user.emailVerified, banned: p.accountState.banned, service: p.accountState.service })
-    .from(schema.user)
-    .leftJoin(p.accountState, eq(p.accountState.userId, schema.user.id))
-    .where(eq(schema.user.id, userId));
-  if (!user?.verified || user.banned || user.service)
+  if (!(await verifiedPerson(tx, userId)))
     fail("forbidden", "Verified person account required.");
 }
 

@@ -45,7 +45,7 @@ import {
   renderMagicLinkEmail,
   renderPasswordResetEmail,
 } from "@refref/email-templates";
-import { schema as coredbSchema, type DBType } from "@refref/coredb";
+import { schema as coredbSchema, verifiedPerson, type DBType } from "@refref/coredb";
 import { createId, type EntityType } from "@refref/id";
 import {
   defaultWorkspaceName,
@@ -914,6 +914,11 @@ export function getAuth(config: AuthConfig): Auth {
           throw new APIError("BAD_REQUEST", {
             message: "Create API keys in the RefRef Console.",
           });
+        if (ctx.request && ctx.path.startsWith("/api-key/")) {
+          const session = await getSessionFromCtx(ctx);
+          if (session && !(await verifiedPerson(db, session.user.id)))
+            throw new APIError("FORBIDDEN", { message: "Verified person required." });
+        }
         if (ctx.path === "/api-key/create" && !apiKeyEnvironment(configId))
           throw new APIError("BAD_REQUEST", {
             message:

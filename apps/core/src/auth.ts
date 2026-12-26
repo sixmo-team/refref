@@ -1,4 +1,4 @@
-import { pruneRequestLimits, schema, type DBType } from "@refref/coredb";
+import { pruneRequestLimits, schema, verifiedPerson, type DBType } from "@refref/coredb";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
@@ -100,6 +100,8 @@ export default async function authRoutes(
       return reply.code(403).send({ message: "Origin not allowed." });
     const session = await sessionOf(request.headers.cookie);
     if (!session) return reply.code(401).send({ message: "Sign in again." });
+    if (!(await verifiedPerson(fastify.db, session.user.id)))
+      return reply.code(403).send({ message: "Verified person required." });
     const parsed = inventoryQuery.safeParse(request.query);
     if (!parsed.success) return reply.code(400).send({ message: "Invalid page." });
     const { organizationId, limit, before } = parsed.data;
@@ -168,6 +170,8 @@ export default async function authRoutes(
       return reply.code(403).send({ message: "Origin not allowed." });
     const session = await sessionOf(request.headers.cookie);
     if (!session) return reply.code(401).send({ message: "Sign in again." });
+    if (!(await verifiedPerson(fastify.db, session.user.id)))
+      return reply.code(403).send({ message: "Verified person required." });
     const input = scopedKey.safeParse(jsonBody(request.body));
     if (!input.success)
       return reply.code(400).send({

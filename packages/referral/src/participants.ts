@@ -1,4 +1,4 @@
-import { partnerSchema, schema } from "@refref/coredb";
+import { partnerInstalled, partnerSchema, schema } from "@refref/coredb";
 import {
   rekeyParticipantSchema,
   type ParticipantRef,
@@ -14,7 +14,6 @@ import {
   type Transaction,
 } from "./service.js";
 import { recordParticipantsCreated } from "./webhook-events.js";
-import { partnerInstalled } from "./partner/scope.js";
 
 export type Participant = typeof schema.participant.$inferSelect;
 
