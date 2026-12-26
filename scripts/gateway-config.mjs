@@ -29,7 +29,8 @@ export function gatewayHosts(profile, html) {
     if ($ambiguous_path) { return 400; }
     ${headers}
     location = /healthz { return 200 'ok'; }
-    location ^~ /ingest { return 404; }
+    location = /ingest { return 404; }
+    location ^~ /ingest/ { return 404; }
     location ^~ /api/configure { return 404; }
     location ^~ /api/reset { return 404; }
     ${routes}
@@ -55,7 +56,7 @@ export function gatewayHosts(profile, html) {
     }`;
   }
   function health(service, origin, prefix = "") {
-    return ["/", "/health"].map(path => `location = ${prefix}${path} ${proxy(`${service}/health`, origin, "none", "if ($request_method != GET) { return 405; }")}`).join("\n");
+    return ["/", "/health"].map(path => `location = ${prefix}${path} ${proxy(`${service}${path}`, origin, "none", "if ($request_method != GET) { return 405; }")}`).join("\n");
   }
   const reject = "location / { return 404; }";
   for (const app of ["app", "auth"]) {
@@ -63,7 +64,7 @@ export function gatewayHosts(profile, html) {
     const connect = app === "app" ? `${origins.core} ${origins.api} ${origins.assets}` : origins.core;
     serve(origins[app], `root /srv/${app};
     add_header X-Frame-Options DENY always;
-    add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ${connect}; frame-src ${origins.assets}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self' 'sha256-${hash}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${app === "app" ? ` ${origins.assets}` : ""}; font-src 'self' data:; connect-src 'self' ${connect}; frame-src ${origins.assets}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
     location ~ ^/(?:api|apps|tracking|v1|openapi|r)(?:/|$) { return 404; }
     location ~ ^/(?:_assets|assets)/ { ${staticBudget} try_files $uri =404; }
     location = /index.html { expires -1; }
@@ -79,6 +80,7 @@ export function gatewayHosts(profile, html) {
   serve(origins.refer, `${health("refer", origins.refer)}
     location / ${proxy("refer", origins.refer, "none")}`);
   serve(origins.assets, `location ^~ /classic/ { return 404; }
+    location = /logo.svg { ${staticBudget} root /srv/app; }
     location / ${proxy("assets", origins.assets, "none", staticBudget)}`);
   function assetRoute(name, origin, direct) {
     const alias = `(?:${name}(?:\\.v1|\\.latest|\\.classic\\.v1)?|scripts/${name})\\.js`;

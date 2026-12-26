@@ -8,11 +8,10 @@ import { createServer } from "node:http";
 import { request } from "node:https";
 import { isAbsolute } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { withIsolation } from "../../../scripts/isolation.mjs";
 
-const direct = "https://classic-assets.refref.test:4310";
-const directApi = "https://classic-api.refref.test:4310";
 const worker = "http://127.0.0.1:8787";
 const digest = (body) => createHash("sha256").update(body).digest("hex");
 const config = {
@@ -42,10 +41,17 @@ function gateway(ca, url, method, headers) {
 }
 
 async function checkBundles(t, stand) {
-  const { assets, partner } = stand.origins;
+  const { assets, partner, "classic-assets": direct } = stand.origins;
   const ca = await readFile(stand.caFile);
+  // The validator matrix alone exceeds one static burst. Pace its probes
+  // below the gateway's 10 r/s instead of retrying or accepting a 429.
+  let nextProbe = performance.now();
   async function get(url, method = "GET", headers = {}) {
-    if (new URL(url).origin !== worker) return gateway(ca, url, method, headers);
+    if (new URL(url).origin !== worker) {
+      if (nextProbe > performance.now()) await delay(nextProbe - performance.now());
+      nextProbe = performance.now() + 110;
+      return gateway(ca, url, method, headers);
+    }
     const res = await fetch(url, { method, headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
     return { status: res.status, headers: res.headers, body: Buffer.from(await res.arrayBuffer()) };
   }
@@ -107,7 +113,7 @@ async function checkBundles(t, stand) {
   assert.ok(page.headers.get("content-security-policy").includes(`connect-src ${stand.origins.api}`));
 }
 
-async function browserContracts(browser, { assets, api, app, partner }, android) {
+async function browserContracts(browser, { assets, api, app, partner, "classic-assets": direct, "classic-api": directApi }, android) {
   const ctx = await browser.newContext({ serviceWorkers: "block" });
   const posts = [];
   const blocked = [];
@@ -218,6 +224,119 @@ async function browserContracts(browser, { assets, api, app, partner }, android)
   await ctx.close();
 }
 
+async function consoleImages(browser, { app, auth, assets }) {
+  const page = await browser.newPage({ serviceWorkers: "block" });
+  try {
+    // Keep the unauthenticated Console document and its real gateway CSP
+    // in place, before the SPA can navigate to the sign-in page.
+    await page.route("**/*.js", route => route.abort());
+    const response = await page.goto(app);
+    assert.equal(response.status(), 200);
+    const result = await page.evaluate(async ({ assets, auth }) => {
+      const rejected = new Promise(resolve => {
+        const deadline = setTimeout(() => resolve(false), 3000);
+        document.addEventListener("securitypolicyviolation", event => {
+          if (event.effectiveDirective === "img-src" && event.blockedURI.startsWith(auth)) {
+            clearTimeout(deadline);
+            resolve(true);
+          }
+        });
+      });
+      async function decode(origin) {
+        const image = new Image();
+        image.src = `${origin}/logo.svg`;
+        try { await image.decode(); return image.naturalWidth > 0; }
+        catch { return false; }
+      }
+      return Promise.all([decode(assets), decode(auth), rejected]);
+    }, { assets, auth });
+    assert.deepEqual(result, [true, false, true]);
+  } finally { await page.close(); }
+}
+
+// No route interception or Console CSP: both the recipient and the forbidden
+// destination are real loopback listeners. The browser loads released U bytes.
+async function nativeRecipients(browser, { assets }, iphone) {
+  const foreign = [];
+  const captures = [];
+  const unexpected = [];
+  const sink = createServer((req, res) => {
+    foreign.push([req.method, req.url]);
+    res.writeHead(204, { "Access-Control-Allow-Origin": "*" }).end();
+  });
+  let base, status = 307, brand;
+  const merchant = createServer(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (req.url === "/landing") {
+      res.setHeader("Content-Type", "text/html");
+      return res.end(`<link rel="icon" href="data:,"><script src="${assets}/attribution.js" data-api-url="${base}"></script>`);
+    }
+    if (req.method !== "POST" || req.url !== "/v1/capture") {
+      unexpected.push([req.method, req.url]);
+      return res.writeHead(404).end();
+    }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    captures.push({ body, referer: req.headers.referer, cookie: req.headers.cookie });
+    if (status !== 200) return res.writeHead(status, { Location: `${destination}/redirect` }).end();
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+      handle: "hdl_ios", app: { iosInterstitial: true, appStoreId: "12345", showBranding: false, brand },
+    }));
+  });
+  const listen = async server => {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  let destination;
+  try {
+    destination = await listen(sink);
+    const origin = await listen(merchant);
+    const page = await browser.newPage({ ...iphone, serviceWorkers: "block" });
+    try {
+      const capture = () => page.evaluate(async () => {
+        history.replaceState(null, "", "/landing?refref_handoff=handoff");
+        await window.RefRefAttribution.capture();
+        return new URL(location.href).search;
+      });
+      base = "";
+      await page.goto(`${origin}/landing`);
+      assert.equal(await capture(), "?refref_handoff=handoff");
+      assert.deepEqual(captures, []);
+      base = origin;
+      await page.goto(`${origin}/landing`);
+      await page.evaluate(() => { document.cookie = "merchant=private; Path=/"; });
+      for (status of [307, 308]) {
+        assert.equal(await capture(), "?refref_handoff=handoff");
+        assert.deepEqual(captures.splice(0), [{
+          body: JSON.stringify({ handoffToken: "handoff" }), referer: undefined, cookie: undefined,
+        }]);
+        assert.deepEqual(foreign, []);
+      }
+      status = 200;
+      for (const [scheme, images] of [
+        ["light", { logoUrl: `${destination}/light.png` }],
+        ["dark", { logoUrl: `${assets}/logo.svg`, logoDarkUrl: `${destination}/dark.png` }],
+        ["light", { iconUrl: `${destination}/icon.png` }],
+      ]) {
+        brand = { name: "Tea", ...images };
+        await page.emulateMedia({ colorScheme: scheme });
+        assert.equal(await capture(), "");
+        const dialog = page.getByRole("dialog");
+        await dialog.getByText("Get Tea on the App Store").waitFor();
+        assert.equal(await dialog.locator(`img[src^="${destination}"], source[srcset*="${destination}"]`).count(), 0);
+        await dialog.getByText("Continue on the website").click();
+      }
+      assert.equal(captures.length, 3);
+    } finally { await page.close(); }
+    assert.deepEqual(unexpected, []);
+    assert.deepEqual(foreign, []);
+  } finally {
+    merchant.close();
+    sink.close();
+  }
+}
+
 // Playwright routing disables HTTP caching. This separate context instead
 // uses a loopback-only origin with CSP, a real cache and an actual POST sink.
 async function historicalCache(browser) {
@@ -266,12 +385,15 @@ async function historicalCache(browser) {
 }
 
 test("isolated asset delivery: U, F, B, Worker, WebView and pre-upgrade cache", { timeout: 900_000 }, async (t) => {
-  await withIsolation({ project: `assets-${randomUUID()}`, mail: "off", webhook: false }, async (stand) => {
+  await withIsolation({ project: `assets-${randomUUID()}`, mail: "off", webhook: false, classic: true }, async (stand) => {
     await t.test("release bytes, aliases and validators", () => checkBundles(t, stand));
     const { chromium, devices } = await import("playwright");
     const browser = await chromium.launch();
     try {
       await t.test("installed UMDs choose their own protocol", () => browserContracts(browser, stand.origins, devices["Pixel 7"]));
+      await t.test("Console decodes only approved asset logos", () => consoleImages(browser, stand.origins));
+      await t.test("native capture refuses credential redirects and foreign iOS images", () =>
+        nativeRecipients(browser, stand.origins, devices["iPhone 13"]));
       await t.test("existing F cache and distinct installation URL", () => historicalCache(browser));
     } finally { await browser.close(); }
     await stand.trace();
