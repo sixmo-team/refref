@@ -138,7 +138,8 @@ test('TIME_BASIS also requires seasonal controls in a non-DST zone', () => {
 
 test('CLI refuses unapproved modes and DSN arguments without leaking them', () => {
   const cli = fileURLToPath(new URL('packages/referral/scripts/transfer/main.ts', cwd));
-  for (const args of [[], ['import'], ['verify'], ['inspect', 'synthetic-private-value'], ['inspect']]) {
+  for (const args of [[], ['normalize'], ['normalize', '--source'], ['import'], ['verify'], ['inspect', 'synthetic-private-value'], ['inspect'], ['restore'],
+    ['import', '--force'], ['verify', '--writer'], ['import', 'postgres://synthetic-private-value']]) {
     const run = spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
       cwd, env: { NODE_NO_WARNINGS: '1', PGHOST: 'synthetic-private-value' }, encoding: 'utf8',
     });

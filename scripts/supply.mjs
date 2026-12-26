@@ -600,8 +600,15 @@ function checkSources(report, versions, issued, expires) {
 // Evidence and consumer source are never dependency archives or runtime
 // credentials. Standalone RefRef needs neither optional rehearsal group.
 function rehearsalInputs(report) {
-  const allowed = new Set(['transfer/time-basis.json']);
+  const allowed = new Set(['transfer/time-basis.json', 'transfer/recovery.json']);
   const paths = Object.keys(report.artifacts);
+  const maps = ['rehearsal', 'identities', 'history', 'finance'].map(name => `transfer/${name}.json`);
+  if (maps.some(path => Object.hasOwn(report.artifacts, path))) {
+    for (const path of ['transfer/time-basis.json', ...maps]) {
+      requireThat(Object.hasOwn(report.artifacts, path), 'incomplete signed rehearsal');
+      allowed.add(path);
+    }
+  }
   for (const profile of ['operator', 'hono', 'offer']) {
     const path = `consumers/p08-${profile}.json`;
     if (!Object.hasOwn(report.artifacts, path)) continue;

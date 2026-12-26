@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { startPostgres } from '../../coredb/test/disposable-postgres.js';
-import { catalogDigest, extract, inspect, type Evidence } from '../src/transfer/preflight.js';
+import { catalogDigest, extract, inspect, measureZone, type Evidence } from '../src/transfer/preflight.js';
 import { legacyFixture } from './transfer-source.js';
 
 let cluster: Awaited<ReturnType<typeof startPostgres>>;
@@ -23,7 +23,15 @@ it('noCrossRestore: journal, catalog, DB identity and emptiness are independent'
   expect(report.stage).toBe('F');
   expect(report.source.counts['public.user']).toBe('0');
   expect(report.target.counts['public.user']).toBe('0');
-  expect(report.blockers).toEqual(expect.arrayContaining(['TIME_BASIS', 'CAPACITY', 'DATABASE_IDENTITY']));
+  expect(report.blockers).toEqual(expect.arrayContaining(['TIME_BASIS', 'CAPACITY', 'DATABASE_IDENTITY', 'SHARED_CLUSTER']));
+  const controls = [
+    { id: 'p09-time-0', utc: '2025-11-02T05:59:59.999999Z', local: '2025-11-02T01:59:59.999999' },
+    { id: 'p09-time-1', utc: '2025-11-02T06:00:00.000000Z', local: '2025-11-02T01:00:00.000000' },
+  ];
+  await sql.begin('read only', async tx => {
+    expect([...(await measureZone(tx, 'America/New_York', controls))]).toEqual(controls);
+    expect(await tx`SELECT id FROM public.program_terms`).toHaveLength(0);
+  });
   expect((await inspect(sql, cluster.connect('fork'), proof)).blockers).toContain('SAME_DATABASE');
   await cluster.createMigratedDatabase('occupied');
   const occupied = cluster.connect('occupied');

@@ -235,7 +235,13 @@ test('P08 and P09: reviewed consumer inputs and time evidence are separate from 
   const { directory, artifact, check, signed } = fixture(t);
   const manifest = JSON.stringify({ revision: 'd'.repeat(40) });
   for (const profile of ['operator', 'offer']) artifact(`consumers/p08-${profile}.json`, manifest);
+  artifact('transfer/recovery.json', '{"purpose":"recovery-copy"}');
+  assert.deepEqual(check(), []);
   artifact('transfer/time-basis.json', '{"observation":"synthetic"}');
+  assert.deepEqual(check(), []);
+  artifact('transfer/rehearsal.json', '{"purpose":"rehearsal"}');
+  assert.deepEqual(check(), ['incomplete signed rehearsal']);
+  for (const name of ['identities', 'history', 'finance']) artifact(`transfer/${name}.json`, '{}');
   assert.deepEqual(check(), []);
   artifact('consumers/p08-hono.json', manifest);
   assert.deepEqual(check(), ['incomplete signed consumer']);
@@ -247,7 +253,8 @@ test('P08 and P09: reviewed consumer inputs and time evidence are separate from 
   const approved = signed();
   assert.deepEqual(check(approved), []);
   for (const path of ['consumers/p08-hono.json', 'consumers/h/packages/runtime/src/referrals/pricing.ts',
-    'consumers/m/src/config/partnerProgram.ts', 'transfer/time-basis.json']) {
+    'consumers/m/src/config/partnerProgram.ts', 'transfer/time-basis.json', 'transfer/rehearsal.json', 'transfer/recovery.json',
+    'transfer/identities.json', 'transfer/history.json', 'transfer/finance.json']) {
     const file = join(directory, path);
     const original = readFileSync(file);
     rmSync(file);

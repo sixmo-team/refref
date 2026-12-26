@@ -19,7 +19,7 @@ function requireProof(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unverified transfer input');
 }
 
-type Table = { columns: Record<string, { type: string; primaryKey: boolean; notNull: boolean }> };
+export type Table = { columns: Record<string, { type: string; primaryKey: boolean; notNull: boolean }> };
 type Entry = { idx: number; tag: string; when: number };
 type Chain = {
   sha: string; tree: string; files: Record<string, string>; blobs: Record<string, string>;
@@ -71,6 +71,46 @@ type Catalogs = Record<string, string>;
 function matches(rows: Journal, steps: { when: number; hash: string }[]) {
   return rows.length === steps.length && rows.every((row, i) =>
     row.hash === steps[i]!.hash && row.created_at === String(steps[i]!.when));
+}
+
+export type Recovery = {
+  purpose: 'recovery-copy'; stage: string; sourceMarker: string; copyMarker: string;
+  archiveRef: string; availableBytes: string; requiredBytes: string;
+  stages: { stage: string; schema: string; data: string }[];
+};
+
+// A projection may be copied into an independently migrated, *empty* B.
+// A partial F requires an exact separate restore, not row replays or patches.
+export function parseRecovery(bytes: Buffer, approved: string): Recovery {
+  requireProof(createHash('sha256').update(bytes).digest('hex') === approved);
+  const plan: Recovery = JSON.parse(bytes.toString('utf8'));
+  const path = ['B', 'F:4', 'F:5', 'F:6', 'F:7', 'F'];
+  const first = path.indexOf(plan.stage === 'B_PUSH' ? 'B' : plan.stage);
+  const marker = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  requireProof(plan.purpose === 'recovery-copy' && first >= 0 && first < path.length - 1 &&
+    marker.test(plan.sourceMarker) && marker.test(plan.copyMarker) && plan.sourceMarker !== plan.copyMarker &&
+    typeof plan.archiveRef === 'string' && plan.archiveRef.trim() &&
+    /^[1-9]\d*$/.test(plan.requiredBytes) && /^[1-9]\d*$/.test(plan.availableBytes) &&
+    BigInt(plan.availableBytes) >= BigInt(plan.requiredBytes) &&
+    Array.isArray(plan.stages) && plan.stages.length === path.length - first &&
+    plan.stages.every((entry, i) => entry.stage === path[first + i] &&
+      fingerprint.test(entry.schema) && fingerprint.test(entry.data)));
+  return plan;
+}
+
+export function admitRecovery() {
+  const path = 'transfer/recovery.json';
+  const artifacts = admittedArtifacts();
+  return parseRecovery(readFileSync(`/admission/${path}`), artifacts[path]!);
+}
+
+export function baseProjection(tables: Record<string, Table>) {
+  const names = ['user', 'account', 'apikey', 'session', 'verification', 'org', 'org_user', 'product',
+    'invitation', 'product_secret', 'product_user', 'participant', 'program', 'program_user', 'refcode',
+    'reflink', 'referral', 'event_definition', 'event', 'reward_rule', 'reward'].map(name => `public.${name}`);
+  requireProof(names.length === Object.keys(tables).length && names.every(name => tables[name]?.columns.id?.primaryKey)
+    && tables['public.apikey']?.columns.user_id);
+  return names;
 }
 
 // A push is a candidate for forensic recovery only. No journal is created.
@@ -131,6 +171,7 @@ async function readOnly<T>(sql: Sql, work: (tx: Tx) => Promise<T>) {
 export const catalogDigest = (sql: Sql) => readOnly(sql, catalog);
 
 export type Evidence = {
+  sourceDigest?: string;
   catalogs: Catalogs;
   sourceMarker: string;
   targetMarker: string;
@@ -204,6 +245,15 @@ export function parseTimeBasis(bytes: Buffer, approved: string): TimeBasis {
   return proof;
 }
 
+export function measureZone(tx: Tx, zone: string, controls: Observation[]) {
+  return tx<Observation[]>`
+    SELECT sample.id, to_char(sample.utc::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS utc,
+      to_char(sample.utc::timestamptz AT TIME ZONE z.name,'YYYY-MM-DD"T"HH24:MI:SS.US') AS local
+    FROM jsonb_to_recordset(${JSON.stringify(controls)}::jsonb) AS sample(id text,utc text)
+    JOIN pg_timezone_names z ON z.name=${zone}
+    ORDER BY length(sample.id), sample.id COLLATE "C"`;
+}
+
 export function confirmedZone(proof: TimeBasis, source: TimeSource, measured: Observation[]) {
   return proof.sourceMarker === source.sourceMarker && proof.sourceCatalog === source.sourceCatalog &&
     proof.cluster === source.cluster && proof.database === source.database && proof.checkpoint === source.checkpoint &&
@@ -216,7 +266,7 @@ export function confirmedZone(proof: TimeBasis, source: TimeSource, measured: Ob
 // A plain evidence.json, including a copy of the exact measurements, cannot
 // grant TIME_BASIS. Only this process's independent admission can bind it.
 const admitted = new WeakMap<Evidence, TimeBasis>();
-export function admitEvidence(): Evidence {
+function admittedArtifacts(): Record<string, string> {
   const root = '/run/refref-source';
   const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').map(line => line.split(' '))
     .filter(row => row[4] === root || row[4]?.startsWith(`${root}/`));
@@ -232,8 +282,13 @@ export function admitEvidence(): Evidence {
     requireProof(approved.equals(readFileSync(new URL(file, installed))));
   }
   const report = JSON.parse(readFileSync('/admission/report.json', 'utf8'));
+  return report.artifacts;
+}
+
+export function admitEvidence(): Evidence {
+  const artifacts = admittedArtifacts();
   const path = 'transfer/time-basis.json';
-  const proof = parseTimeBasis(readFileSync(`/admission/${path}`), report.artifacts[path]);
+  const proof = parseTimeBasis(readFileSync(`/admission/${path}`), artifacts[path]);
   const evidence: Evidence = JSON.parse(readFileSync('/run/transfer/evidence.json', 'utf8'));
   requireProof(!Object.hasOwn(evidence, 'time') && evidence.sourceMarker === proof.sourceMarker &&
     evidence.catalogs.F === proof.sourceCatalog);
@@ -244,7 +299,7 @@ export function admitEvidence(): Evidence {
 type Summary = { version: number; checkpoint: string; bytes: string; schema: string; counts: Record<string, string> };
 export type Inventory = { source: Summary; target: Summary; stage: string; timeBasis: string | null; blockers: string[] };
 
-async function inventory(tx: Tx) {
+export async function inventory(tx: Tx) {
   const [info] = await tx`
     SELECT current_setting('server_version_num')::int AS version, pg_current_snapshot()::text AS checkpoint,
       pg_database_size(current_database())::text AS bytes,
@@ -286,7 +341,7 @@ async function inventory(tx: Tx) {
   return { info, marker, journal, tables, summary };
 }
 
-async function counts(tx: Tx, db: { tables: { name: string; space: string }[]; summary: Summary }) {
+export async function counts(tx: Tx, db: { tables: { name: string; space: string }[]; summary: Summary }) {
   for (const { name, space } of db.tables) {
     const [row] = await tx`SELECT count(*)::text AS n FROM ${tx(space)}.${tx(name)}`;
     db.summary.counts[`${space}.${name}`] = String(row!.n);
@@ -300,6 +355,57 @@ export type SourceRecord = {
   table: string; id: string; values: Record<string, string | null>;
   columns: Table['columns']; absent: string[];
 };
+export async function* pages(tx: Tx, table: string, tables: Record<string, Table>, final: Record<string, Table>) {
+  requireProof(Object.hasOwn(tables, table) && /^public\.[a-z_]+$/.test(table));
+  const { columns } = tables[table]!;
+  const absent = Object.keys(final[table]!.columns).filter(k => !Object.hasOwn(columns, k));
+  // The SQL identifiers are all from the pinned snapshots, not the operator map.
+  const fields = Object.keys(columns).map(k => `"${k}"::text AS "${k}"`).join(',');
+  const query = tx.unsafe<Record<string, string | null>[]>(`SELECT ${fields} FROM public."${table.slice(7)}" ORDER BY id`);
+  for await (const batch of query.cursor(256)) {
+    yield batch.map(values => ({ table, id: values.id!, values, columns, absent }));
+  }
+}
+
+// Keep one immutable read snapshot across all dependency groups. Rechecking
+// inside this transaction closes the gap between inspect and the first page.
+export type SourcePages = (table: string) => AsyncIterable<SourceRecord[]>;
+export async function fromAdmittedSource(source: Sql, evidence: Evidence, load: (read: SourcePages) => Promise<void>) {
+  const proof = admitted.get(evidence);
+  requireProof(proof);
+  const fork = extract('F');
+  const tables = fork.steps.at(-1)!.tables;
+  await readOnly(source, async tx => {
+    const db = await inventory(tx);
+    requireProof(db.info.cluster === proof.cluster && db.info.db === proof.database && db.info.restricted &&
+      db.marker === proof.sourceMarker && db.summary.checkpoint === proof.checkpoint && db.summary.schema === proof.sourceCatalog &&
+      classify(fork, db.journal, db.summary.schema, evidence.catalogs) === 'F' && await scan(tx, tables, tables));
+    await tx`SET LOCAL DateStyle = 'ISO, YMD'`;
+    await tx`SET LOCAL TimeZone = 'UTC'`;
+    await load(table => pages(tx, table, tables, tables));
+  });
+}
+
+export function rehearsalInputs(evidence: Evidence) {
+  requireProof(admitted.has(evidence));
+  const report = JSON.parse(readFileSync('/admission/report.json', 'utf8'));
+  function read(name: string) {
+    const path = `transfer/${name}.json`;
+    const bytes = readFileSync(`/admission/${path}`);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    requireProof(hash === report.artifacts[path]);
+    return { bytes, hash };
+  }
+  const manifest = read('rehearsal');
+  const identities = read('identities'), history = read('history'), finance = read('finance');
+  requireProof(typeof evidence.sourceDigest === 'string' && fingerprint.test(evidence.sourceDigest));
+  const snapshot = digest([evidence.sourceDigest, report.artifacts['transfer/time-basis.json'],
+    identities.hash, history.hash, finance.hash].join(':'));
+  // The signed document binds the disposable target AND operator decisions.
+  // The snapshot intentionally excludes target identity for a second replay.
+  requireProof(manifest.bytes.equals(Buffer.from(JSON.stringify({ purpose: 'rehearsal', snapshot, evidence }))));
+  return { manifest: manifest.hash, snapshot, identities, history, finance };
+}
 async function scan(tx: Tx, tables: Record<string, Table>, final: Record<string, Table>,
   receive?: (record: SourceRecord) => Promise<void>) {
   const columns = await tx<{ table_name: string; col: string; kind: string; required: boolean; pk: boolean }[]>`
@@ -317,13 +423,9 @@ async function scan(tx: Tx, tables: Record<string, Table>, final: Record<string,
   if (receive) {
     await tx`SET LOCAL DateStyle = 'ISO, YMD'`;
     await tx`SET LOCAL TimeZone = 'UTC'`;
-    for (const [table, { columns }] of Object.entries(tables)) {
-      const absent = Object.keys(final[table]!.columns).filter(k => !Object.hasOwn(columns, k));
-      // Identifiers come exclusively from the pinned snapshots.
-      const fields = Object.keys(columns).map(k => `\"${k}\"::text AS \"${k}\"`).join(',');
-      const query = tx.unsafe<Record<string, string | null>[]>(`SELECT ${fields} FROM public.\"${table.slice(7)}\" ORDER BY id`);
-      for await (const batch of query.cursor(256)) {
-        for (const values of batch) await receive({ table, id: values.id!, values, columns, absent });
+    for (const table of Object.keys(tables)) {
+      for await (const batch of pages(tx, table, tables, final)) {
+        for (const record of batch) await receive(record);
       }
     }
   }
@@ -332,10 +434,19 @@ async function scan(tx: Tx, tables: Record<string, Table>, final: Record<string,
 
 export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
   receive?: (record: SourceRecord) => Promise<void>): Promise<Inventory> {
+  return readOnly(source, async src => source === target
+    ? inspectTransactions(src, src, evidence, receive)
+    : readOnly(target, dst => inspectTransactions(src, dst, evidence, receive)));
+}
+
+// Verification must use the same two read-only snapshots for the inventory,
+// receipts and row reconciliation. Both readers use a pg_catalog search path.
+export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evidence,
+  receive?: (record: SourceRecord) => Promise<void>): Promise<Inventory> {
   const base = extract('B'), fork = extract('F'), upstream = extract('U');
   requireProof(base.steps.every((step, i) => step.blob === fork.steps[i]?.blob && step.snapshot === fork.steps[i]?.snapshot));
   const refs = evidence?.catalogs ?? {};
-  const src = await readOnly(source, async tx => {
+  async function inspectSource(tx: Tx) {
     const db = await inventory(tx);
     const stage = db.info.partner ? 'UNKNOWN' : classify(fork, db.journal, db.summary.schema, refs);
     const issues: string[] = [];
@@ -365,15 +476,10 @@ export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
     const proof = evidence && admitted.get(evidence);
     if (proof && stage === 'F' && !issues.includes('SOURCE_SCHEMA') && db.marker === evidence?.sourceMarker &&
         db.info.restricted && db.info.cluster) {
-      // F 0005 makes program_terms immutable. Only the dedicated synthetic
-      // rows pair start_date (independent instant) with the naive write time.
-      const rows = await tx<Observation[]>`
-        SELECT t.id, to_char(t.start_date AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS utc,
-          CASE WHEN t.start_date AT TIME ZONE z.name = t.created_at
-            THEN to_char(t.created_at,'YYYY-MM-DD"T"HH24:MI:SS.US') END AS local
-        FROM public.program_terms t JOIN pg_timezone_names z ON z.name=${proof.zone}
-        WHERE t.id LIKE 'p09-time-%'
-        ORDER BY length(t.id), t.id COLLATE "C" LIMIT ${proof.observations.length + 1}`;
+      // The independent calibration is bound to this copy and checkpoint.
+      // Cross-check ICU against PostgreSQL without adding synthetic consent
+      // records (including ambiguous local DST instants) to the F business data.
+      const rows = await measureZone(tx, proof.zone, proof.observations);
       timeBasis = confirmedZone(proof, {
         sourceMarker: db.marker, sourceCatalog: db.summary.schema, cluster: db.info.cluster,
         database: db.info.db, checkpoint: db.summary.checkpoint,
@@ -381,8 +487,8 @@ export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
     }
     if (!timeBasis) issues.push('TIME_BASIS');
     return { ...db, stage, issues, timeBasis };
-  });
-  const dst = await readOnly(target, async tx => {
+  }
+  async function inspectTarget(tx: Tx) {
     const db = await inventory(tx);
     const valid = db.summary.schema === refs.target && db.info.gist && db.journal && matches(db.journal, upstream.steps);
     if (valid) await counts(tx, db);
@@ -392,13 +498,18 @@ export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
     const verifiedPartner = steps?.length === 5 && steps.every((s, i) => fingerprint.test(s.hash) &&
       Number.isSafeInteger(s.when) && s.when > (steps[i - 1]?.when ?? 0)) && matches(partner, steps);
     return { ...db, valid: Boolean(valid), verifiedPartner };
-  });
+  }
+  const src = await inspectSource(source);
+  const dst = await inspectTarget(target);
   const blockers = src.issues;
   if (!dst.valid) blockers.push('TARGET_LINEAGE');
   if (!dst.verifiedPartner || !dst.tables.some(t => t.space === 'partner' && t.name === 'project_policy')) blockers.push('TARGET_PARTNER');
   if (Object.values(dst.summary.counts).some(n => n !== '0')) blockers.push('TARGET_NOT_EMPTY');
   if (src.info.cluster === dst.info.cluster && src.info.db === dst.info.db || src.marker && src.marker === dst.marker)
     blockers.push('SAME_DATABASE');
+  // pg_current_snapshot() is cluster-wide: committing a target on the
+  // source cluster would invalidate the signed source watermark by itself.
+  if (src.info.cluster && src.info.cluster === dst.info.cluster) blockers.push('SHARED_CLUSTER');
   if (!src.info.cluster || !dst.info.cluster || !src.marker || !dst.marker ||
     src.marker !== evidence?.sourceMarker || dst.marker !== evidence?.targetMarker) blockers.push('DATABASE_IDENTITY');
   if (![src, dst].every(db => db.info.restricted && Math.trunc(db.summary.version / 10000) === 16)) blockers.push('DATABASE_POLICY');
