@@ -142,20 +142,45 @@ it("payoutVisibility: a claimed request needs the assignee's non-execution evide
   network.mockImplementation(async (input, init) => {
     const { pathname } = path(input);
     if (pathname.endsWith("/payouts")) return response({ items: posted.length ? [rejected] : [processing], nextCursor: null });
-    if (pathname.endsWith("/claim")) return response({ ...processing, recipient });
+    if (pathname.endsWith("/claim")) throw new Error("Account rotated; no second claim allowed");
     posted.push(JSON.parse(String(init?.body)));
     return response(rejected);
   });
   await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
   await until(() => expect(button("claim")).not.toBeNull());
-  expect(button("reject")).toBeNull();
-  await act(async () => button("claim")!.click());
+  expect(container.textContent).not.toContain(recipient.details);
   await until(() => expect(button("reject")?.disabled).toBe(true));
   container.querySelector<HTMLInputElement>("input[name=reason]")!.value = "No transfer";
   await act(async () => container.querySelector<HTMLInputElement>("input[name=transferNotExecutedVerified]")!.click());
   await act(async () => button("reject")!.click());
   await until(() => expect(container.textContent).not.toContain(recipient.details));
   expect(posted).toEqual([{ reason: "No transfer", transferNotExecutedVerified: true }]);
+});
+
+it("payoutVisibility: rotation does not require a second claim to record a completed transfer", async () => {
+  const operations: string[] = [];
+  const processing = { ...payout, status: "processing", assignedTo: userId };
+  const completed = { ...processing, status: "completed", completedAt: "2026-01-03T12:00:00.000Z" };
+  network.mockImplementation(async (input, init) => {
+    const { pathname } = path(input);
+    if (pathname.endsWith("/payouts")) return response({ items: operations.length ? [completed] : [
+      { ...processing, id: "someone-elses", assignedTo: "other" }, processing,
+    ], nextCursor: null });
+    operations.push(pathname);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ externalReference: "original-bank", paymentAndNoRefundVerified: true });
+    return response(completed);
+  });
+  await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
+  await until(() => expect(button("complete")?.disabled).toBe(true));
+  expect(container.querySelector("li")!.querySelector("button")).toBeNull();
+  const input = (name: string) => container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+  input("completedAt").value = "2026-01-03T12:00:00";
+  input("externalReference").value = "original-bank";
+  await act(async () => input("paymentAndNoRefundVerified").click());
+  await act(async () => button("complete")!.click());
+  await until(() => expect(button("complete")).toBeNull());
+  expect(operations).toEqual([expect.stringMatching(/withdrawal\/complete$/)]);
+  expect(container.querySelector("[role=alert]")).toBeNull();
 });
 
 it("payoutVisibility: only a matching assignment opens the proof form; refusal clears sensitive details", async () => {

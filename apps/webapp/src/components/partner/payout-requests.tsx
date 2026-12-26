@@ -123,7 +123,8 @@ function Requests({ scope, filters, refresh }: {
     {!items.length && <p>{tr("Нет заявок по этим условиям.", "No matching requests.")}</p>}
     <ul className="divide-y [overflow-wrap:anywhere]">{items.map(row => {
       const selected = claim?.id === row.id ? claim : undefined;
-      const available = workspaceId && (row.status === "requested" || (row.status === "processing" && row.assignedTo === userId));
+      const mine = row.status === "processing" && row.assignedTo === userId;
+      const available = workspaceId && (row.status === "requested" || mine);
       return <li key={row.id} className="space-y-3 py-3">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <strong className="tabular-nums">{formatPartnerAmount(BigInt(row.amountMinor), row.currency)} {row.currency}</strong>
@@ -140,10 +141,12 @@ function Requests({ scope, filters, refresh }: {
           <p className="font-medium">{tr("Получатель", "Recipient")}: {selected.recipient.name}</p>
           <p className="whitespace-pre-wrap select-text">{selected.recipient.details}</p>
           <Button variant="outline" disabled={busy} onClick={() => refresh()}>{tr("Скрыть реквизиты", "Hide recipient")}</Button>
-          <Proof row={row} busy={busy} submit={input => void act(row, "partner.payoutComplete", input)} />
         </div>}
-        {available && (selected || (!claim && row.status === "requested")) && <Rejection key={selected ? "assigned" : "new"}
-          assigned={!!selected} busy={busy} submit={input => void act(row, "partner.payoutReject", { id: row.id, ...input })} />}
+        {available && (selected || !claim) && <>
+          {(selected || mine) && <Proof row={row} busy={busy} submit={input => void act(row, "partner.payoutComplete", input)} />}
+          <Rejection key={selected || mine ? "assigned" : "new"} assigned={!!selected || mine}
+            busy={busy} submit={input => void act(row, "partner.payoutReject", { id: row.id, ...input })} />
+        </>}
       </li>;
     })}</ul>
     <div className="flex gap-2">
