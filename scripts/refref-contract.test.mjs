@@ -75,16 +75,17 @@ if (profile !== undefined) {
     t.diagnostic(JSON.stringify(manifest));
   });
 } else {
-  test("local frozenConsumer: lose the first ACK, reject drift, replay the original after owner change", async (t) => {
+  test("local frozenConsumer: lose the first ACK and reject drift even if the caller mutates its saved profile", async (t) => {
     const { purchase, ack } = frozen();
     const duplicate = { ...ack, duplicate: true };
     const { origin, requests } = await listen(t, (_, n) => [200, n === 1 ? ack : duplicate]);
     const probe = frozenBoundary(purchase, [25]);
     const send = (fault) => probe.send(...post(origin, purchase), fault);
     await assert.rejects(send("lost"), /lost ACK/);
-    const changed = structuredClone(purchase);
-    changed.payload.customer.email = `${id()}@example.test`;
-    await assert.rejects(probe.send(...post(origin, changed)), /saved purchase/);
+    const original = purchase.payload.customer;
+    purchase.payload.customer = { name: "Replacement", email: `${id()}@example.test` };
+    await assert.rejects(send(), /saved purchase/);
+    purchase.payload.customer = original;
     assert.equal(requests.length, 1);
     assert.equal((await (await send("extra")).json()).unexpected, true);
     assert.equal((await (await send("amount")).json()).rewards[0].amountMinor, 26);
@@ -94,16 +95,67 @@ if (profile !== undefined) {
     for (const r of requests) assert.deepEqual(r.body, purchase);
   });
 
+  test("local frozenConsumer: recovery requires the original tenant, checkout, contact, terms and receipt after restart", async (t) => {
+    const { purchase, ack } = frozen();
+    const duplicate = { ...ack, duplicate: true };
+    const { origin, requests } = await listen(t, (_, n) => [200, n === 1 ? ack : duplicate]);
+    const original = frozenBoundary(purchase, [25]);
+    await assert.rejects(original.send(...post(origin, purchase), "lost"), /lost ACK/);
+    // Closed evidence from the first exchange, not a second preview or the new owner's profile.
+    const prior = JSON.parse(JSON.stringify({ purchase: requests[0].body, ack: original.receipt }));
+    for (const change of [
+      p => { p.payload.userId = id(); },
+      p => { p.payload.orderId = id(); },
+      p => { p.payload.customer.name = "New owner"; },
+      p => { p.payload.customer.email = `${id()}@example.test`; },
+      p => { p.timestamp = p.timestamp.replace("000Z", "0001Z"); },
+      p => { p.payload.referralSnapshot.offerVersion = "a".repeat(64); },
+      p => { p.payload.referralSnapshot.attribution.programId = p.programId = id(); },
+    ]) {
+      const altered = structuredClone(purchase);
+      change(altered);
+      assert.throws(() => frozenBoundary(altered, [25], prior), /prior/);
+    }
+    for (const field of ["orderId", "customerExternalId", "codeId", "productId", "programId", "referrerParticipantId"])
+      assert.throws(() => frozenBoundary(purchase, [25], { ...prior, ack: { ...ack, [field]: id() } }), /prior/);
+    const resumed = frozenBoundary(purchase, [25], prior);
+    prior.ack.eventId = id();
+    prior.purchase.payload.customer.name = "Replacement";
+    const replay = await (await resumed.send(...post(origin, purchase))).json();
+    assert.equal(resumed.observed, 1);
+    assert.deepEqual(replay, duplicate);
+    assert.deepEqual(requests.map(r => [r.method, r.body]), [["POST", purchase], ["POST", purchase]]);
+  });
+
+  test("local frozenConsumer: no forward on incomplete or contradictory accepted facts", () => {
+    for (const change of [
+      p => { delete p.payload.customer; },
+      p => { p.payload.customer = { name: "New owner" }; },
+      p => { p.payload.customer.actorId = id(); },
+      p => { p.payload.actorUserId = id(); },
+      p => { p.productId = id(); },
+      p => { p.payload.referralSnapshot.firstPaidOnly = false; },
+      p => { p.payload.referralSnapshot.commission.rules[0].config.conditions.firstPaidOnly = false; },
+      p => { p.payload.referralSnapshot.pricing.baseAmountMinor++; },
+      p => { p.payload.referralSnapshot.pricing.currency = "EUR"; },
+      p => { p.timestamp = "2026-01-01T00:00:00.000Z"; },
+    ]) {
+      const { purchase } = frozen();
+      change(purchase);
+      assert.throws(() => frozenBoundary(purchase, [25]), /saved purchase/);
+    }
+  });
+
   test("local frozenConsumer: exact prior base, no invented buyer-only reward, no re-pricing", async (t) => {
     for (const [basis, amounts] of [["base_amount", [51]], [null, []]]) {
       const { purchase, ack } = frozen(basis);
       ack.duplicate = true;
       const { origin } = await listen(t, () => [200, ack]);
-      const prior = structuredClone(ack);
+      const prior = structuredClone({ purchase, ack });
       if (basis) assert.throws(() => frozenBoundary(purchase, [51]), /historical/);
       const response = await frozenBoundary(purchase, amounts, prior).send(...post(origin, purchase));
       assert.deepEqual(await response.json(), ack);
-      await assert.rejects(frozenBoundary(purchase, amounts, { ...prior, eventId: id() }).send(...post(origin, purchase)), /replay/);
+      await assert.rejects(frozenBoundary(purchase, amounts, { ...prior, ack: { ...ack, eventId: id() } }).send(...post(origin, purchase)), /replay/);
       if (basis) assert.throws(() => frozenBoundary(purchase, [25], prior), /reward/);
       else {
         ack.rewardIds.push(id());
@@ -120,7 +172,8 @@ if (profile !== undefined) {
     ack.rewardIds.push("second-reward");
     const prior = structuredClone(ack);
     const amounts = [51, 51];
-    const { verify } = frozenBoundary(purchase, amounts, prior);
+    const restore = ack => frozenBoundary(purchase, amounts, { purchase, ack });
+    const { verify } = restore(prior);
     ack.duplicate = true;
     ack.rewards.reverse();
     assert.equal(verify(ack).eventId, prior.eventId);
@@ -128,12 +181,12 @@ if (profile !== undefined) {
     assert.equal(verify(ack).referralId, prior.referralId);
     for (const key of ["eventId", "participantId", "referralId"]) {
       assert.throws(() => verify({ ...ack, [key]: "different" }), /replay/);
-      assert.throws(() => frozenBoundary(purchase, amounts, { ...prior, [key]: undefined }), /prior/);
+      assert.throws(() => restore({ ...prior, [key]: undefined }), /prior/);
     }
     const [a, b] = ack.rewards;
     assert.throws(() => verify({ ...ack, rewards: [{ ...a, id: b.id }, { ...b, id: a.id }] }), /replay/);
-    assert.throws(() => frozenBoundary(purchase, amounts, { ...prior, rewards: undefined }), /reward/);
-    assert.throws(() => frozenBoundary(purchase, amounts, { ...prior, rewards: [a, a] }), /reward/);
+    assert.throws(() => restore({ ...prior, rewards: undefined }), /reward/);
+    assert.throws(() => restore({ ...prior, rewards: [a, a] }), /reward/);
   });
 
   test("local frozenConsumer: HTTP 200 cannot confirm a mismatched or expanded ACK", async (t) => {
@@ -165,17 +218,22 @@ if (profile !== undefined) {
 
   test("local operatorIsNotAProvider: scoped classic, portal acceptance and manual approval without a payout", async (t) => {
     const live = { ...scope(), key: id() }, sandbox = { ...scope(), key: id() };
-    const f = { live, sandbox, foreignKey: id(), workspaceId: id(), ownerCookie: `session=${id()}`, adminCookie: `session=${id()}`, termsId: id(), code, participantId: id() };
+    const f = { live, sandbox, foreignKey: id(), workspaceId: id(), ownerCookie: `session=${id()}`, adminCookie: `session=${id()}`,
+      ownerUserId: id(), adminUserId: id(), termsId: id(), code, participantId: id() };
     const signup = { eventId: id(), success: true, message: "Signup tracked successfully." };
     const purchase = { eventId: id(), success: true, message: "Purchase tracked successfully." };
     const row = {
-      id: id(), productId: live.productId, programId: live.programId, participantId: f.participantId,
+      id: id(), projectId: live.productId, programId: live.programId, participantId: f.participantId,
       eventId: purchase.eventId, rewardType: "cash", currency: "RUB", amountMinor: "325",
       status: "pending_disbursal", disbursedAt: null, payoutManaged: true,
     };
     const project = `/apps/v1/workspaces/${f.workspaceId}/projects/${live.productId}/partner`;
     const portal = `/apps/v1/partner/programs/${live.programId}`;
     const rewards = `${project}/rewards?page=1&pageSize=10&sort=createdAt&direction=desc`;
+    const owned = { programId: live.programId, codeId: id(), code, isActive: true };
+    const participation = { programId: live.programId, projectId: live.productId, programName: "Readers", codes: [owned] };
+    const terms = { programId: live.programId, projectId: live.productId, termsId: f.termsId };
+    const summary = { projectId: live.productId, programs: [{ programId: live.programId, codes: [owned], acceptances: [{ termsId: f.termsId }] }] };
     let approved = false, returned = false;
     const { origin, requests } = await listen(t, (r) => {
       const key = r.headers["x-api-key"];
@@ -186,8 +244,9 @@ if (profile !== undefined) {
         case "/tracking/v1/track/purchase": return key === live.key ? [200, purchase] : [403, { code: "FORBIDDEN" }];
         case "/tracking/v1/referrals/resolve": return [403, { code: "FORBIDDEN" }];
         case rewards: return [200, { rows: [approved ? { ...row, status: "approved" } : row], total: 1 }];
-        case `${portal}/participation`: return [200, { state: returned ? "joined" : "join", termsId: f.termsId }];
-        case `${portal}/join`: returned = true; return [200, { participantId: f.participantId, codeId: id() }];
+        case `${portal}/participation`: return [200, { ...participation, ...(returned ? { state: "joined" } : { state: "join", rules: terms }) }];
+        case `${portal}/join`: returned = true; return [200, owned];
+        case `/apps/v1/partner/projects/${live.productId}/summary`: return [200, summary];
         case `${project}/commissions/${row.id}/decision`:
           approved = true;
           return [200, { id: row.id, status: "approved", disbursedAt: null, payoutManaged: true }];
@@ -206,17 +265,31 @@ if (profile !== undefined) {
     assert.deepEqual(requests.find((r) => r.path.endsWith("/decision")).body, { status: "approved" });
     for (const r of requests) {
       assert.equal(r.headers.authorization, undefined);
-      if (r.path.startsWith("/tracking/")) assert.equal(r.headers.cookie, undefined);
-      else {
+      if (r.path.startsWith("/tracking/")) {
+        assert.equal(r.headers.cookie, undefined);
+        assert.equal(r.headers["x-refref-user"], undefined);
+      } else {
         assert.equal(r.headers["x-api-key"], undefined);
+        assert.equal(r.headers["x-refref-user"], r.path.startsWith(project) ? f.adminUserId : f.ownerUserId);
         assert.equal(r.headers.cookie, r.path.startsWith(project) ? f.adminCookie : f.ownerCookie);
       }
     }
+    approved = returned = false;
+    summary.programs[0].acceptances[0].termsId = id();
+    await assert.rejects(operatorIsNotAProvider(f, origin), /terms/);
+    assert.equal(approved, false);
+    returned = false;
+    terms.projectId = sandbox.productId;
+    await assert.rejects(operatorIsNotAProvider(f, origin), /terms/);
+    assert.equal(returned, false);
+    assert.equal(approved, false);
+    await assert.rejects(operatorIsNotAProvider({ ...f, ownerUserId: f.adminUserId }, origin), /scopes/);
   });
 
   test("local operator: no signup after an exposed Live program; 202 and extra fields cannot acknowledge signup", async (t) => {
     const live = { ...scope(), key: id() }, sandbox = { ...scope(), key: id() };
-    const f = { live, sandbox, foreignKey: id(), workspaceId: id(), ownerCookie: id(), adminCookie: id(), termsId: id(), code, participantId: id() };
+    const f = { live, sandbox, foreignKey: id(), workspaceId: id(), ownerCookie: id(), adminCookie: id(),
+      ownerUserId: id(), adminUserId: id(), termsId: id(), code, participantId: id() };
     const ack = { success: true, eventId: id(), message: "Accepted" };
     for (const [liveStatus, signupStatus, expected] of [[200, 200, /HTTP 200/], [404, 202, /HTTP 202/], [404, 200, /classic ACK/]]) {
       const { origin, requests } = await listen(t, (r) => {

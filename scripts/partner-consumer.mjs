@@ -64,16 +64,32 @@ export function verifyPartnerLink(url, programId) {
 // Compare the actual outbound request to the independently saved checkout, and
 // the server's receipt to that checkout and to the first wire receipt. Inject
 // faults only *after* reading the complete successful response from the server.
-export function frozenBoundary(saved, amounts, prior, mode) {
-  const { productId, programId, payload } = saved;
-  const { userId, orderId, referralSnapshot: snapshot } = payload;
+export function frozenBoundary(input, expectedAmounts, prior, mode) {
+  // A mutable H profile (or a reused object after the lost ACK) must never
+  // become the reference against which we check its own next delivery.
+  const saved = structuredClone(input);
+  const amounts = [...expectedAmounts];
+  const { productId, programId, payload, timestamp } = saved;
+  const { userId, orderId, customer, referralSnapshot: snapshot } = payload;
   const { codeId, referrerParticipantId } = snapshot.attribution;
-  const { rules } = snapshot.commission;
-  check(guid(userId) && guid(orderId) && payload.orderAmountMinor === snapshot.pricing.payableAmountMinor &&
-    payload.currency === "RUB" && rules.length === amounts.length, "invalid saved purchase");
-  check(prior || snapshot.commission.basis !== "base_amount" ||
+  const { rules, basis } = snapshot.commission;
+  const pricing = snapshot.pricing;
+  check(exact(saved, "productId programId timestamp payload") &&
+    exact(payload, "userId orderId customer orderAmountMinor currency referralSnapshot") &&
+    guid(userId) && guid(orderId) && [productId, programId, codeId, referrerParticipantId].every(id) &&
+    productId === snapshot.attribution.productId && programId === snapshot.attribution.programId &&
+    exact(customer, "name email") && typeof customer.name === "string" && customer.name.trim().length > 0 &&
+    customer.name.length <= 200 && typeof customer.email === "string" && /^[^@\s]+@example\.test$/.test(customer.email) &&
+    Date.parse(snapshot.acceptedAt) <= Date.parse(timestamp) && snapshot.firstPaidOnly === true &&
+    payload.currency === "RUB" && pricing.currency === payload.currency && payload.orderAmountMinor > 0 &&
+    payload.orderAmountMinor === pricing.payableAmountMinor && pricing.baseAmountMinor - pricing.discountAmountMinor === pricing.payableAmountMinor &&
+    (rules.length ? basis === "base_amount" || basis === "payable_amount" : basis === null) &&
+    rules.length === amounts.length && rules.length <= 32 && new Set(rules.map(r => r.ruleId)).size === rules.length &&
+    rules.every(r => id(r.ruleId) && r.config.conditions?.firstPaidOnly === true && r.config.reward.currency === "RUB") &&
+    amounts.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 9_999_999_999), "invalid saved purchase");
+  check(prior || basis !== "base_amount" ||
     !rules.some(rule => rule.config.reward.unit === "percent"), "historical percentage requires prior evidence");
-  const observed = [];
+  let observed = 0;
   function rewards(receipt, stored) {
     check(Array.isArray(receipt.rewardIds) && Array.isArray(receipt.rewards), "invalid reward lists");
     const ids = new Set(receipt.rewardIds);
@@ -87,33 +103,44 @@ export function frozenBoundary(saved, amounts, prior, mode) {
       if (stored) check(stored.rewards.find(r => r.ruleId === rule.ruleId)?.id === row.id, "changed frozen replay");
     }
   }
-  if (prior) {
-    check([prior.eventId, prior.participantId, prior.referralId].every(id) &&
-      prior.participantId !== referrerParticipantId, "invalid prior F receipt");
-    rewards(prior);
-  }
-  function verify(ack) {
+  function receipt(ack, reason) {
     check(exact(ack, "success message eventId productId programId orderId participantId referralId referrerParticipantId customerExternalId codeId rewardIds rewards duplicate") &&
       ack.success === true && typeof ack.message === "string" && ack.message.length <= 512 &&
       [ack.eventId, ack.participantId, ack.referralId].every(id) && ack.participantId !== referrerParticipantId &&
       ack.productId === productId && ack.programId === programId && ack.customerExternalId === userId &&
-      ack.codeId === codeId && ack.referrerParticipantId === referrerParticipantId && ack.orderId === orderId, "invalid frozen ACK");
-    const stored = prior ?? observed[0];
+      ack.codeId === codeId && ack.referrerParticipantId === referrerParticipantId && ack.orderId === orderId &&
+      typeof ack.duplicate === "boolean", reason);
+  }
+  // An ID list alone cannot prove the original tenant, checkout or contact.
+  // Recovery uses the signed request/ACK pair, never a new owner's identity.
+  let stored;
+  if (prior !== undefined) {
+    check(exact(prior, "purchase ack") && same(prior.purchase, saved), "invalid prior F purchase");
+    receipt(prior.ack, "invalid prior F receipt");
+    rewards(prior.ack);
+    stored = structuredClone(prior.ack);
+  }
+  function verify(ack) {
+    receipt(ack, "invalid frozen ACK");
     check(ack.duplicate === Boolean(stored) && (!stored || (ack.eventId === stored.eventId &&
       ack.participantId === stored.participantId && ack.referralId === stored.referralId)), "invalid frozen replay");
     rewards(ack, stored);
     return ack;
   }
   return {
-    observed, verify,
+    get observed() { return observed; },
+    get receipt() { return structuredClone(stored); },
+    verify,
     async send(url, init, fault) {
       const target = new URL(url);
       check((mode === admitted ? target.origin === "http://refref-gateway:8080" : local(target.origin)) &&
         url === `${target.origin}/tracking/v1/track/purchase` && init.method === "POST" && init.redirect === "error" &&
-        init.signal && init.headers["x-api-key"] && init.headers["content-type"] === "application/json" &&
+        init.signal && exact(init.headers, "x-api-key content-type") && init.headers["x-api-key"] && init.headers["content-type"] === "application/json" &&
         same(JSON.parse(init.body), saved), "drift from saved purchase");
       const { bytes, value: ack } = await readJson(await fetch(url, init));
-      observed.push(verify(ack));
+      verify(ack);
+      stored ??= ack;
+      observed++;
       if (fault === "lost") throw new Error("lost ACK after commit");
       if (fault === "extra") return Response.json({ ...ack, unexpected: true });
       if (fault === "amount") {
@@ -131,16 +158,19 @@ export function frozenBoundary(saved, amounts, prior, mode) {
 export async function operatorIsNotAProvider(f, target) {
   check(target === admitted || local(target), "operator target must be loopback");
   const loopback = target === admitted ? undefined : target;
-  const { live, sandbox, foreignKey, workspaceId, adminCookie, ownerCookie, code, termsId, participantId } = f;
-  check([live.productId, live.programId, sandbox.productId, sandbox.programId, workspaceId, termsId, participantId].every(id) &&
+  const { live, sandbox, foreignKey, workspaceId, adminCookie, ownerCookie, adminUserId, ownerUserId, code, termsId, participantId } = f;
+  check([live.productId, live.programId, sandbox.productId, sandbox.programId, workspaceId, termsId, participantId, adminUserId, ownerUserId].every(id) &&
+    adminUserId !== ownerUserId &&
     live.productId !== sandbox.productId && live.programId !== sandbox.programId && live.key && sandbox.key &&
     foreignKey && new Set([live.key, sandbox.key, foreignKey]).size === 3 &&
     ownerCookie && adminCookie && ownerCookie !== adminCookie, "invalid operator scopes");
   const tracking = `${loopback ?? "https://partner.refref.test:4310"}/tracking/v1`;
   const core = `${loopback ?? "https://core.refref.test:4310"}/apps/v1`;
   const track = (key, path, body, status) => request(`${tracking}/${path}`, { "x-api-key": key }, body, status);
-  const portal = (path, body) => request(`${core}/partner/programs/${live.programId}/${path}`, { cookie: ownerCookie, origin: app }, body);
-  const merchant = (path, body) => request(`${core}/workspaces/${workspaceId}/projects/${live.productId}/partner/${path}`, { cookie: adminCookie, origin: app }, body);
+  const owner = { cookie: ownerCookie, origin: app, "x-refref-user": ownerUserId };
+  const admin = { cookie: adminCookie, origin: app, "x-refref-user": adminUserId };
+  const portal = (path, body) => request(`${core}/partner/programs/${live.programId}/${path}`, owner, body);
+  const merchant = (path, body) => request(`${core}/workspaces/${workspaceId}/projects/${live.productId}/partner/${path}`, admin, body);
   const own = await track(sandbox.key, `programs/${sandbox.programId}`);
   check(own.success && own.data.id === sandbox.programId && own.data.productId === sandbox.productId, "sandbox read");
   await track(sandbox.key, `programs/${live.programId}`, undefined, 404);
@@ -160,7 +190,7 @@ export async function operatorIsNotAProvider(f, target) {
     const page = await merchant("rewards?page=1&pageSize=10&sort=createdAt&direction=desc");
     const row = page.rows[0];
     check(page.total === 1 && page.rows.length === 1 && id(row.id) && row.eventId === purchase.eventId &&
-      row.productId === live.productId && row.programId === live.programId && row.participantId === participantId &&
+      row.projectId === live.productId && row.programId === live.programId && row.participantId === participantId &&
       row.status === status && row.rewardType === "cash" && row.currency === "RUB" && row.amountMinor === "325" &&
       row.payoutManaged === true && row.disbursedAt === null, "merchant reward projection");
     return row.id;
@@ -170,10 +200,19 @@ export async function operatorIsNotAProvider(f, target) {
   await track(sandbox.key, "track/purchase", order, 403);
   check(same(await event("purchase", order), purchase) && await reward("pending_disbursal") === rewardId, "classic replay");
   const participation = await portal("participation");
-  check(participation.state === "join" && participation.termsId === termsId, "current terms unavailable");
+  const inScope = value => value?.projectId === live.productId && value.programId === live.programId;
+  const owned = participation.codes.find(c => c.code === code && c.programId === live.programId && c.isActive === true);
+  check(inScope(participation) && participation.state === "join" && inScope(participation.rules) &&
+    participation.rules.termsId === termsId && id(owned?.codeId), "current terms unavailable");
   const joined = await portal("join", { termsId, acceptRules: true, code });
   const reread = await portal("participation");
-  check(joined.participantId === participantId && id(joined.codeId) && reread.state === "joined" && reread.termsId === termsId, "terms not accepted");
+  // "joined" alone also describes an archived program. Check the actual
+  // owner's acceptance history before making the merchant decision.
+  const summary = await request(`${core}/partner/projects/${live.productId}/summary`, owner);
+  const program = summary.programs.find(p => p.programId === live.programId);
+  check(same(joined, owned) && inScope(reread) && reread.state === "joined" && reread.codes.some(c => same(c, owned)) &&
+    summary.projectId === live.productId && program?.codes.some(c => same(c, owned)) &&
+    program.acceptances.some(a => a.termsId === termsId), "terms not accepted");
   const decision = await merchant(`commissions/${rewardId}/decision`, { status: "approved" });
   check(same(decision, { id: rewardId, status: "approved", disbursedAt: null, payoutManaged: true }) &&
     await reward("approved") === rewardId, "approval must not disburse");
@@ -341,7 +380,8 @@ async function hono(f) {
       check(guid(tenantId) && guid(checkoutId) && /^[a-z0-9_-]+$/.test(secret), "invalid H scope");
       const load = () => billing.getCheckoutSession(tenantId, checkoutId);
       const checkout = await load();
-      check(checkout && checkout.status === "completed" && checkout.paymentStatus === "paid" &&
+      check(checkout && checkout.id === checkoutId && checkout.tenantId === tenantId &&
+        checkout.status === "completed" && checkout.paymentStatus === "paid" &&
         checkout.paidReceiptId && checkout.paidConfirmedAt && checkout.isFirstPaid && !checkout.refrefEventId, "need unconfirmed paid fixture");
       const snapshot = checkout.referralSnapshot;
       verifyPartnerLink(buildPartnerProgramUrl(app, programId), programId);
@@ -371,7 +411,9 @@ async function hono(f) {
         continue;
       }
       check(snapshot && snapshot.attribution.productId === productId && snapshot.attribution.programId === programId &&
-        fixture.customer.email.endsWith("@example.test"), "saved scope mismatch");
+        snapshot.pricing.planCode === checkout.planCode && snapshot.pricing.priceVersion === checkout.priceVersion &&
+        snapshot.pricing.baseAmountMinor === checkout.baseAmountMinor &&
+        snapshot.pricing.discountAmountMinor === checkout.discountAmountMinor, "saved scope mismatch");
       const { basis, rules } = snapshot.commission;
       check(kind === "buyerOnly" ? basis === null && !rules.length && snapshot.pricing.discountAmountMinor > 0 :
         basis === (kind === "historical" ? "base_amount" : "payable_amount") &&
@@ -394,33 +436,33 @@ async function hono(f) {
         const plan = { code: checkout.planCode, price: { version: checkout.priceVersion, amountMinor: checkout.baseAmountMinor, currency: checkout.currency } };
         const offer = calculateReferralOffer(tenantId, plan, resolution);
         check(same(freezeReferralSnapshot(offer, resolution, snapshot.acceptedAt), snapshot), "preview does not reproduce accepted terms");
-      } else {
-        check(same(fixture.prior?.snapshot, snapshot) && fixture.prior.checkoutId === checkoutId &&
-          fixture.prior.tenantId === tenantId, "missing accepted P09 obligation");
-      }
+      } else check(fixture.prior, "missing accepted P09 obligation");
       const saved = {
         productId, programId, timestamp: checkout.paidConfirmedAt,
         payload: { userId: tenantId, orderId: checkoutId, orderAmountMinor: checkout.amountMinor, currency: checkout.currency,
           customer: fixture.customer, referralSnapshot: snapshot },
       };
-      const probe = frozenBoundary(saved, rules.map(r => expectedReferralRewardMinor(snapshot, r.config.reward)),
-        kind === "historical" ? fixture.prior : undefined, admitted);
+      const amounts = rules.map(r => expectedReferralRewardMinor(snapshot, r.config.reward));
+      const probe = frozenBoundary(saved, amounts, kind === "historical" ? fixture.prior : undefined, admitted);
       const observedClient = new RefrefClient(config, (url, init) => probe.send(url, init, fault));
       const service = new PaymentEventService(payments, billing, observedClient);
       const faults = kind === "payable" ? ["secret", "lost", "extra", "amount"] : ["lost"];
       for (fault of faults) {
-        const before = probe.observed.length;
+        const before = probe.observed;
         await service.synchronizeCheckout(tenantId, checkoutId);
         check(same(await load(), checkout), "paid checkout changed after failed ACK");
-        check(fault === "secret" ? denied && !probe.observed.length : probe.observed.length === before + 1, "fault window not reached");
+        check(fault === "secret" ? denied && !probe.observed : probe.observed === before + 1, "fault window not reached");
         if (fault === "extra" || fault === "amount") {
           await expectCode(observedClient.purchase(saved), "REFERRAL_ACK_INVALID");
         }
       }
       fault = undefined;
-      await service.synchronizeCheckout(tenantId, checkoutId);
-      const first = probe.observed[0];
-      check(probe.observed.at(-1).duplicate && same(await load(), { ...checkout, refrefEventId: first.eventId }), "reconciliation failed");
+      // Re-create the consumer without the failed client's in-memory state.
+      const first = probe.receipt;
+      const recovery = frozenBoundary(saved, amounts, { purchase: saved, ack: first }, admitted);
+      const retry = new RefrefClient(config, (url, init) => recovery.send(url, init));
+      await new PaymentEventService(payments, billing, retry).synchronizeCheckout(tenantId, checkoutId);
+      check(recovery.observed === 1 && same(await load(), { ...checkout, refrefEventId: first.eventId }), "reconciliation failed");
       result.push({ eventId: first.eventId, rewardIds: first.rewardIds });
     }
   } finally {

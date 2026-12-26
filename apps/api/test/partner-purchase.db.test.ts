@@ -1,8 +1,11 @@
-import type { FrozenPurchase, PurchaseAck, ReferralCodeResolution } from "@refref/api-contracts/v1";
+import { randomUUID } from "node:crypto";
+import { matchesPurchaseAck, minorPurchaseResponseSchema, type FrozenPurchase, type PurchaseAck,
+  type ReferralCodeResolution } from "@refref/api-contracts/v1";
 import { authConfigFromEnv, getAuth, type Auth } from "@refref/auth";
 import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
-import { enrollPartnerReferrer } from "@refref/referral";
+import { archivePartnerProgram, createPartnerProgram, enrollPartnerReferrer, getPartnerProgram,
+  reviewEconomics, savePartnerProgram } from "@refref/referral";
 import { apiKeyPresetPermissions, apiKeyStatements, partnerKeyStatements, type PartnerGrant } from "@refref/types";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -24,8 +27,7 @@ const timestamp = "2020-03-01T10:00:00Z";
 let db: DBType, app: FastifyInstance, auth: Auth, world: TenantWorld, close: () => Promise<void>;
 let classic: string, dedicated: string, frozen: FrozenPurchase;
 
-function issue(programId: string | null, actions: PartnerGrant["actions"]) {
-  const { workspaceId, projectId } = world.p1;
+function issue(programId: string | null, actions: PartnerGrant["actions"], { workspaceId, projectId } = world.p1) {
   const userId = world.users.adminA.userId;
   return auth.api.createApiKey({ body: { name: "Merchant", configId: "live", userId, organizationId: workspaceId,
     ...partnerKeyStatements({ workspaceId, projectId, environment: "live", programId, actions }, userId) } });
@@ -268,4 +270,67 @@ it("commitThenLostResponse: only a matching V2 retry updates customer details an
   expect(await event(ack.eventId)).toEqual(stored);
   expect(await posted(ack.eventId)).toEqual(rewards);
   expect(await db.$count(p.firstClaim, eq(p.firstClaim.buyerId, ack.participantId))).toBe(1);
+});
+
+it("frozenConsumer: a tenant keeps its RUB receipt after an API restart, not a new account presenting the same order", async () => {
+  const { projectId, workspaceId } = world.p2;
+  const actor = { kind: "user" as const, id: world.users.adminA.userId, workspaceId };
+  const run = <A, E>(op: Effect.Effect<A, E, Database>) => Effect.runPromise(op.pipe(Effect.provideService(Database, db)));
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "group" });
+  const { programId, revision } = await run(createPartnerProgram(actor, { projectId, templateId: "double-sided", name: "Accounts" }));
+  const scope = { projectId, programId };
+  await run(savePartnerProgram(actor, { ...scope, revision, serverTracking: true, firstPaidOnly: true,
+    currency: "RUB", basis: "payable_amount", discount: { valueType: "fixed", value: 0.51, currency: "RUB" },
+    cash: { valueType: "percentage", value: 50, currency: "RUB" } }));
+  const draft = await run(getPartnerProgram(actor, scope));
+  const active = await run(reviewEconomics(actor, { ...scope, revision: draft.revision, version: draft.version,
+    termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint, reviewedPeriod: draft.period,
+    currency: "RUB", basis: "payable_amount", calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true }));
+  const owner = await run(enrollPartnerReferrer(actor, { ...scope, ownerUserId: world.users.memberA.userId,
+    externalOwnershipVerified: true, evidence: "Verified independent account" }));
+  const { key } = await issue(programId, ["resolve", "purchase"], world.p2);
+  const userId = randomUUID(), orderId = randomUUID();
+  const resolve = { productId: projectId, programId, code: owner.code, customerExternalId: userId };
+  const preview = await post(key, "resolve", resolve);
+  expect(preview.statusCode).toBe(200);
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, projectId))).toBe(0);
+  const { calculationVersion, firstPaidOnly, buyerDiscount, commission, currency } = preview.json<ReferralCodeResolution>();
+  const [clock] = await db.$client`SELECT clock_timestamp() AS now`;
+  const acceptedAt = new Date(clock!.now as Date).toISOString();
+  const customer = { name: "Original", email: `${randomUUID()}@example.test` };
+  const purchase: FrozenPurchase = { productId: projectId, programId, timestamp: acceptedAt, payload: {
+    userId, orderId, customer, orderAmountMinor: 50, currency,
+    referralSnapshot: { schemaVersion: 1, calculationVersion, acceptedAt, firstPaidOnly, offerVersion: "f".repeat(64),
+      attribution: { productId: projectId, programId, codeId: owner.codeId, codeValue: owner.code, referrerParticipantId: owner.participantId },
+      buyerDiscount, commission, pricing: { currency, planCode: "standard", priceVersion: "v1", baseAmountMinor: 101,
+        discountAmountMinor: 51, payableAmountMinor: 50, buyerDiscountApplicable: true, buyerDiscountReason: null } },
+  } };
+  const first = await post(key, "purchase", purchase);
+  expect(first.statusCode).toBe(200);
+  const ack = minorPurchaseResponseSchema.parse(first.json());
+  expect(matchesPurchaseAck(purchase, ack)).toBe(true);
+  expect(ack).toMatchObject({ duplicate: false, customerExternalId: userId, orderId, rewards: [
+    { ruleId: commission.rules[0]!.ruleId, participantId: owner.participantId, amountMinor: 25, currency: "RUB" },
+  ] });
+  expect((await post(key, "resolve", resolve)).json()).toMatchObject({ code: "REFERRAL_NOT_FIRST_PAYMENT" });
+  await run(archivePartnerProgram(actor, { ...scope, revision: active.revision }));
+  await app.close();
+  app = await buildApp({ env, db });
+
+  const other = { ...purchase, payload: { ...purchase.payload, userId: randomUUID(),
+    customer: { name: "Replacement", email: `${randomUUID()}@example.test` } } };
+  expect((await post(dedicated, "purchase", purchase)).statusCode).toBe(403);
+  expect((await post(key, "purchase", other)).json()).toMatchObject({ code: "PURCHASE_CONFLICT" });
+  const retries = await Promise.all([post(key, "purchase", purchase), post(key, "purchase", purchase)]);
+  for (const retry of retries) {
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json()).toEqual({ ...ack, duplicate: true });
+  }
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, projectId))).toBe(1);
+  expect(await db.$count(p.firstClaim, eq(p.firstClaim.projectId, projectId))).toBe(1);
+  expect(await db.select().from(p.commission).where(eq(p.commission.projectId, projectId))).toMatchObject([
+    { id: ack.rewardIds[0], eventId: ack.eventId, participantId: owner.participantId, amountMinor: 25n, currency: "RUB" },
+  ]);
+  expect(await db.select().from(schema.participant).where(eq(schema.participant.id, ack.participantId)))
+    .toMatchObject([{ ...customer, kind: "group", externalId: userId }]);
 });
