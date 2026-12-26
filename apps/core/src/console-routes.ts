@@ -77,6 +77,7 @@ import {
   updateWebhookEndpoint,
   voidReferral,
   voidReward,
+  workspaceTeam,
   ReferralError,
   type Principal,
   type WebhookTransport,
@@ -160,6 +161,7 @@ export const consoleServiceRoutes = (
         }),
       ),
   },
+  "workspace.team": { service: workspaceTeam },
   "project.getAll": { service: listProjects },
   // The template gallery.
   "programTemplates.getAll": {

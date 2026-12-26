@@ -99,16 +99,25 @@ export function AuthUI({ children }: { children: ReactNode }) {
  * an error.
  */
 function authUIClient(expectedId: string, open: (workspaceId: string | null) => void) {
+  async function refreshTeam(id: string) {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["console", id, "workspace.team"] }),
+      queryClient.invalidateQueries({ queryKey: ["workspace-role", id] }),
+    ]);
+  }
   function scope(organizationId: string) {
     if (!expectedId || expectedId !== organizationId) throw new Error("Workspace changed");
     return expectedId;
   }
   const removeMember = async ({ organizationId, memberIdOrEmail }: { organizationId: string; memberIdOrEmail: string }) =>
-    consoleClient(scope(organizationId), "workspace.removeMember", { memberId: memberIdOrEmail });
+    consoleClient(scope(organizationId), "workspace.removeMember", { memberId: memberIdOrEmail })
+      .then(async result => { await refreshTeam(organizationId); return result; });
   const updateMemberRole = async (input: { organizationId: string; memberId: string; role: string | string[] }) => {
     const role = Array.isArray(input.role) && input.role.length === 1 ? input.role[0] : input.role;
     if (role !== "member" && role !== "admin" && role !== "owner") throw new Error("Choose one Workspace role");
-    return consoleClient(scope(input.organizationId), "workspace.updateRole", { memberId: input.memberId, role });
+    const updated = await consoleClient(scope(input.organizationId), "workspace.updateRole", { memberId: input.memberId, role });
+    await refreshTeam(input.organizationId);
+    return updated;
   };
   const leave = async ({ organizationId }: { organizationId: string }) => {
     const { workspaceId } = await consoleClient(

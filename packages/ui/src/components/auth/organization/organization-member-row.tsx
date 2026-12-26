@@ -128,6 +128,12 @@ export function OrganizationMemberRow({
       <TableCell>
         <div className="flex flex-col gap-1">
           <UserView user={member.user} />
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer">Member details</summary>
+            <span>Joined <time dateTime={new Date(member.createdAt).toISOString()}>
+              {new Date(member.createdAt).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" })} UTC
+            </time></span>
+          </details>
           {memberFields.map((field) => {
             const value = formatAdditionalFieldValue(
               (member as unknown as Record<string, unknown>)[field.name],

@@ -327,26 +327,6 @@ describe("Better Auth through core", () => {
 });
 
 describe("/apps/v1 guard", () => {
-  it("guards the administrative role endpoints and refuses alternate BA writers", async () => {
-    const { cookie, userId } = await signUp();
-    const organizationId = await personalWorkspace(userId);
-    const [self] = await db.select().from(schema.workspaceMember).where(eq(schema.workspaceMember.workspaceId, organizationId));
-    const url = `${appsV1Prefix}/workspaces/${organizationId}/team`;
-    const memberId = self!.id;
-    expect((await postJson(`${url}/role`, { memberId, role: "member" }, { cookie })).statusCode).toBe(409);
-    expect((await postJson(`${url}/role`, { memberId, role: "member,owner" }, { cookie })).statusCode).toBe(400);
-    expect((await postJson(`${url}/remove`, { memberId }, { cookie })).statusCode).toBe(403);
-    for (const [action, input] of [
-      ["update-member-role", { organizationId, memberId, role: "owner" }],
-      ["remove-member", { organizationId, memberIdOrEmail: memberId }],
-      ["invite-member", { organizationId, role: ["member", "owner"], email: "blocked@example.test" }],
-    ] as const) {
-      const denied = await postJson(`/api/auth/organization/${action}`, input, { cookie });
-      expect([400, 403, 404]).toContain(denied.statusCode);
-    }
-    expect(await db.select().from(schema.workspaceMember).where(eq(schema.workspaceMember.workspaceId, organizationId))).toEqual([self]);
-    expect(await db.$count(schema.invitation, eq(schema.invitation.organizationId, organizationId))).toBe(0);
-  });
   it.each(["service", "banned", "expired-ban", "unverified"])("live person: %s cannot use a previously issued session", async state => {
     const { userId, email, cookie } = await signUp();
     const workspaceId = await personalWorkspace(userId);

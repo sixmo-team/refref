@@ -5,6 +5,7 @@ import { ChangeEmail } from "@refref/ui/components/auth/settings/account/change-
 import { UserProfile } from "@refref/ui/components/auth/settings/account/user-profile";
 import { AuthUI } from "../../lib/auth-ui";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
+import { useConsoleQuery } from "../../lib/console";
 
 /**
  * The Better Auth UI cards of the settings pages, with their provider. The
@@ -33,11 +34,18 @@ export function WorkspaceGeneralCards() {
  */
 export function WorkspaceMembersCards() {
   const admin = useIsWorkspaceAdmin();
+  const team = useConsoleQuery("workspace.team", { limit: 1 });
+  if (team.isError) return <p role="alert">Team unavailable. Check your Workspace access.</p>;
+  if (!team.data) return <p role="status">Loading team…</p>;
+  const { counts, currentUserRole } = team.data;
   return (
     <AuthUI>
       <div className="flex flex-col gap-6">
+        <p className="text-sm text-muted-foreground" aria-live="polite">
+          {counts.total} members · {counts.owners} owners · {counts.admins} admins
+        </p>
         <OrganizationMembers />
-        {admin && <OrganizationInvitations />}
+        {admin && currentUserRole !== "member" && <OrganizationInvitations />}
       </div>
     </AuthUI>
   );

@@ -100,6 +100,7 @@ export const consoleRoutes = {
     path: `${workspacePath}/program-templates`,
   },
   "workspace.leave": { method: "POST", path: `${workspacePath}/leave` },
+  "workspace.team": { method: "GET", path: `${workspacePath}/team` },
   "workspace.updateRole": { method: "POST", path: `${workspacePath}/team/role` },
   "workspace.removeMember": { method: "POST", path: `${workspacePath}/team/remove` },
   "project.get": { method: "GET", path: projectPath },

@@ -214,6 +214,40 @@ async function counterpartId(
   return counterpart.id;
 }
 
+/** Read the directory of the URL Workspace, independent of the session's active one. */
+export function workspaceTeam(principal: Principal, input: unknown) {
+  const request = consoleContracts["workspace.team"].request;
+  return workspaceOperation(request.extend({
+    limit: request.shape.limit.unwrap().out.default(50),
+    offset: request.shape.offset.unwrap().out.default(0),
+  }), principal, input, async (tx, { userId, offset, limit }) => {
+    if (principal.kind !== "user") fail("forbidden", "Sign in to continue.");
+    const { workspaceMember: member, user } = schema;
+    const scope = eq(member.workspaceId, principal.workspaceId);
+    const [actor] = await tx.select({ role: member.role }).from(member)
+      .where(and(scope, eq(member.userId, principal.id))).for("share");
+    if (!actor) fail("not_found", "Workspace not found.");
+    const role = consoleContracts["workspace.team"].response.shape.currentUserRole;
+    const current = role.safeParse(actor.role);
+    if (!current.success) fail("forbidden", "Unsupported Workspace role.");
+    const [counts] = await tx.select({
+      total: count(),
+      admins: sql<number>`count(*) filter (where ${member.role} = 'admin')::int`,
+      owners: sql<number>`count(*) filter (where ${member.role} = 'owner')::int`,
+    }).from(member).where(scope);
+    const members = await tx.select({
+      memberId: member.id, userId: member.userId, name: user.name, email: user.email,
+      avatar: user.image, role: member.role, joinedAt: member.createdAt,
+    }).from(member).innerJoin(user, eq(member.userId, user.id))
+      .where(and(scope, userId ? eq(member.userId, userId) : undefined))
+      .orderBy(asc(member.createdAt), asc(member.id)).limit(limit).offset(offset);
+    if (userId && !members.length) fail("not_found", "Member not found.");
+    return {
+      counts: counts!, currentUserId: principal.id, currentUserRole: current.data,
+      members: members.map(row => ({ ...row, role: role.parse(row.role), isCurrentUser: row.userId === principal.id })),
+    };
+  });
+}
 /** `project.get`: the Project, Live or Sandbox, with the slug of the other Project of its pair. */
 export function getProject(principal: Principal, input: unknown) {
   return operation(projectOnly, principal, input, async (tx, body) => {

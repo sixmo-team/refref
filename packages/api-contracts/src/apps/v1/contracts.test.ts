@@ -144,6 +144,7 @@ describe("Console contracts", () => {
         "webhooks.sendTest",
         "webhooks.update",
         "workspace.leave",
+        "workspace.team",
         "workspace.updateRole",
         "workspace.removeMember",
       ].sort(),

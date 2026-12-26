@@ -923,6 +923,7 @@ const workspaceRequests: Partial<Record<ConsoleOperation, () => Request>> = {
     url: "https://example.test",
   }),
   "workspace.leave": () => ({}),
+  "workspace.team": () => ({}),
   "workspace.updateRole": () => ({ memberId: "member-a", role: "admin" }),
   "workspace.removeMember": () => ({ memberId: "member-a" }),
 };
@@ -1061,6 +1062,54 @@ describe("Leaving a Workspace on PostgreSQL", () => {
     return own.workspace_id;
   };
 
+  it("teamScope: returns colleagues only in the URL workspace, with counts before filtering", async () => {
+    const user = inWorkspace(users.adminAB, world.workspaceA);
+    const base = await ok(user, "workspace.team", undefined, { limit: 1 });
+    const filtered = await ok(user, "workspace.team", undefined, { userId: users.memberA.userId });
+    expect(filtered.currentUserId).toBe(user.userId);
+    expect(filtered.currentUserRole).toBe("admin");
+    expect(filtered.counts).toEqual(base.counts);
+    const [counts] = await sql`SELECT count(*)::int AS total,
+      count(*) FILTER (WHERE role = 'owner')::int AS owners,
+      count(*) FILTER (WHERE role = 'admin')::int AS admins
+      FROM workspace_member WHERE workspace_id = ${world.workspaceA}`;
+    expect(filtered.counts).toEqual(counts);
+    expect(filtered.members).toHaveLength(1);
+    expect(filtered.members[0]).toMatchObject({ userId: users.memberA.userId, role: "member", joinedAt: expect.any(Date), isCurrentUser: false });
+    expect(Object.keys(filtered.members[0]!).sort()).toEqual(["avatar", "email", "isCurrentUser", "joinedAt", "memberId", "name", "role", "userId"]);
+    const second = await ok(users.memberA, "workspace.team", undefined, { offset: 1, limit: 1 });
+    const pair = await ok(users.memberA, "workspace.team", undefined, { limit: 2 });
+    expect(pair.members.map(m => m.memberId)).toEqual([base.members[0]!.memberId, second.members[0]!.memberId]);
+    for (const userId of [users.ownerB.userId, "no-such-person"]) {
+      expect(refusal(await call(user, "workspace.team", undefined, { userId }))).toEqual(notFound);
+    }
+    for (const bad of [{ limit: 101 }, { limit: 0 }, { offset: -1 }, { accessToken: "unexpected" }])
+      expect((await call(user, "workspace.team", undefined, bad)).statusCode).toBe(400);
+  });
+
+  it("guards the administrative role endpoints and refuses alternate BA writers", async () => {
+    const single = await consoleSession("sole-team-admin", world.workspaceA, "member");
+    const organizationId = await ownedWorkspace(single.userId);
+    const owner = inWorkspace(single, organizationId);
+    const [self] = await sql`SELECT id FROM workspace_member WHERE workspace_id = ${organizationId}`;
+    const memberId = self!.id as string;
+    expect(refusal(await call(owner, "workspace.updateRole", undefined, { memberId, role: "member" }))).toEqual({status:409,code:"CONFLICT"});
+    expect((await call(owner, "workspace.updateRole", undefined, { memberId, role: "member,owner" })).statusCode).toBe(400);
+    expect((await call(owner, "workspace.removeMember", undefined, { memberId })).statusCode).toBe(403);
+    for (const [action, input] of [
+      ["update-member-role", { organizationId, memberId, role: "owner" }],
+      ["remove-member", { organizationId, memberIdOrEmail: memberId }],
+      ["invite-member", { organizationId, role: ["member", "owner"], email: "blocked@example.test" }],
+    ] as const) {
+      const denied = await app.inject({ method: "POST", url: `/api/auth/organization/${action}`,
+        headers: { origin: appOrigin, cookie: owner.cookie }, payload: input });
+      expect([400, 403, 404]).toContain(denied.statusCode);
+    }
+    expect(await sql`SELECT id, role FROM workspace_member WHERE workspace_id = ${organizationId}`)
+      .toEqual([{id: memberId, role: "owner"}]);
+    expect(await sql`SELECT id FROM invitation WHERE organization_id = ${organizationId}`).toHaveLength(0);
+    await ok(single, "workspace.leave", undefined);
+  });
   it("refuses the last owner and writes nothing", async () => {
     const solo = await consoleSession("solo-owner", world.workspaceA, "member");
     const personal = inWorkspace(solo, await ownedWorkspace(solo.userId));

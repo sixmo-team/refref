@@ -98,6 +98,7 @@ export {
 export {
   defaultProject,
   workspaceProject,
+  workspaceTeam,
   listProjects,
   getProject,
   updateProject,
