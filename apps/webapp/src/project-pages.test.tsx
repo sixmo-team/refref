@@ -132,6 +132,7 @@ vi.mock("./lib/auth-client", () => ({ authClient }));
 import { defaultWidgetConfig, programTemplates } from "@refref/types";
 import { consoleQuery } from "./lib/console";
 import { queryClient } from "./lib/query-client";
+import { config } from "./lib/config";
 import { App, createAppRouter } from "./router";
 
 const at = "2026-09-28T10:11:12.345Z";
@@ -2788,6 +2789,30 @@ describe("Workspace in the URL", () => {
     );
   });
 
+  it.each([false, true])("Help keeps navigation opt-in (configured: %s)", async enabled => {
+    const { docsOrigin, communityURL } = config;
+    try {
+      config.docsOrigin = enabled ? "https://docs.merchant.test" : undefined;
+      config.communityURL = enabled ? "https://people.merchant.test/referrals" : undefined;
+      await open("/ws_a/prj_acme/home");
+      await waitFor(() => expect(text()).toContain("Ada"));
+      if (!enabled) {
+        expect(text()).not.toContain("Community");
+        click(find<HTMLButtonElement>("button", "Help"));
+        await waitFor(() => expect(text()).toContain("Getting started"));
+        expect(text()).toContain("Keep API keys on your server");
+        return;
+      }
+      for (const [label, href] of [["Help", `${config.docsOrigin}/docs/platform`], ["Community", config.communityURL!]] as const) {
+        const link = find<HTMLAnchorElement>("a", label);
+        expect(link.href).toBe(href);
+        expect(link.rel).toBe("noopener noreferrer");
+        expect(link.target).toBe("_blank");
+      }
+    } finally {
+      Object.assign(config, { docsOrigin, communityURL });
+    }
+  });
   it("puts the search at the top of the sidebar, and Settings in Setup", async () => {
     await open("/ws_a/prj_acme/home");
     await waitFor(() => expect(text()).toContain("Ada"));

@@ -9,6 +9,8 @@ export type WebappEnv = Pick<
   | "VITE_REFER_URL"
   | "VITE_ASSETS_URL"
   | "VITE_PARTNER_ORIGIN"
+  | "VITE_DOCS_ORIGIN"
+  | "VITE_COMMUNITY_URL"
   | "VITE_ENABLE_PASSWORD_AUTH"
   | "VITE_ENABLE_MAGIC_LINK_AUTH"
   | "VITE_DISABLE_SIGN_UP"
@@ -28,10 +30,23 @@ export interface WebappConfig {
   assetsURL: string;
   /** The partner entry point, distinct from native referral redirects. */
   partnerOrigin: string;
+  docsOrigin?: string;
+  communityURL?: string;
   /** The sign-in methods of core, for the better-auth-ui provider. */
   signInMethods: AuthAppConfig["signInMethods"];
 }
 
+/** Navigation only. Never fetch, preconnect or forward the Console URL. */
+function helpURL(name: string, value?: string): string | undefined {
+  if (!value) return undefined;
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.port === "0" ||
+    url.search || url.hash || (name === "VITE_DOCS_ORIGIN" ? url.origin !== value :
+      value !== url.origin && value !== url.href)) {
+    throw new Error(`${name} must be a canonical HTTPS address without credentials or parameters`);
+  }
+  return value;
+}
 /** An HTTP(S) origin with no path or trailing slash, as core requires. */
 function origin(name: string, value: string | undefined, fallback: string) {
   const url = value || fallback;
@@ -72,6 +87,8 @@ export function webappConfigFromEnv(env: WebappEnv): WebappConfig {
       "http://localhost:3005",
     ),
     partnerOrigin: origin("VITE_PARTNER_ORIGIN", env.VITE_PARTNER_ORIGIN, "http://localhost:4310"),
+    docsOrigin: helpURL("VITE_DOCS_ORIGIN", env.VITE_DOCS_ORIGIN),
+    communityURL: helpURL("VITE_COMMUNITY_URL", env.VITE_COMMUNITY_URL),
     signInMethods: signInMethodsFromEnv(env),
   };
 }

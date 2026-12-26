@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { webappConfigFromEnv } from "./env";
 
 describe("build-time configuration", () => {
+  it("uses only operator-selected navigation addresses, not automatic vendor fallbacks", () => {
+    const origin = "https://docs.example.test";
+    expect(webappConfigFromEnv({ VITE_DOCS_ORIGIN: origin, VITE_COMMUNITY_URL: origin + "/community" }))
+      .toMatchObject({ docsOrigin: origin, communityURL: origin + "/community" });
+    expect(webappConfigFromEnv({}).docsOrigin).toBeUndefined();
+    expect(webappConfigFromEnv({}).communityURL).toBeUndefined();
+    expect(() => webappConfigFromEnv({ VITE_DOCS_ORIGIN: origin + "/guide" })).toThrow("VITE_DOCS_ORIGIN");
+    for (const value of ["http://outside.test", "//unexpected.test", "https://name@docs.test", origin + "?t=key", origin + "#private"])
+      for (const name of ["VITE_DOCS_ORIGIN", "VITE_COMMUNITY_URL"])
+        expect(() => webappConfigFromEnv({ [name]: value })).toThrow(name);
+  });
   it("keeps password sign-in on closed installations and refuses an unusable method set", () => {
     expect(webappConfigFromEnv({ VITE_DISABLE_SIGN_UP: "true" }).signInMethods).toEqual({
       password: true, signUp: false, google: false, magicLink: false,

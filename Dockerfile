@@ -17,6 +17,8 @@ RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     /admission/tools/pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/admission/store --config.manage-package-manager-versions=false
 
 FROM dependencies AS private-build
+ARG VITE_DOCS_ORIGIN
+ARG VITE_COMMUNITY_URL
 ARG CLASSIC_API_ORIGIN
 ARG CLASSIC_REFER_ORIGIN
 ARG CLASSIC_ASSETS_ORIGIN
@@ -76,6 +78,8 @@ COPY --from=admission /tools/ /admission/tools/
 RUN --network=none pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer...
 
 FROM dependencies AS workspace
+ARG VITE_DOCS_ORIGIN
+ARG VITE_COMMUNITY_URL
 COPY --from=admission /tools/ /admission/tools/
 ENV VITE_REFREF_API_ENDPOINT=http://localhost:3001 VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" VITE_DISABLE_SIGN_UP=false VITE_ENABLE_MAGIC_LINK_AUTH=false
 RUN --network=none pnpm turbo run build --filter='!@refref/assets' && \

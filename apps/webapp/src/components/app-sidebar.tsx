@@ -18,7 +18,9 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@refref/ui/components/ui/sidebar";
-import { Search } from "lucide-react";
+import { CircleHelp, MessagesSquare, Search } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@refref/ui/components/ui/dialog";
+import { config } from "../lib/config";
 import { projectHref, useUrlWorkspaceId } from "../lib/console";
 import { modifierKey } from "../lib/modifier-key";
 import {
@@ -149,6 +151,41 @@ export function AppSidebar({ ...props }: ComponentProps<typeof Sidebar>) {
           ))}
       </SidebarContent>
       <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            {config.docsOrigin ? (
+              <SidebarMenuButton tooltip="Help" render={
+                <a href={`${config.docsOrigin}/docs/platform`} target="_blank" rel="noopener noreferrer" />
+              }>
+                <CircleHelp /><span>Help</span>
+              </SidebarMenuButton>
+            ) : (
+              <Dialog>
+                <DialogTrigger render={<SidebarMenuButton tooltip="Help" />}>
+                  <CircleHelp /><span>Help</span>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Getting started</DialogTitle>
+                    <DialogDescription>
+                      Select a Project, open Programs to set rules, then test in Sandbox before using Live keys.
+                      Keep API keys on your server. Ask your Workspace administrator for the local guide.
+                    </DialogDescription>
+                  </DialogHeader>
+                </DialogContent>
+              </Dialog>
+            )}
+          </SidebarMenuItem>
+          {config.communityURL && (
+            <SidebarMenuItem>
+              <SidebarMenuButton tooltip="Community" render={
+                <a href={config.communityURL} target="_blank" rel="noopener noreferrer" />
+              }>
+                <MessagesSquare /><span>Community</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+        </SidebarMenu>
         <NavUser />
       </SidebarFooter>
     </Sidebar>
