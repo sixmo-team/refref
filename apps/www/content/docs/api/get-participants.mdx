@@ -4,7 +4,7 @@ description: Read an authorized record in the selected environment.
 ---
 
 ## Native
-Use GET /v1/participants on the [native API](/docs/api/native). Supply the authorized Project context and a Workspace key in the X-Api-Key header from your backend. Replace bracketed names with the matching ID.
+From your backend, call `GET /v1/participants?projectId=[projectId]` on the [native API](/docs/api/native) with a Workspace key in `X-Api-Key` and `participants:read` permission. Results are newest first, 50 per page. Use `offset=50` for the next page, and `kind=individual` or `kind=group` to limit the list. Open [one participant](/docs/api/get-participant-by-id) using the returned ID.
 
 ## Direct
 This operation is not available in the direct contract. Do not substitute a different origin.

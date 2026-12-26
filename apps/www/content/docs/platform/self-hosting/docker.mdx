@@ -4,12 +4,31 @@ description: Operate separate private, test and demo profiles from the release d
 ---
 
 ## Private installation
-Provide the release's pinned image digests, REFREF_INSTALLATION_ID and restricted REFREF_SECRET_DIR. Keep administrator, migration and runtime credentials separate. Mount TLS material for the gateway and trust its local CA. Configure exact web, auth, API, core, assets, refer and partner origins. Never disable certificate validation.
 
-Run docker compose -p refref-private -f compose.private.yml --profile private config --quiet before startup. Then run docker compose -p refref-private -f compose.private.yml --profile private up -d --pull never. Check ps, database health, successful migration and backend health. Gateway /healthz is liveness only. Check API /health and an authenticated Console session before opening traffic. Use the release's one-time owner bootstrap procedure with a protected REFREF_OWNER_DIR, not a seeded account.
+Use a dedicated worker with the signed release export, matching offline store, approved VM network policy and a private writable parent directory. Run the operator commands from the original read-only export, not from this website. Do not start the private Compose file directly: the operator checks the release, installation, images and isolated engine before running Compose.
 
-## Test and demo
-Use docker compose -p refref-test -f compose.test.yml run --rm runner node --version only with the dedicated test mounts. To explore the store use docker compose -f docker-compose.yml --profile demo up -d --pull never with separate demo images and secrets. Keep demo listeners on loopback. Do not use these customers or prices in private.
+Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare`. Preparation creates a fresh working directory; do not overwrite an existing one. On a new installation only, run `node scripts/dev.mjs init` to create the installation identity and credentials. Keep these files outside the export and its build context. Preserve separate administrator, migration and runtime credentials.
+
+Supply `tls.crt` and `tls.key` in the protected installation directory alongside those credentials. Use mode 0600, the private runtime UID 1000 and a certificate covering each approved hostname. Trust the local CA on clients. Keep the Console, Auth, Core, API, Assets and Refer origins distinct. Do not disable certificate checks.
+
+## Start and verify
+
+To produce candidates, run `node scripts/dev.mjs build` and submit them for independent review. This does not install or activate them. The worker administrator must load the approved manifests and bind them to the isolated engine and installation. Stop if an approval is missing.
+
+Run `node scripts/dev.mjs up`, then `node scripts/dev.mjs status`. Check database health, completed migrations and backend readiness. Gateway `/healthz` alone proves only liveness. Check `/health` on the API origin. Run `node scripts/dev.mjs bootstrap` to create or verify the initial owner. Sign in through the Console with the protected owner credentials. Check a test referral before opening traffic. Use `node scripts/dev.mjs logs` for a limited service log, never a source of credentials.
+
+## Disposable tests
+
+Use a separate, admitted networkless test VM. Its administrator supplies the isolated engine, runner image pin and test settings. Run `node scripts/dev.mjs testdb` for a freshly migrated PostgreSQL 16 database and schema checks. Do not point the test runner at the private engine or an existing database.
+
+## Demo store
+
+Use a separate directory and Compose project. After admission, run `node scripts/dev.mjs init-demo` once. Keep the generated demo environment file private. Supply the preloaded approved image digests `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` and the isolated receiver file `REFREF_DEMO_MAIL_FILE`. Start with no inherited Compose options or credential overrides:
+
+`docker compose --env-file ../.local/demo.env -p refref-demo -f docker-compose.yml --profile demo up --no-build --pull never`
+
+Keep the listeners on loopback. Open the store on localhost port 3003, share a link and sign up as a different customer in a private window. Make a test purchase, then compare the reward in the widget and the Console on port 3000. The sample customers and prices belong only to this demo.
 
 ## Stop safely
-Run docker compose -p refref-private -f compose.private.yml --profile private down to stop private without removing volumes. For demo use docker compose -f docker-compose.yml --profile demo down. Preserve database volumes and [verify a restoration](/docs/platform/self-hosting#restore-a-backup) before replacing any release.
+
+For private, run `node scripts/dev.mjs down` from the signed export. For demo, use the same environment and Compose command, replacing `up --no-build --pull never` with `down`. Preserve the volumes, matching installation identity, owner record and original credentials. Never remove a database marker to repair a failed start. [Verify a restoration](/docs/platform/self-hosting#restore-a-backup) before replacing a release.

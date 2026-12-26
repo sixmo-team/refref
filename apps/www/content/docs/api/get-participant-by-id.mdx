@@ -4,7 +4,7 @@ description: Read an authorized record in the selected environment.
 ---
 
 ## Native
-Use GET /v1/participants/[id] on the [native API](/docs/api/native). Supply the authorized Project context and a Workspace key in the X-Api-Key header from your backend. Replace bracketed names with the matching ID.
+From your backend, call `GET /v1/participants/[id]?projectId=[projectId]` on the [native API](/docs/api/native). Send a Workspace key with both `participants:read` and `referrals:read` in `X-Api-Key`. Compare the participant's enrollments, referral codes, recent events and referral history. Never use a public referral code as proof of identity.
 
 ## Direct
 This operation is not available in the direct contract. Do not substitute a different origin.

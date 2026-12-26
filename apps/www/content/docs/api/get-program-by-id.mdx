@@ -4,7 +4,7 @@ description: Read an authorized record in the selected environment.
 ---
 
 ## Native
-Use GET /v1/programs/[programId] on the [native API](/docs/api/native). Supply the authorized Project context and a Workspace key in the X-Api-Key header from your backend. Replace bracketed names with the matching ID.
+From your backend, call `GET /v1/programs/[programId]?projectId=[projectId]` on the [native API](/docs/api/native) with a Workspace key in `X-Api-Key` and `programs:read` permission. Check the program's benefit rules and reward terms against the version used for the order.
 
 ## Direct
-The [direct contract](/docs/api/direct) also has GET /v1/programs/[id] for the scoped classic program.
+For a published classic program use `GET /v1/programs/[id]` on the [direct contract](/docs/api/direct) with a server-side `X-Api-Key` authorized for the `classic` action and that program. Do not substitute a native Workspace key.

@@ -62,6 +62,8 @@ export function cleanup(dry){
     for(const name of readdirSync('.releases')){
       const dir='.releases/'+name;
       if(dir===active || !owned(dir))continue;
+      const sums=join(dir,'.checksums');
+      if(!stat(sums)?.isFile() || text(sums)!==fingerprint(dir))continue;
       if(!dry)rmSync(dir,{recursive:true});
       console.log(dir);
     }

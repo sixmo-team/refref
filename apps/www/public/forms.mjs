@@ -8,7 +8,7 @@ export function valid(payload) {
     const value=payload[key];
     return typeof value==='string' && value.trim() && value.length<=limits[key] && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)
       && (key==='message'||!/[\r\n]/.test(value));
-  }) && /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(payload.email);
+  }) && /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(payload.email);
 }
 export async function deliver(url,payload) {
   if(!valid(payload)) return false;
@@ -16,7 +16,8 @@ export async function deliver(url,payload) {
     const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
       credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:AbortSignal.timeout(5000)});
     if(!response.ok || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''))return false;
-    return (await response.json())?.accepted===true;
+    const receipt=await response.json();
+    return receipt?.accepted===true && Object.keys(receipt).length===1;
   } catch { return false; }
 }
 export function mount(box) {

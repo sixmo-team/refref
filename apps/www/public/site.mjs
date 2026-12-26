@@ -25,15 +25,31 @@ if(search){
     const query=search.value.trim().toLowerCase();results.replaceChildren();
     if(!query)return;
     try {
-      index??=fetch('/api/search',{credentials:'omit',redirect:'error'}).then(r=>r.json());
+      index??=fetch('/api/search',{credentials:'omit',redirect:'error'}).then(r=>{
+        if(!r.ok)throw new Error('Search unavailable');
+        return r.json();
+      });
       const entries=await index;
       if(query!==search.value.trim().toLowerCase())return;
       const matches=searchDocs(entries,query);
       results.replaceChildren();
       for(const item of matches){
-        const link=document.createElement('a');link.href=item.url;link.textContent=item.title;results.append(link);
+        const link=document.createElement('a');
+        link.href=item.url;
+        const title=document.createElement('span');
+        title.textContent=item.title;
+        link.append(title);
+        if(item.guide){
+          const guide=document.createElement('small');
+          guide.textContent=item.guide;
+          link.append(guide);
+        }
+        results.append(link);
       }
       if(!matches.length)results.textContent='No results';
-    } catch {index=undefined;results.textContent='Search unavailable. Browse the guide list.'}
+    } catch {
+      index=undefined;
+      if(query===search.value.trim().toLowerCase())results.textContent='Search unavailable. Browse the guide list.';
+    }
   };
 }

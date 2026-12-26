@@ -33,7 +33,8 @@ ${date?'date: '+date+'\n':''}---
       if (failure==='extra') keys.push('posts/extra.mdx');
       if (failure==='duplicate') keys.push(keys[0]);
       const next=!page && keys.length>1;
-      res.end(`<ListBucketResult><IsTruncated>${next}</IsTruncated>${(page?keys.slice(1):keys.slice(0,1)).map(k=>'<Contents><Key>'+k+'</Key><Size>'+(files[k]?.length||1)+'</Size></Contents>').join('')}${next?'<NextContinuationToken>two</NextContinuationToken>':''}</ListBucketResult>`);
+      const token='<NextContinuationToken>two</NextContinuationToken>';
+      res.end(`<ListBucketResult><IsTruncated>${next}</IsTruncated>${(page?keys.slice(1):keys.slice(0,1)).map(k=>'<Contents><Key>'+k+'</Key><Size>'+(files[k]?.length||1)+'</Size></Contents>').join('')}${next?token.repeat(failure==='tokens'?2:1):''}</ListBucketResult>`);
     }else if(failure==='body')res.writeHead(500).end();
     else if(failure==='redirect')res.writeHead(307,{location:'/leak'}).end();
     else res.end(files[pathname.slice('/bucket/'.length)]);
@@ -78,13 +79,22 @@ ${date?'date: '+date+'\n':''}---
   assert.match(read('blog/2023-10-10-old/index.html'),/2023-10-10/);
   assert.doesNotMatch(read('api/search'),/SnapshotMarker/);
   assert.ok(calls.some(url=>url.includes('continuation-token=two')));
-  for(failure of ['page','body','redirect','extra','duplicate'])await assert.rejects(execute());
+  for(failure of ['page','body','redirect','extra','duplicate','tokens'])await assert.rejects(execute());
   assert.ok(!calls.includes('/leak'));
   failure='';
   const bad=objects();bad[0].sha256='0'.repeat(64);approve(bad);await assert.rejects(execute());
   const wrong=objects();wrong[0].bytes++;approve(wrong);await assert.rejects(execute());
   for(const invalid of ['2026-02-29','#missing','#referee#missing','<script>alert(1)</script>','{process.env.SECRET}']) {
     files['posts/top.mdx']=Buffer.from(article('Title','2024-02-29',1).toString().replace(invalid[0]==='#'?'#referee':invalid.startsWith('2026')?'2024-02-29':'SnapshotMarker',invalid));
+    approve();await assert.rejects(execute());
+  }
+  for(const mutation of [
+    body=>body.replace('## SnapshotMarker','## Main'),
+    body=>body.replace('## SnapshotMarker','## SnapshotMarker\n[Back](#)'),
+    body=>body.replace('author: Test writer','author: ""\nauthor: Test writer'),
+    body=>body.replace('image: /blog/test.png','image: /blog/absent.png'),
+  ]){
+    files['posts/top.mdx']=Buffer.from(mutation(original.toString()));
     approve();await assert.rejects(execute());
   }
   assert.equal(realpathSync(root+'/out'),active);assert.equal(read('blog/index.html'),blog);
@@ -95,6 +105,9 @@ ${date?'date: '+date+'\n':''}---
   assert.match(read('blog/index.html'),/No articles/);assert.ok(existsSync(active));
   mkdirSync(root+'/.releases/foreign');symlinkSync(root+'/.releases/foreign',root+'/.releases/release-abcdef');
   assert.equal(run(root,'cleanup-content',{},'--dry-run').status,0);assert.ok(existsSync(active));
+  const inactive=readdirSync(root+'/.releases').map(name=>root+'/.releases/'+name+'/out').find(path=>existsSync(path) && path!==active && path!==realpathSync(root+'/out'));
+  writeFileSync(inactive+'/author.txt','Local notes');
   assert.equal(run(root,'cleanup-content').status,0);assert.ok(!existsSync(active));assert.ok(existsSync(root+'/out'));
   assert.ok(readdirSync(root+'/.releases').includes('foreign'));assert.ok(existsSync(root+'/public/refref-icon.png'));
+  assert.equal(readFileSync(inactive+'/author.txt','utf8'),'Local notes');
 });

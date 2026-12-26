@@ -8,12 +8,16 @@ function settings(env) {
   const source=env.REFREF_SOURCE_APP_ORIGIN;
   if(source){
     const url=endpoint(source);
-    check(url.origin===source && url.port!=='0','Expected a bare HTTPS Console origin');
+    check(url.origin===source && source!==origin,'Expected a separate bare HTTPS Console origin');
   }
   check(!env.SITE_PUBLISH || env.SITE_PUBLISH==='false','Distribution needs separate release approval');
   const external=new Map();
   for(const [route,value] of [['/github',env.SITE_REPOSITORY_URL],['/community',env.SITE_COMMUNITY_URL]])if(value)external.set(route,endpoint(value).href);
   const receivers={};
+  for(const key of Object.keys(env)){
+    if(/^SITE_(CONTACT|SUBSCRIBE|PRIVACY|RECIPIENT)/i.test(key))
+      check(/^SITE_((CONTACT|SUBSCRIBE)_(URL|APPROVED)|PRIVACY_NOTICE|RECIPIENT)$/.test(key),'Unknown form setting');
+  }
   for(const key of ['CONTACT','SUBSCRIBE']){
     const value=env['SITE_'+key+'_URL'];
     if(!value)continue;
@@ -58,11 +62,12 @@ export function render(env,blogs) {
   function page(url,title,body,description=title,image='/opengraph-image.png'){
     check(!pages.has(url),'Duplicate route');
     const label=escape(title)+' · RefRef';
-    const canonical=origin?`<link rel="canonical" href="${origin+url}"><meta property="og:url" content="${origin+url}">`:'';
+    const canonical=origin && url!=='/docs'?`<link rel="canonical" href="${origin+url}"><meta property="og:url" content="${origin+url}">`:'';
+    const redirect=url==='/docs'?'<meta http-equiv="refresh" content="0;url=/docs/platform">':'';
     const connect=[...new Set(Object.values(receivers).map(r=>new URL(r).origin))].join(' ');
     pages.set(url,`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ${connect}; form-action 'none'; base-uri 'none'">
-<meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">
+<meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">${redirect}
 <title>${label}</title><meta name="description" content="${escape(description)}"><meta property="og:title" content="${label}"><meta property="og:image" content="${origin+image}">${canonical}
 <link rel="icon" href="/refref-icon.png"><link rel="stylesheet" href="/site.css"><script type="module" src="/site.mjs"></script></head>
 <body><a class="skip" href="#main">Skip to content</a><header><a href="/"><img alt="RefRef" width="132" height="30" src="/refref-logo-dark.png"></a><nav aria-label="Main">${menu}</nav></header>
@@ -72,7 +77,7 @@ export function render(env,blogs) {
   page('/contact','Contact','<h1>Contact</h1><p>Ask the operator about this installation. Do not send passwords, keys or financial details.</p>'+form('contact_form'));
   page('/privacy','Privacy',`<h1>Privacy</h1><p>This site has no tracking tags or third-party fonts. Search uses a local documentation index. A link to another site opens only when you follow it.</p>${Object.keys(receivers).length?`<p>Recipient: ${escape(env.SITE_RECIPIENT)}</p><p>${escape(env.SITE_PRIVACY_NOTICE)}</p><p>Only an explicit request sends your email and consent. Contact requests also include your first and last names and message. A subscription requires a separate request.</p>`:'<p>Forms are disabled. This site does not collect contact or subscription details.</p>'}`);
   page('/changelog','Changelog',`<h1>Changelog</h1><h2>22 October 2026 · Not activated</h2><p>Manual payouts and first-payment tracking were described as unreleased. This is not a program activation or bank verification.</p><h2>28 April 2025 · Announcement</h2><p>RefRef 0.1.0 announced refer-a-friend programs, single and double sided rewards, an attribution SDK and referral tracking. An announcement does not identify the version installed here.</p>${form('changelog_subscription')}`);
-  const access=sourceURL?'Use the Corresponding source link below for this release and its build instructions.':'Ask your installation operator for the corresponding source of this exact release, including build instructions.';
+  const access=sourceURL?`<a href="${escape(sourceURL)}" rel="noreferrer">Get the release archive and build instructions</a> without signing in. The archive includes the licenses and third-party notices for this version.`:'Ask your installation operator for the corresponding source of this exact release, including build instructions and third-party notices. A repository homepage is not a release archive.';
   for(const [path,title,body] of [['/github','Source code and licenses',`Read the <a href="/LICENSE">GNU AGPL v3</a>. ${access} See <a href="/docs/platform/contributing">Contributing</a>.`],['/community','Community','Read <a href="/docs/platform/contributing">how to contribute</a> or use the local <a href="/contact">contact page</a>.']]){
     const link=external.get(path);
     page(path,title,`<h1>${title}</h1><p>${body}</p>${link?`<p>Leave this site: <a rel="external noreferrer noopener" href="${escape(link)}">${escape(link)}</a></p>`:''}`);
@@ -101,7 +106,8 @@ export function render(env,blogs) {
       }
     }
     page(url,title,`<div class="manual"><aside>${search}<nav aria-label="Guide list">${sidebar}</nav></aside><article><h1>${escape(title)}</h1>${toc?`<nav aria-label="On this page">${toc}</nav>`:''}${html}${example}</article></div>`,description);
-    index.push(...(doc.sections??[{url,title,text:description}]));
+    if(doc.sections)index.push(...doc.sections);
+    else index.push({url,title,text:description,guide:doc.guide});
   }
   let cards='';
   for(const post of blogs){

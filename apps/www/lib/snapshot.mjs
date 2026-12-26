@@ -59,7 +59,8 @@ async function compareListing(plan,signal){
       const truncated=/<IsTruncated>(true|false)<\/IsTruncated>/.exec(xml)?.[1];
       check(truncated && xml.split('<IsTruncated>').length===2,'Ambiguous pagination');
       token=/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
-      check((truncated==='true')===Boolean(token) && !tokens.has(token) && tokens.size<=256,'Invalid continuation token');
+      check((xml.match(/<NextContinuationToken\b/g)??[]).length===(truncated==='true'?1:0)
+        && (truncated==='true')===Boolean(token) && !tokens.has(token) && tokens.size<=256,'Invalid continuation token');
       tokens.add(token);
     }while(token);
   }

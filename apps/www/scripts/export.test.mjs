@@ -47,10 +47,26 @@ test('static search prioritizes exact headings and never returns articles or emp
   const index=JSON.parse(read('api/search'));
   assert.equal(searchDocs(index,'   REFEREE ')[0].url,'/docs/platform/glossary#referee');
   assert.equal(searchDocs(index,'restore a backup')[0].url,'/docs/platform/self-hosting#restore-a-backup');
+  assert.ok(searchDocs(index,'Merchant workflow').some(x=>x.guide==='Stripe' && x.url==='/docs/platform/stripe#merchant-workflow'));
+  assert.equal(searchDocs(index,'partner')[0].url,'/docs/platform/glossary#partner');
+  assert.deepEqual(searchDocs(index,'/docs/platform/rewards#manual-fulfillment'),[]);
+  assert.match(read('docs/index.html'),/http-equiv="refresh" content="0;url=\/docs\/platform"/i);
   assert.deepEqual(searchDocs(index,''),[]);
   assert.deepEqual(searchDocs(index,'unknown-needle'),[]);
 });
 
+test('source offer is independent of the repository link, available from every page and points to a separate Console',t=>{
+  const root=isolated(t);
+  const env={NEXT_PUBLIC_APP_URL:'https://guide.test',REFREF_SOURCE_APP_ORIGIN:'https://console.test'};
+  const result=run(root,'build',env);
+  assert.equal(result.status,0,result.stderr);
+  for(const file of readdirSync(root+'/out',{recursive:true}).filter(x=>x.endsWith('.html'))){
+    const html=readFileSync(root+'/out/'+file,'utf8');
+    assert.match(html,/<a href="https:\/\/console\.test\/source\/" rel="noreferrer">Corresponding source<\/a>/);
+    if(file==='github/index.html')assert.match(html,/<main[\s\S]+href="https:\/\/console\.test\/source\/"[\s\S]*<\/main>/);
+  }
+  assert.notEqual(run(root,'build',{...env,REFREF_SOURCE_APP_ORIGIN:env.NEXT_PUBLIC_APP_URL}).status,0);
+});
 test('link lint rejects broken anchors and bad publication settings', t=>{
   const root=isolated(t);
   for(const env of [{NEXT_PUBLIC_APP_URL:'http://evil.test'}, {SITE_COMMUNITY_URL:'https://owner:pass@example.test/'}, {SITE_REPOSITORY_URL:'javascript:void(0)'}, {SITE_PUBLISH:'true'}]) assert.notEqual(run(root,'build',env).status,0);

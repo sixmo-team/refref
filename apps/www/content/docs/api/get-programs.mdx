@@ -4,7 +4,7 @@ description: Read an authorized record in the selected environment.
 ---
 
 ## Native
-Use GET /v1/programs on the [native API](/docs/api/native). Supply the authorized Project context and a Workspace key in the X-Api-Key header from your backend. Replace bracketed names with the matching ID.
+From your backend, call `GET /v1/programs?projectId=[projectId]` on the [native API](/docs/api/native) with a Workspace key in `X-Api-Key`. The key needs `programs:read` in the Project's environment. The list is oldest first and includes enrollment and referral counts. Use the ID, not the name, to [open a program](/docs/api/get-program-by-id).
 
 ## Direct
 This operation is not available in the direct contract. Do not substitute a different origin.

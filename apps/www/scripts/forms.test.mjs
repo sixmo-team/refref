@@ -19,6 +19,13 @@ test('forms: independent approval, notice and inert pre-hydration markup',t=>{
   }
   for (const url of [contact+'?',contact+'#',contact+'?foo',contact+'#x',contact.replace('owner','user@owner'),contact.replace('https','http'),'//owner.test/contact']) assert.notEqual(run(root,'build',{...allowed,SITE_CONTACT_URL:url,SITE_CONTACT_APPROVED:url}).status,0);
   for (const values of [{SITE_CONTACT_APPROVED:'https://other.test'},{SITE_PRIVACY_NOTICE:''}]) assert.notEqual(run(root,'build',{...allowed,SITE_CONTACT_URL:contact,...values}).status,0);
+  for(const extra of [{SITE_CONTACT_URl:contact},{SITE_SUBSCRIBE_APPROVE:'true'}]){
+    assert.notEqual(run(root,'build',{...allowed,SITE_CONTACT_URL:contact,...extra}).status,0);
+  }
+  const local='http://127.0.0.1:4141/contact';
+  for(const extra of [{},{SITE_TEST_LOOPBACK:'true',NEXT_PUBLIC_APP_URL:'https://public.test'}]){
+    assert.notEqual(run(root,'build',{...allowed,SITE_CONTACT_URL:local,SITE_CONTACT_APPROVED:local,...extra}).status,0);
+  }
 });
 
 test('forms require consent and a positive JSON receipt; send nothing beyond the single POST',async t=>{
@@ -34,10 +41,13 @@ test('forms require consent and a positive JSON receipt; send nothing beyond the
   const url='http://127.0.0.1:'+receiver.address().port+'/send';
   const request={form_name:'blog_subscription',email:'private@example.test',terms:true};
   for(const fields of [{terms:false},{email:'bad'},{extra:'secret'},{form_name:'contact_form'},{form_name:'unknown'},{email:'x'.repeat(300)+'@test.test'}]) assert.equal(await deliver(url,{...request,...fields}),false);
+  for(const email of ['two..dots@example.test','<bad>@example.test','private@-example.test','private@exam_ple.test']){
+    assert.equal(await deliver(url,{...request,email}),false);
+  }
   assert.equal(await deliver(url,request),true);
   assert.deepEqual(requests,[['POST','/send',undefined,undefined,request]]);
   for(code of [307,400,503])assert.equal(await deliver(url,request),false);
   code=200;
-  for(body of ['{}','{"accepted":false}','{"accepted":"true"}','not JSON']) assert.equal(await deliver(url,request),false);
-  assert.equal(requests.length,8);
+  for(body of ['{}','{"accepted":false}','{"accepted":"true"}','{"accepted":true,"error":"not stored"}','not JSON']) assert.equal(await deliver(url,request),false);
+  assert.equal(requests.length,9);
 });

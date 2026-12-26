@@ -47,7 +47,8 @@ export async function recordPurchase({purchase,...customer}) {
   return native(customer,{type:'purchase',purchase});
 }
 
-export async function recordClassicSignup({origin,apiKey,productId,userId,refcode,timestamp=new Date().toISOString()}) {
-  if(![productId,userId].every(nonempty) || (refcode!==undefined && !nonempty(refcode))) throw new Error('Invalid classic signup');
-  return record('DIRECT',origin,apiKey,'/v1/track/signup',{timestamp,productId,payload:{userId,refcode}});
+export async function recordClassicSignup({origin,apiKey,productId,programId,userId,refcode,timestamp=new Date().toISOString()}) {
+  if(![productId,userId].every(nonempty) || [programId,refcode].some(value=>value!==undefined && !nonempty(value))) throw new Error('Invalid classic signup');
+  // On direct, a code alone does not select a program. Omit programId only for an unscoped fact.
+  return record('DIRECT',origin,apiKey,'/v1/track/signup',{timestamp,productId,programId,payload:{userId,refcode}});
 }

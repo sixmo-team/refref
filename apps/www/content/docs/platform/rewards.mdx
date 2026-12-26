@@ -10,4 +10,9 @@ Inspect the event and attribution decision, then the rule, recipient, amount and
 Only an authorized operator should reconcile approved amounts against the ledger, payment history and refunds. Execute outside RefRef using an independently authorized channel. Record the actual result and external reference once, then check the history. A request or reservation is not a transfer. For an uncertain payment, reconcile before retrying.
 
 ## Product grants
-For product credit, verify the signed delivery against the original bytes and deduplicate by reward ID. Persist the grant before acknowledging it and record fulfillment through the configured contract. Check revocations separately. The [server guide](/docs/api) is not a payment processor.
+Check the delivery method recorded on the reward. A program's new delivery settings apply to future rewards. For a native `operator` reward, verify the webhook signature and timestamp against the original bytes. Deduplicate by reward ID. For example, grant the stated number of `storage_mb` to the intended account exactly once, even if the notification is delivered twice.
+
+With `explicit` fulfillment, persist the grant first, then use `POST /v1/rewards/[rewardId]/fulfillment` on the [native API](/docs/api/native). With `on_delivery`, a successful 2xx response other than 202 to `reward.earned` records the grant. Return 202 only to acknowledge receipt without confirming fulfillment.
+
+## Voids and revocations
+A void before delivery can cancel a pending reward. If a previously granted non-cash reward is `revocation_pending`, remove the benefit once and record the result with `POST /v1/rewards/[rewardId]/revocation`. Check that it becomes `revoked`. A cash transfer cannot be undone by this operation; reconcile it separately.

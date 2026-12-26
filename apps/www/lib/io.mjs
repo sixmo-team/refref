@@ -22,6 +22,6 @@ export const text = path => new TextDecoder('utf-8',{fatal:true}).decode(regular
 export function endpoint(value, loopback=false) {
   const url=URL.parse(value);
   check(url && (url.protocol==='https:' || loopback && url.protocol==='http:' && url.hostname==='127.0.0.1' && url.port)
-    && !url.username && !url.password && !/[?#\\\s]/.test(value) && (url.href===value || url.origin===value),'Invalid URL setting');
+    && url.port!=='0' && !url.username && !url.password && !/[?#\\\s]/.test(value) && (url.href===value || url.origin===value),'Invalid URL setting');
   return url;
 }

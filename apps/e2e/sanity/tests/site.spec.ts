@@ -113,7 +113,13 @@ test('sampleCards',async ({site,page,context})=>{
       expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(await page.getByRole('textbox').inputValue());
     }
   }
-  await context.grantPermissions([],{origin:site.origin});await page.reload();
+  // A user gesture can still authorize a clipboard write without a standing grant.
+  await context.clearPermissions();
+  await page.route(site.origin+'/',async route=>{
+    const response=await route.fetch({maxRedirects:0});
+    await route.fulfill({response,headers:{...response.headers(),'permissions-policy':'clipboard-write=()'}});
+  });
+  await page.reload();
   await page.getByRole('button',{name:'Give 20% Off'}).click();
   await page.getByRole('button',{name:'Copy referral link'}).click();
   await expect(page.getByText(/manually/)).toBeVisible();await expect(page.getByRole('textbox')).toBeFocused();
