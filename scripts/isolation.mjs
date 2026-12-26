@@ -1,8 +1,11 @@
 import { readFileSync, lstatSync } from "node:fs";
-import { X509Certificate, randomUUID } from "node:crypto";
+import { X509Certificate, createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 
-const policy = JSON.parse(readFileSync(new URL("../infra/egress-policy.json", import.meta.url)));
+const policyBytes = readFileSync(new URL("../infra/egress-policy.json", import.meta.url));
+const policy = JSON.parse(policyBytes);
+const binding = { protocol: 2, policySha256: createHash("sha256").update(policyBytes).digest("hex") };
 const { smtp, webhook } = policy.profiles.isolation;
 const webhookHost = new URL(webhook.origin).hostname;
 const guardRoot = "/run/refref-isolation";
@@ -13,46 +16,94 @@ function requireEvidence(ok) {
   if (!ok) throw new Error("Unverifiable isolation or prohibited network activity");
 }
 
-function safeAttempt(event, timed) {
-  const { source, channel, destinationClass, port, verdict, at } = event;
-  const endpoint = timed && (destinationClass === "smtp" || destinationClass === "webhook");
-  requireEvidence(Object.keys(event).length === (endpoint ? 8 : timed ? 6 : 5) &&
-    policy.workloads.includes(source) && typeof channel === "string" && typeof destinationClass === "string" &&
-    Number.isInteger(port) && port > 0 && port <= 65535 &&
-    ["blocked", "allowed"].includes(verdict) && (!timed || Number.isSafeInteger(at)));
+// Protocol 2: VM authorities independently bind the admitted policy bytes and
+// effective profile to a lease. Timestamps are inclusive CLOCK_MONOTONIC µs on
+// that VM. `since` is immutable; gaps and loss are cumulative, never deltas.
+function bound(reply, target) {
+  requireEvidence(reply?.protocol === binding.protocol && reply.policySha256 === binding.policySha256 &&
+    uuid.test(target.lease) && Number.isSafeInteger(reply.at) && reply.at >= 0);
+  for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook"])
+    requireEvidence(reply[key] === target[key]);
+}
+
+function coverage(reply, target) {
+  bound(reply, target);
+  requireEvidence(Number.isSafeInteger(reply.since) && reply.since >= 0 && reply.since <= reply.at &&
+    reply.gaps === 0 && Array.isArray(reply.covered) && reply.covered.length === policy.workloads.length &&
+    policy.workloads.every(source => reply.covered.includes(source)));
+}
+
+function denyFilter(filter, target) {
+  coverage(filter, target);
+  requireEvidence(filter.filter === "on" && filter.default === "deny" &&
+    filter.forwarded === 0 && filter.externalRoutes === 0);
+}
+
+const probes = new Map([
+  ["https", ["canary", 443]], ["dns-udp", ["external", 53]], ["dns-tcp", ["external", 53]],
+  ["doh", ["external", 443]], ["ipv4", ["external", 443]], ["ipv6", ["external", 443]],
+  ["proxy", ["proxy", 3128]], ["metadata", ["metadata", 80]],
+  ["published-port", ["published-port", 4310]], ["websocket", ["external", 443]],
+]);
+
+function checkControls(controls, window) {
+  const observed = new Set();
+  let time = window.start;
+  requireEvidence(Array.isArray(controls) && controls.length === policy.workloads.length * (1 + policy.negativeControls.length));
+  for (const event of controls) {
+    const { source, channel, destinationClass, port, transport, verdict, at } = event;
+    const route = probes.get(channel);
+    requireEvidence(Object.keys(event).length === 7 && policy.workloads.includes(source) &&
+      Number.isSafeInteger(at) && at >= time && at <= window.end &&
+      route && destinationClass === route[0] && port === route[1] &&
+      transport === (channel === "dns-udp" ? "udp" : "tcp") &&
+      verdict === (channel === "https" ? "allowed" : "blocked"));
+    observed.add(`${source}/${channel}`);
+    time = at;
+  }
+  for (const source of policy.workloads) {
+    requireEvidence(observed.has(`${source}/https`));
+    for (const channel of policy.negativeControls) requireEvidence(observed.has(`${source}/${channel}`));
+  }
+}
+
+function windowAfter(window, earliest) {
+  requireEvidence(Number.isSafeInteger(window?.start) && Number.isSafeInteger(window.end) &&
+    window.start >= earliest && window.end > window.start);
+}
+
+function checkObservation(trace, target, filter) {
+  coverage(trace, target);
+  denyFilter(filter, target);
+  windowAfter(trace.control, trace.since);
+  requireEvidence(filter.since <= trace.since && filter.at >= trace.at && trace.control.end <= trace.at &&
+    trace.sensor === "on" && trace.lost === 0 && Array.isArray(trace.attempts));
+  // These are independent records from the two sockets, not observations
+  // supplied to the filter for it to acknowledge.
+  checkControls(trace.controls, trace.control);
+  checkControls(filter.controls, trace.control);
 }
 
 /** A blocked product attempt is a failure, even if all functional assertions passed. */
-export function validateTrace(trace, target) {
-  for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook"]) requireEvidence(trace[key] === target[key]);
-  requireEvidence(uuid.test(target.lease) && trace.filter === "on" && trace.sensor === "on" &&
-    trace.lost === 0 && trace.forwarded === 0 && Array.isArray(trace.covered) &&
-    Array.isArray(trace.controls) && Array.isArray(trace.attempts) && trace.attempts.length > 0);
+export function validateTrace(trace, target, filter) {
+  checkObservation(trace, target, filter);
   const { control, build, product } = trace;
-  let deadline = -1;
-  for (const window of [control, build, product]) {
-    requireEvidence(Number.isSafeInteger(window.start) && Number.isSafeInteger(window.end) &&
-      window.start > deadline && window.end > window.start);
-    deadline = window.end;
-  }
-  const observed = new Set();
-  for (const event of trace.controls) {
-    safeAttempt(event, false);
-    requireEvidence(event.destinationClass === "canary" ? event.verdict === "allowed" && event.channel === "https" && event.port === 443
-      : event.verdict === "blocked" && event.destinationClass === "external" && policy.negativeControls.includes(event.channel));
-    observed.add(`${event.source}/${event.channel}`);
-  }
-  for (const source of policy.workloads) {
-    requireEvidence(trace.covered.includes(source));
-    for (const channel of ["https", ...policy.negativeControls]) requireEvidence(observed.has(`${source}/${channel}`));
-  }
+  windowAfter(build, control.end + 1);
+  windowAfter(product, build.end + 1);
+  requireEvidence(product.start === build.end + 1 && product.end === trace.at && trace.attempts.length > 0);
+  let time = product.start;
   for (const event of trace.attempts) {
-    safeAttempt(event, true);
     const { source, channel, destinationClass, port, verdict, at } = event;
+    const endpoint = destinationClass === "smtp" || destinationClass === "webhook";
     // BuildKit has no network; only the control process should generate a build probe.
-    requireEvidence(at >= product.start && at <= product.end && source !== "build" && verdict === "allowed");
+    requireEvidence(Object.keys(event).length === (endpoint ? 8 : 6) &&
+      policy.workloads.includes(source) && source !== "build" && verdict === "allowed" &&
+      Number.isInteger(port) && port > 0 && port <= 65535 &&
+      Number.isSafeInteger(at) && at >= time && at <= product.end);
+    time = at;
     if (destinationClass === "local") {
       requireEvidence(["https", "http", "wss", "dns-udp", "dns-tcp", "postgres"].includes(channel));
+      if (channel === "dns-udp" || channel === "dns-tcp") requireEvidence(port === 53);
     } else if (destinationClass === "smtp") {
       requireEvidence(event.address === smtp.address && event.host === smtp.host &&
         target.mail === "smtp" && source === smtp.source && channel === "smtp" &&
@@ -93,6 +144,96 @@ async function exchange(authority, action, scope, extra) {
   return result;
 }
 
+// Each request is a fresh fence. In particular a sensor snapshot must be
+// sealed AFTER stand/stop, not merely received after it. No build or product
+// is permitted by stand/admit; only stand/start may launch either.
+export async function superviseIsolation(target, { exchange, now }, run) {
+  const scope = { ...target, ...binding };
+  let lastAt = -1;
+  async function ask(authority, action) {
+    const nonce = randomUUID();
+    const before = now();
+    const reply = await exchange(authority, action, scope, { nonce });
+    bound(reply, scope);
+    requireEvidence(reply.nonce === nonce && reply.at > lastAt && reply.at >= before && reply.at <= now());
+    lastAt = reply.at;
+    return reply;
+  }
+
+  const admission = await ask("stand", "admit");
+  requireEvidence(admission.admitted === true);
+  let watching = false;
+  let launching = false;
+  let watch, preflight, launchTime, previous;
+  async function snapshot() {
+    const observation = await ask("sensor", "trace");
+    const filter = await ask("filter", "status");
+    const current = validateTrace(observation, scope, filter);
+    requireEvidence(observation.since === watch.since && filter.since === preflight.since &&
+      isDeepStrictEqual(observation.control, watch.control) && isDeepStrictEqual(observation.controls, watch.controls) &&
+      isDeepStrictEqual(filter.controls, preflight.controls) && current.build.start >= launchTime);
+    if (previous) {
+      const count = previous.attempts.length;
+      requireEvidence(isDeepStrictEqual(current.build, previous.build) &&
+        current.product.start === previous.product.start && current.product.end > previous.product.end &&
+        current.attempts.length >= count &&
+        previous.attempts.every((event, i) => isDeepStrictEqual(current.attempts[i], event)) &&
+        (current.attempts.length === count || current.attempts[count].at > previous.product.end));
+    }
+    previous = current;
+    return current;
+  }
+
+  try {
+    const armed = await ask("filter", "arm");
+    denyFilter(armed, scope);
+    requireEvidence(armed.since >= admission.at);
+    watching = true;
+    watch = await ask("sensor", "watch");
+    preflight = await ask("filter", "status");
+    checkObservation(watch, scope, preflight);
+    requireEvidence(preflight.since === armed.since && watch.since >= armed.at &&
+      watch.attempts.length === 0 && watch.build === undefined && watch.product === undefined);
+
+    launchTime = Math.max(preflight.at + 1, now());
+    launching = true;
+    const started = await ask("stand", "start");
+    requireEvidence(started.admitted === true && started.fresh === true && started.durable === true &&
+      started.DISABLE_SIGN_UP === String(scope.profile === "private") &&
+      started.VITE_DISABLE_SIGN_UP === started.DISABLE_SIGN_UP);
+    const first = await snapshot();
+    requireEvidence(first.product.start <= started.at);
+
+    // Keep the cumulative prefix private and serialize concurrent trace reads.
+    // A caller catching a rejected trace cannot turn that lease into a pass.
+    let pending = Promise.resolve();
+    let closed = false;
+    try {
+      return await run(() => {
+        requireEvidence(!closed);
+        pending = pending.then(snapshot);
+        return pending.then(value => structuredClone(value));
+      });
+    } finally {
+      closed = true;
+      await pending;
+    }
+  } finally {
+    // With no confirmed stop, leave both guards armed for VM teardown.
+    const stopped = await ask("stand", "stop");
+    requireEvidence(stopped.processes === 0 && stopped.volumes === 0);
+    try {
+      if (launching) await snapshot();
+    } finally {
+      try {
+        if (watching) requireEvidence((await ask("sensor", "close")).lost === 0);
+      } finally {
+        requireEvidence((await ask("filter", "release")).forwarded === 0);
+      }
+    }
+  }
+}
+
 /** The provisioner owns cleanup on disconnect/TTL as well as explicit release. */
 export async function withIsolation(options, run) {
   const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
@@ -110,32 +251,15 @@ export async function withIsolation(options, run) {
     sockets.add(stat.ino);
   }
   requireEvidence(sockets.size === 3);
-  const scope = { project, lease: randomUUID(), mail, webhook: enabled, profile, classic,
+  const scope = { ...binding, project, lease: randomUUID(), mail, webhook: enabled, profile, classic,
     smtpPort: mail === "smtp" ? options.smtpPort ?? 465 : null };
-  const trace = async () => {
-    const [enforcement, observation] = await Promise.all([
-      exchange("filter", "status", scope), exchange("sensor", "trace", scope),
-    ]);
-    return validateTrace({ ...observation, filter: enforcement.filter, forwarded: enforcement.forwarded }, scope);
-  };
-  try {
-    const armed = await exchange("filter", "arm", scope);
-    requireEvidence(armed.filter === "on" && armed.forwarded === 0 && armed.externalRoutes === 0);
-    const watching = await exchange("sensor", "watch", scope);
-    requireEvidence(watching.sensor === "on" && watching.lost === 0);
-    const started = await exchange("stand", "start", scope);
-    requireEvidence(started.admitted === true && started.fresh === true && started.durable === true);
-    // The signup fixture uses separate admitted SPA/server builds, not a
-    // flag override in the closed private image.
-    requireEvidence(started.profile === profile && started.DISABLE_SIGN_UP === String(profile === "private") &&
-      started.VITE_DISABLE_SIGN_UP === started.DISABLE_SIGN_UP);
-    requireEvidence(started.classic === classic);
+  const now = () => Number(process.hrtime.bigint() / 1000n);
+  return superviseIsolation(scope, { exchange, now }, async trace => {
     const services = classic ? [...localServices, "classic-api", "classic-refer", "classic-assets"] : localServices;
     const origins = Object.fromEntries(services.map(name => [name, `https://${name}.refref.test:4310`]));
     const caFile = `${guardRoot}/${scope.lease}/ca.pem`;
     requireEvidence(new X509Certificate(readFileSync(caFile)).ca);
-    await trace();
-    return await run({ origins, caFile, smtpHost: mail === "smtp" ? smtp.host : null,
+    return run({ origins, caFile, smtpHost: mail === "smtp" ? smtp.host : null,
       smtpPort: scope.smtpPort, webhookOrigin: enabled ? webhook.origin : null, trace,
       async readMail(to) {
         requireEvidence(mail === "smtp" && typeof to === "string" && /^[^\s@]+@[^\s@]+\.test$/.test(to));
@@ -150,17 +274,5 @@ export async function withIsolation(options, run) {
         return result.payload;
       },
     });
-  } finally {
-    // A shutdown attempt is product traffic. Never remove the filter until
-    // the VM has confirmed there are no processes left in this lease.
-    const stopped = await exchange("stand", "stop", scope);
-    requireEvidence(stopped.processes === 0 && stopped.volumes === 0);
-    try { await trace(); }
-    finally {
-      const closed = await exchange("sensor", "close", scope);
-      requireEvidence(closed.lost === 0);
-      const released = await exchange("filter", "release", scope);
-      requireEvidence(released.forwarded === 0);
-    }
-  }
+  });
 }

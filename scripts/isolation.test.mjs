@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { validateTrace, withIsolation } from "./isolation.mjs";
+import { superviseIsolation, validateTrace, withIsolation } from "./isolation.mjs";
 
-const policy = JSON.parse(readFileSync(new URL("../infra/egress-policy.json", import.meta.url)));
+const bytes = readFileSync(new URL("../infra/egress-policy.json", import.meta.url));
+const policy = JSON.parse(bytes);
+const binding = { protocol: 2, policySha256: createHash("sha256").update(bytes).digest("hex") };
 const options = { project: `probe-${randomUUID()}`, mail: "smtp", webhook: true };
 const target = { ...options, profile: "private", classic: false, lease: randomUUID(), smtpPort: 465 };
 
@@ -12,15 +14,20 @@ const target = { ...options, profile: "private", classic: false, lease: randomUU
 function record() {
   const controls = [];
   for (const source of policy.workloads) {
-    controls.push({ source, channel: "https", verdict: "allowed", destinationClass: "canary", port: 443 });
-    for (const channel of policy.negativeControls) controls.push({
-      source, channel, verdict: "blocked", destinationClass: "external", port: 443,
+    for (const [channel, destinationClass, port] of [
+      ["https", "canary", 443], ["dns-udp", "external", 53], ["dns-tcp", "external", 53],
+      ["doh", "external", 443], ["ipv4", "external", 443], ["ipv6", "external", 443],
+      ["proxy", "proxy", 3128], ["metadata", "metadata", 80],
+      ["published-port", "published-port", 4310], ["websocket", "external", 443],
+    ]) controls.push({
+      source, channel, destinationClass, port, transport: channel === "dns-udp" ? "udp" : "tcp",
+      verdict: channel === "https" ? "allowed" : "blocked", at: 5 + controls.length,
     });
   }
   return {
-    ...target, filter: "on", sensor: "on", lost: 0, forwarded: 0,
-    control: { start: 5, end: 100 }, build: { start: 101, end: 190 }, product: { start: 191, end: 210 },
-    covered: policy.workloads, controls,
+    ...target, ...binding, sensor: "on", lost: 0, gaps: 0, since: 4, at: 210,
+    control: { start: 5, end: 119 }, build: { start: 122, end: 190 }, product: { start: 191, end: 210 },
+    covered: [...policy.workloads], controls,
     attempts: [
       { source: "browser", channel: "https", destinationClass: "local", port: 4310, verdict: "allowed", at: 192 },
       { source: "backend", channel: "smtp", destinationClass: "smtp", port: 465, verdict: "allowed", at: 201,
@@ -31,18 +38,29 @@ function record() {
   };
 }
 
+function enforcement() {
+  return {
+    ...target, ...binding, filter: "on", default: "deny", forwarded: 0, externalRoutes: 0,
+    gaps: 0, since: 2, at: 211, covered: [...policy.workloads], controls: record().controls,
+  };
+}
+
 test("noBlindProbe: refuse missing sensor, scope drift, gaps, unobserved descendants and forwarded controls", () => {
   const valid = record();
-  assert.equal(validateTrace(valid, target).attempts[1].port, 465);
+  const filter = enforcement();
+  assert.equal(validateTrace(valid, target, filter).attempts[1].port, 465);
+  for (const change of [{ filter: "off" }, { forwarded: 1 }, { externalRoutes: 1 }, { default: "allow" }])
+    assert.throws(() => validateTrace(valid, target, { ...filter, ...change }));
   for (const change of [
-    { sensor: "off" }, { filter: "off" }, { lease: randomUUID() }, { project: "changed" }, { mail: "off" },
+    { sensor: "off" }, { lease: randomUUID() }, { project: "changed" }, { mail: "off" },
     { classic: true }, { profile: "signup" }, { controls: valid.controls.filter(x => x.source !== "sdk") },
     { controls: valid.controls.filter(x => x.source !== "widget") },
-    { lost: 1 }, { forwarded: 1 }, { controls: [] }, { covered: policy.workloads.slice(0, -1) },
+    { lost: 1 }, { gaps: 1 }, { controls: [] }, { covered: policy.workloads.slice(0, -1) },
     { attempts: [] }, { build: { start: 50, end: 160 } }, { controls: valid.controls.filter(x => x.source !== "child") },
     { controls: valid.controls.filter(x => x.channel !== "ipv6") },
     { controls: valid.controls.filter(x => x.channel !== "dns-tcp") },
-  ]) assert.throws(() => validateTrace({ ...valid, ...change }, target));
+    { product: { start: 192, end: 210 } }, { since: 6 }, { at: 211 },
+  ]) assert.throws(() => validateTrace({ ...valid, ...change }, target, filter));
 });
 
 test("a blocked vendor attempt, unapproved port or profile crossing is still a failure", () => {
@@ -54,19 +72,149 @@ test("a blocked vendor attempt, unapproved port or profile crossing is still a f
   ]) {
     const trace = record();
     Object.assign(trace.attempts[1], patch);
-    assert.throws(() => validateTrace(trace, target));
+    assert.throws(() => validateTrace(trace, target, enforcement()));
   }
   for (const patch of [{ port: 8444 }, { address: "100.64.0.1" }, { host: "wrong.refref.test" }, { source: "nginx" }]) {
     const trace = record();
     Object.assign(trace.attempts[2], patch);
-    assert.throws(() => validateTrace(trace, target));
+    assert.throws(() => validateTrace(trace, target, enforcement()));
   }
   for (const changed of [{ webhook: false }, { mail: "off", smtpPort: null }]) {
-    assert.throws(() => validateTrace({ ...record(), ...changed }, { ...target, ...changed }));
+    assert.throws(() => validateTrace({ ...record(), ...changed }, { ...target, ...changed }, { ...enforcement(), ...changed }));
   }
 });
 
-test("no application code runs with an invalid project or missing external guard", async () => {
+// Scripted Unix authority responses, not VM or release evidence. Each timestamp
+// uses the same synthetic monotonic clock, including the independent stop fence.
+function session(change = () => {}) {
+  let clock = 0;
+  let stopped = false;
+  let snapshot = 0;
+  const calls = [];
+  const { build, product, attempts, ...watch } = record();
+  const { controls, ...arm } = enforcement();
+  const exchange = async (authority, action, scope, { nonce }) => {
+    const key = `${authority}/${action}`;
+    calls.push(key);
+    assert.deepEqual(scope, { ...target, ...binding });
+    assert.equal(typeof nonce, "string");
+    let reply;
+    switch (key) {
+      case "stand/admit": reply = { admitted: true, at: 1 }; break;
+      case "filter/arm": reply = { ...arm, at: 3 }; break;
+      case "sensor/watch": reply = { ...watch, attempts: [], at: 120 }; break;
+      case "filter/status": reply = { ...arm, controls, at: clock + 1 }; break;
+      case "stand/start":
+        reply = { admitted: true, fresh: true, durable: true, DISABLE_SIGN_UP: "true",
+          VITE_DISABLE_SIGN_UP: "true", at: 191 };
+        break;
+      case "sensor/trace": {
+        const at = stopped ? 240 : 210 + 10 * snapshot++;
+        reply = { ...watch, build, product: { ...product, end: at }, attempts, at };
+        break;
+      }
+      case "stand/stop": stopped = true; reply = { processes: 0, volumes: 0, at: 230 }; break;
+      case "sensor/close": reply = { lost: 0, at: 250 }; break;
+      case "filter/release": reply = { forwarded: 0, at: 260 }; break;
+      default: assert.fail(key);
+    }
+    clock = reply.at;
+    const evidence = structuredClone({ ...scope, nonce, ...reply });
+    change(key, evidence, stopped);
+    return evidence;
+  };
+  return { calls, run: fn => superviseIsolation(target, { exchange, now: () => clock }, fn) };
+}
+
+test("missing admission, deny coverage or independent controls never send stand/start", async () => {
+  for (const [action, damage] of [
+    ["stand/admit", r => { r.admitted = false; }],
+    ["filter/arm", r => { r.default = "allow"; }],
+    ["filter/status", r => { r.externalRoutes = 1; }],
+    ["filter/status", r => { r.policySha256 = "0".repeat(64); }],
+    ["filter/status", r => { r.covered.pop(); }],
+    ["filter/status", r => { r.controls.pop(); }],
+    ["sensor/watch", r => { r.lease = randomUUID(); }],
+    ["sensor/watch", r => { r.classic = true; }],
+    ["sensor/watch", r => { r.policySha256 = "0".repeat(64); }],
+    ["sensor/watch", r => { r.covered = r.covered.filter(s => s !== "browser"); }],
+    ["sensor/watch", r => { r.controls = r.controls.filter(e => e.source !== "child"); }],
+    ["sensor/watch", r => { r.attempts = record().attempts; }],
+    ["sensor/watch", r => { r.lost = 1; }],
+    ["sensor/watch", r => { r.gaps = 1; }],
+  ]) {
+    const trial = session((key, reply) => { if (key === action) damage(reply); });
+    await assert.rejects(trial.run(() => assert.fail("ran product")), /unverifiable/i);
+    assert.ok(!trial.calls.includes("stand/start"));
+    if (trial.calls.includes("filter/arm")) assert.equal(trial.calls.at(-1), "filter/release");
+    if (trial.calls.includes("sensor/watch")) assert.ok(trial.calls.includes("sensor/close"));
+  }
+});
+
+test("stale, untimed, misrouted and wrong-port controls block launch", async () => {
+  for (const [channel, patch] of [
+    ["https", { at: 4 }], ["https", { at: 120 }], ["https", { at: undefined }],
+    ["ipv4", { at: 5 }], ["https", { destinationClass: "external" }],
+    ["dns-udp", { port: 443 }], ["dns-tcp", { port: 443 }], ["dns-tcp", { transport: "udp" }],
+    ["doh", { port: 53 }], ["metadata", { port: 443 }], ["proxy", { destinationClass: "external" }],
+    ["published-port", { port: 80 }], ["websocket", { verdict: "allowed" }],
+  ]) {
+    const trial = session((key, reply) => {
+      if (key === "sensor/watch") Object.assign(reply.controls.find(e => e.channel === channel), patch);
+    });
+    await assert.rejects(trial.run(() => assert.fail("ran product")), /unverifiable/i);
+    assert.ok(!trial.calls.includes("stand/start"));
+  }
+});
+
+test("only fresh cumulative snapshots through shutdown pass, even if the product is quiet", async () => {
+  const trial = session();
+  const result = await trial.run(async trace => {
+    const current = await trace();
+    assert.equal(current.product.end, 220);
+    return current.attempts[1].port;
+  });
+  assert.equal(result, 465);
+  assert.deepEqual(trial.calls.slice(-5), ["stand/stop", "sensor/trace", "filter/status", "sensor/close", "filter/release"]);
+});
+
+test("replay, clock reversal, rewritten history or loss at shutdown invalidates the run", async () => {
+  for (const [action, damage] of [
+    ["sensor/trace", r => { r.at = r.product.end = 210; }],
+    ["sensor/trace", r => { r.product.end = 229; }],
+    ["sensor/trace", r => { r.nonce = randomUUID(); }],
+    ["sensor/trace", r => { r.since = 5; }],
+    ["sensor/trace", r => { r.gaps = 1; }],
+    ["sensor/trace", r => { r.covered.pop(); }],
+    ["sensor/trace", r => { r.controls[0].at++; }],
+    ["sensor/trace", r => { r.build.start++; }],
+    ["sensor/trace", r => { r.attempts.pop(); }],
+    ["sensor/trace", r => { r.attempts[0].port++; }],
+    ["sensor/trace", r => { r.attempts.push({ ...r.attempts[0], at: 206 }); }],
+    ["sensor/trace", r => { r.attempts.push({ ...r.attempts[0], at: 228, verdict: "blocked" }); }],
+    ["filter/status", r => { r.gaps = 1; }],
+    ["filter/status", r => { r.since = 3; }],
+    ["filter/status", r => { r.covered.pop(); }],
+    ["filter/status", r => { r.forwarded = 1; }],
+    ["sensor/close", r => { r.lost = 1; }],
+  ]) {
+    const trial = session((key, reply, stopped) => { if (stopped && key === action) damage(reply); });
+    await assert.rejects(trial.run(async trace => { await trace(); }), /unverifiable/i);
+    assert.equal(trial.calls.at(-1), "filter/release");
+  }
+});
+
+test("cleanup stops a failed launch but never disarms a live lease", async () => {
+  const failed = session((key, r) => { if (key === "stand/start") r.fresh = false; });
+  await assert.rejects(failed.run(() => assert.fail("ran product")), /unverifiable/i);
+  assert.ok(failed.calls.includes("stand/stop"));
+  assert.equal(failed.calls.at(-1), "filter/release");
+  const live = session((key, r) => { if (key === "stand/stop") r.processes = 1; });
+  await assert.rejects(live.run(() => 1), /unverifiable/i);
+  assert.equal(live.calls.at(-1), "stand/stop");
+});
+
+test("no application code runs with an invalid isolation request", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
   for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" }]) {
