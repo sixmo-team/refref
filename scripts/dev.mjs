@@ -199,8 +199,9 @@ async function main([command, ...args]) {
     console.log("Private configuration ready; credentials in .local/credentials.txt");
     return;
   }
+  const prod = command === "audit" && args.length === 1 && args[0] === "--prod";
   if (command === "run" ? !args[0] || args[0].startsWith("-")
-    : !["prepare", "audit", "testdb"].includes(command) || args.length)
+    : !["prepare", "audit", "testdb"].includes(command) || (args.length && !prod))
     throw new Error("Expected a supported operation; run needs an executable");
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -212,7 +213,9 @@ async function main([command, ...args]) {
       NEXT_TELEMETRY_DISABLED: "1", TURBO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1",
       COREPACK_ENABLE_NETWORK: "0", NPM_CONFIG_USERCONFIG: "/dev/null",
     };
-    await runCommand("/opt/refref/bin/node", ["/opt/refref/scripts/supply.mjs"], controller.signal, env);
+    const verifier = ["/opt/refref/scripts/supply.mjs"];
+    if (command === "audit") verifier.push(prod ? "--prod" : "--all");
+    await runCommand("/opt/refref/bin/node", verifier, controller.signal, env);
     if (command === "audit") return;
     headroom(command);
     if (process.geteuid() === 0 || Object.values(networkInterfaces()).flat().some(address => !address.internal))

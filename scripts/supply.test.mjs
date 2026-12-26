@@ -204,6 +204,33 @@ snapshots:
   return { root, directory, report, host, signed, check, source, versions, input, artifact, lock };
 }
 
+test('audit --prod: include optional children of injected workspaces, exclude dev-only findings, never weaken admission', t => {
+  const { root, host, report, versions, signed, source, input, lock } = fixture(t);
+  const output = [];
+  function audit(scope) {
+    return checkAdmission(root, signed(), now, host, { scope, write: summary => output.push(summary) });
+  }
+  assert.deepEqual(audit('prod'), []);
+  assert.deepEqual(output.pop(), {
+    scope: 'prod', reportSha256: sha256(signed().bytes), expiresAt, checkedVersions: 5, selectedVersions: 1, exceptions: [],
+  });
+  assert.deepEqual(audit('all'), []);
+  const all = output.pop();
+  assert.equal(all.selectedVersions, 5);
+  assert.deepEqual(all.exceptions, [{ id: coordinate, advisory: finding, expiresAt }]);
+  assert.ok(!JSON.stringify(all).includes(report.exceptions[`${coordinate}#${finding}`].owner));
+  input('pnpm-lock.yaml', lock.replace('  local@file:packages/local: {}',
+    '  local@file:packages/local:\n    optionalDependencies:\n      esbuild: 0.28.2'));
+  assert.deepEqual(audit('prod'), []);
+  const shared = output.pop();
+  assert.equal(shared.selectedVersions, 3);
+  assert.deepEqual(shared.exceptions, all.exceptions);
+  input('pnpm-lock.yaml', lock);
+  versions[coordinate][finding] = 'high';
+  source('osv');
+  assert.deepEqual(audit('prod'), ['unresolved advisory']);
+  assert.deepEqual(output, []);
+});
 test('P08 and P09: reviewed consumer inputs and time evidence are separate from registry archives', t => {
   const { directory, artifact, check, signed } = fixture(t);
   const manifest = JSON.stringify({ revision: 'd'.repeat(40) });

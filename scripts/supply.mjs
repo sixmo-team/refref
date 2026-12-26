@@ -532,9 +532,47 @@ function checkGraph(root, report, checks) {
   for (const path of Object.keys(report.artifacts)) {
     if (path.startsWith('archives/')) requireThat(archives.has(path), 'unexpected archive');
   }
-  return [...new Set([...ids, `pnpm@${report.pnpm}`, `undici@${report.undici}`])];
+  return { lock, versions: [...new Set([...ids, `pnpm@${report.pnpm}`, `undici@${report.undici}`])] };
 }
 
+// Reachability is computed on peer-specific snapshots, not flattened versions.
+// A linked workspace is already an importer; injected workspaces have edges.
+function productionIds(lock) {
+  const snapshots = new Set(), ids = new Set();
+  function follow(entry, importer) {
+    for (const group of ['dependencies', 'optionalDependencies']) {
+      for (const [name, value] of Object.entries(entry[group] ?? {})) {
+        const ref = importer ? value.version : value;
+        if (importer && ref.startsWith('link:')) continue;
+        const key = `${name}@${ref}`;
+        snapshots.add(Object.hasOwn(lock.snapshots, key) ? key : ref);
+      }
+    }
+  }
+  for (const importer of Object.values(lock.importers)) follow(importer, true);
+  for (const key of snapshots) {
+    const id = key.split('(', 1)[0];
+    if (!id.includes('@file:')) ids.add(id);
+    follow(lock.snapshots[key], false);
+  }
+  return ids;
+}
+
+// A projection only: all inputs, including dev-only dependencies and toolchain
+// advisories, have to pass before either report can be produced.
+function auditSummary(report, bytes, lock, versions, scope) {
+  requireThat(scope === 'all' || scope === 'prod', 'invalid audit scope');
+  const selected = scope === 'prod' ? productionIds(lock) : new Set(versions);
+  const exceptions = [];
+  for (const [decision, { expiresAt }] of Object.entries(report.exceptions)) {
+    const [id, advisory] = decision.split('#');
+    if (selected.has(id)) exceptions.push({ id, advisory, expiresAt });
+  }
+  return {
+    scope, reportSha256: createHash('sha256').update(bytes).digest('hex'), expiresAt: report.expiresAt,
+    checkedVersions: versions.length, selectedVersions: selected.size, exceptions,
+  };
+}
 function checkSources(report, versions, issued, expires) {
   const decisions = new Set();
   for (const name of policy.sources) {
@@ -599,7 +637,7 @@ function trustedHost() {
 
 // The JS caller, not the signed content, owns the trust context. The CLI has
 // no override for its trust roots, platform, clock, policy or input paths.
-export function checkAdmission(root, envelope, now, host) {
+export function checkAdmission(root, envelope, now, host, audit) {
   try {
     host ??= trustedHost();
     requireThat(host.publicKey.asymmetricKeyType === 'ed25519' && verify(null, envelope.bytes, host.publicKey, envelope.signature), 'signature');
@@ -630,9 +668,10 @@ export function checkAdmission(root, envelope, now, host) {
         rehearsal.has(path)), 'artifact inventory');
     requireThat(digest(host.nodePath) === report.artifacts['tools/node'], 'Node executable');
     const checks = new Map();
-    const versions = checkGraph(root, report, checks);
+    const { lock, versions } = checkGraph(root, report, checks);
     checkSources(report, versions, issued, expires);
     checkArchives([...checks.values()], report);
+    if (audit) audit.write(auditSummary(report, envelope.bytes, lock, versions, audit.scope));
     return [];
   } catch (error) {
     return [error.message || 'invalid admission'];
@@ -654,14 +693,17 @@ if (!isMainThread && workerData?.status instanceof Int32Array) {
   Atomics.notify(status, 0);
 } else if (import.meta.main !== false) {
   try {
-    requireThat(process.argv.length === 2 && !process.execArgv.length && !process.env.NODE_OPTIONS, 'unexpected options');
+    const scope = process.argv[2];
+    requireThat((process.argv.length === 2 || (process.argv.length === 3 && ['--all', '--prod'].includes(scope))) &&
+      !process.execArgv.length && !process.env.NODE_OPTIONS, 'unexpected options');
     const host = trustedHost();
     const read = name => {
       const path = join(admission, name);
       requireThat(lstatSync(path).isFile(), 'invalid report file');
       return readFileSync(path);
     };
-    const result = checkAdmission(process.cwd(), { bytes: read('report.json'), signature: read('report.sig') }, Date.now(), host);
+    const audit = scope && { scope: scope.slice(2), write: summary => console.log(JSON.stringify(summary)) };
+    const result = checkAdmission(process.cwd(), { bytes: read('report.json'), signature: read('report.sig') }, Date.now(), host, audit);
     if (result.length) process.exitCode = 1;
   } catch {
     process.exitCode = 1;

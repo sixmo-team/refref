@@ -147,6 +147,8 @@ pnpm -F @refref/auth-app preview
 
 Use `pnpm test:run` for units and `pnpm -F @refref/api test:watch` while editing the API. Database tests run only in the disposable runner, browser journeys in the isolated test profile. Stop your own processes and use `pg_ctl` on your own data directory only.
 
+`node scripts/dev.mjs audit` prints the admitted version count and reviewed advisory exceptions. `audit --prod` shows only packages reachable from non-dev and optional workspace dependencies (including peer-specific snapshots). Both verify the **entire** signed graph and toolchain first. The protected verifier must support the matching `--all` and `--prod` options. Neither command installs, updates or sends a package inventory.
+
 In the admitted, networkless test VM, `node scripts/dev.mjs testdb` validates a freshly migrated PG16 test database through the coredb schema suite. `node scripts/dev.mjs run pnpm -F @refref/api test:db test/request-limits.db.test.ts` starts another fresh database and executes the arguments in its isolated runner. Each command tears down only its own instances. Nothing is shared with the development or private database. The administrator provides `REFREF_DB_TEST_VM=isolated`, `REFREF_DB_TEST_SOCKET=/run/refref-test/<engine>.sock`, and the protected sibling `<engine>.sock.images.json` naming the SHA-256 of the current signed report (`report`) and approved runner manifest (`runner`). Do not point these commands at a normal Docker daemon.
 
 | Command             | Result                                                     |
