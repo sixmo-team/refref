@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { consoleContracts, portalLegacyEconomics, portalTermsSnapshot, type ConsoleRequest } from "@refref/api-contracts/apps/v1";
+import { consoleContracts, partnerRewardConfig, portalLegacyEconomics, portalTermsSnapshot, type ConsoleRequest } from "@refref/api-contracts/apps/v1";
 import { partnerOfferTerms } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
-import type { z } from "zod";
+import { z } from "zod";
 import { serverNow } from "../programs.js";
-import { matchingApproval } from "./program-policy.js";
+import { buyerDiscount, matchingApproval } from "./program-policy.js";
 import { fail, operation, type Principal, type Transaction } from "../service.js";
 import {
   activeAt, currentTermsId, enrollProgram, latestTerms, partnerEffectiveRules, partnerTermsFingerprint,
@@ -73,8 +73,29 @@ export const listPartnerPrograms = admin(consoleContracts["partner.list"].reques
     .from(programs).leftJoin(p.referral, linkedReferrals)
     .where(eq(programs.projectId, projectId)).groupBy(programs.id).orderBy(...programOrder));
 
+// F publications without a reconstructed review retain their original
+// rewardConfig and commission. Project only the published calculation inputs.
+const historicalPublication = z.strictObject({
+  commission: portalLegacyEconomics.shape.commission.unwrap(),
+  rewardConfig: z.object({
+    firstPaidOnly: partnerRewardConfig.shape.firstPaidOnly,
+    referrer: partnerRewardConfig.shape.referrer.unwrap().strip().optional(),
+    referee: partnerRewardConfig.shape.referee.unwrap().strip().optional(),
+  }),
+});
+
 export function consentEconomics(mode: typeof programs.$inferSelect.mode, economics: unknown) {
-  if (mode !== "offer") return portalLegacyEconomics.parse(economics);
+  if (mode !== "offer") {
+    if (economics && typeof economics === "object" && "rewardConfig" in economics) {
+      const edition = historicalPublication.safeParse(economics).data;
+      if (edition) {
+        const { firstPaidOnly, referrer, referee } = edition.rewardConfig;
+        return { commission: edition.commission, firstPaidOnly, currency: referee?.currency ?? referrer?.currency,
+          ...(referee && { buyerDiscount: buyerDiscount(referee), validityDays: referee.validityDays ?? null }) };
+      }
+    }
+    return portalLegacyEconomics.parse(economics);
+  }
   const reviewed = partnerOfferTerms.safeParse(economics);
   if (!reviewed.success) fail("conflict", "Review the offer terms before enrollment.");
   const { meteroidOfferCode, ...terms } = reviewed.data;

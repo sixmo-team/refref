@@ -7,12 +7,13 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
-import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
+import { createTenantWorld, createWorkspaceProject, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
 import { partnerSettings, publishPartnerTerms, setPartnerSelfService } from "../src/partner/admission.js";
 import { codeStats } from "../src/partner/code-stats.js";
 import { joinProgram } from "../src/partner/membership.js";
 import { portalOperation } from "../src/partner/portal.js";
 import { rekeyParticipant } from "../src/participants.js";
+import { historicalEdition } from "../src/transfer/history-mapping.js";
 import { hold, waitingFor } from "./helpers.js";
 import { offerFixture } from "./partner-offer-fixture.js";
 import { from, portalSales, publishFixture, to } from "./partner-portal-fixture.js";
@@ -62,6 +63,37 @@ it.each([true, false])("shows the reviewed offer to the publisher, applicant and
   expect(await run(actor.id, "rules", result)).toMatchObject({ economics, body: "Updated offer terms. ".repeat(12).trim() });
   expect(await run(null, "rules", { termsId })).toBe("not_found");
   expect(await run(user, "rules", { termsId })).toEqual(rules);
+});
+
+it("shows an accepter the original buyer-only terms without a reconstructed review or private extensions", async () => {
+  const { projectId, programId } = await createWorkspaceProject(db.$client, "historical-double");
+  const user = world.users.memberA.userId, publishedBy = world.users.ownerA.userId;
+  const { termsId: currentId } = await publishFixture(db, projectId, programId, publishedBy, "double-sided");
+  const { participantId } = await db.transaction(tx => joinProgram(tx, user, programId, currentId, "buyer10"));
+  const commission = { basis: null, rules: [] };
+  for (const [valueType, value, firstPaidOnly, expected] of [
+    ["percentage", 7.123456, true, { kind: "percent", percentDecimal: "7.123456" }],
+    ["fixed", 1.15, false, { kind: "fixed", amountMinor: 115 }],
+  ] as const) {
+    const termsId = `accepted-${valueType}`;
+    const rewardConfig = { firstPaidOnly, evidence: "private-review", referee: {
+      type: "discount", currency: "USD", valueType, value, minPurchaseAmount: 12.34, validityDays: 17, notes: "private-note",
+    } };
+    const startDate = "2023-01-01T00:00:00Z";
+    const edition = historicalEdition({ fingerprint: "private-hash", startDate, endDate: null,
+      rewardConfig: JSON.stringify(rewardConfig), commission: JSON.stringify(commission) }, commission);
+    await db.insert(p.terms).values({ ...edition, projectId, programId, id: termsId, mode: "frozen", version: 1,
+      publishedBy, body: "Original terms. ".repeat(20), startDate: new Date(startDate), createdAt: new Date(startDate) });
+    expect(await run(user, "rules", { termsId })).toBe("not_found");
+    await db.insert(p.acceptance).values({ id: `accept-${valueType}`, projectId, programId, termsId, participantId, userId: user });
+    const rules = await run(user, "rules", { termsId });
+    expect(rules).toMatchObject({ termsId, startDate: new Date(startDate), effectiveRules: [], economics: {
+      commission, firstPaidOnly, currency: "USD", buyerDiscount: { ...expected, minPurchaseAmountMinor: 1234 }, validityDays: 17,
+    } });
+    expect(JSON.stringify(rules)).not.toMatch(/private-|rewardConfig|sourceEdition|publishedBy/);
+    expect(await run(null, "rules", { termsId })).toBe("not_found");
+  }
+  expect(await run(user, "rules", { termsId: currentId })).toMatchObject({ economics: { currency: "RUB", validityDays: 30 } });
 });
 
 it("allows a commission-free buyer offer, but not a missing benefit, paid grant or conflicting grant", () => {

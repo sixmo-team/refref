@@ -45,6 +45,14 @@ export const createPartnerProgram = member(consoleContracts["partner.create"].re
     return created;
   });
 
+// B stored Single's signup form in the same field as Double's checkout price.
+// Keep its actual rule (including retired rows), not a second checkout benefit.
+function editableReview(row: Program, all: (typeof rules.$inferSelect)[]) {
+  const review = reviewOf(row, all);
+  if (row.templateId !== "double-sided" && review.rewardConfig) delete review.rewardConfig.referee;
+  return review;
+}
+
 export const getPartnerProgram = member(consoleContracts["partner.get"].request.extend(project), async (tx, input) => {
   const row = await readProgram(tx, input.projectId, input.programId, "share");
   const config = settingsOf(row.config);
@@ -53,7 +61,7 @@ export const getPartnerProgram = member(consoleContracts["partner.get"].request.
   const design = shape.shape.widgetConfig.safeParse(config.widgetConfig).data;
   const brand = shape.shape.brandConfig.safeParse(config.brandConfig).data;
   return shape.parse({ ...stamp(row), templateId: row.templateId, name: row.name, mode: row.mode,
-    serverTracking: row.serverTracking, ...reviewOf(row, all), rules: all,
+    serverTracking: row.serverTracking, ...editableReview(row, all), rules: all,
     brandConfig: brand && verifiedLandingPage(brand.landingPageUrl, [brand.landingPageUrl]) ? brand : null,
     widgetConfig: design ? { ...design, referralLink: "" } : null });
 });
@@ -122,7 +130,7 @@ export const savePartnerProgram = admin(consoleContracts["partner.configure"].re
   const row = await lock(tx, input);
   const { projectId, programId, serverTracking } = input;
   const all = await allRules(tx, input);
-  const draft = proposed(row, reviewOf(row, all), input);
+  const draft = proposed(row, editableReview(row, all), input);
   const period = dates(row, input);
   const confirmations = [...(input.stackIds ?? []), ...(input.excludedIds ?? [])];
   if (confirmations.length) {
@@ -181,6 +189,9 @@ export const reviewEconomics = admin(consoleContracts["partner.approve"].request
   if (row.mode === "offer" || row.status !== "pending_approval") fail("conflict", "A pending economic review is required.");
   const { projectId, programId } = input;
   const draft = reviewOf(row, await allRules(tx, input));
+  // A pre-existing pending proposal must be corrected and reviewed anew.
+  if (row.templateId !== "double-sided" && draft.rewardConfig?.referee)
+    fail("conflict", "Reconfigure this program without a buyer discount before approval.");
   if (row.version !== input.version || draft.reviewFingerprint !== input.reviewFingerprint ||
       draft.termsFingerprint !== input.termsFingerprint || draft.currency !== input.currency || draft.basis !== input.basis ||
       !isDeepStrictEqual(input.reviewedPeriod, draft.period)) fail("conflict", "Reload and review the current terms.");

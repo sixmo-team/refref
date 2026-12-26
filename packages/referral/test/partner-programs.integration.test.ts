@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
-import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
+import { createTenantWorld, createWorkspaceProject, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
 import { archivePartnerProgram, createPartnerProgram, getPartnerProgram, reviewEconomics, savePartnerProgram,
   updatePartnerProgram } from "../src/index.js";
 import { approvedEconomics } from "../src/partner/program-policy.js";
@@ -93,6 +93,55 @@ it("an imported Single cannot lose its tracking or first-payment guard in a clas
   }
 });
 
+it.each(["classic", "conversion", "pending"])("never turns an imported Single signup coupon into a checkout discount (%s)", async stage => {
+  const { workspaceId, projectId, programId } = await createWorkspaceProject(db.$client, `single-${stage}`);
+  const who = { ...actor(), workspaceId };
+  const scope = { projectId, programId };
+  const pending = stage === "pending";
+  const basis = "payable_amount";
+  const referee = { type: "discount", valueType: "percentage", value: 20, currency: "USD", minPurchaseAmount: 50, validityDays: 30 };
+  const referrer = { type: "cash", valueType: "fixed", value: 10, currency: "USD", ...(pending && { basis }) };
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  await db.insert(p.program).values({ projectId, id: programId, name: "Imported Single", templateId: "single-sided",
+    mode: "classic", status: pending ? "pending_approval" : "active", startDate: new Date("2024-01-01T00:00:00Z"),
+    config: { rewardConfig: { referrer, referee } } });
+  // B's signup "percentage" rule was executed as fixed, independently of the stored form value.
+  const coupon = { schemaVersion: 1, trigger: { event: "signup" }, participantType: "referee",
+    reward: { type: "discount", amount: 20, unit: "fixed", currency: "USD", minPurchaseAmount: 50, validityDays: 30 } };
+  const signupId = `${programId}-signup`;
+  await db.insert(p.rule).values([
+    { ...scope, id: signupId, name: "Signup", type: "referee_signup_discount", origin: "template",
+      isActive: !pending, priority: 90, config: coupon },
+    { ...scope, id: `${programId}-cash`, name: "Cash", type: "referrer_purchase_reward", origin: "template",
+      isActive: true, priority: 100, config: { schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer",
+        reward: { type: "cash", amount: 10, unit: "fixed", currency: "USD" } } },
+  ]);
+  const current = () => run(getPartnerProgram(who, scope));
+  let original = await current();
+  const approve = (draft: typeof original) => reviewEconomics(who, { ...scope,
+    revision: draft.revision, version: draft.version, termsFingerprint: draft.termsFingerprint,
+    reviewFingerprint: draft.reviewFingerprint, reviewedPeriod: draft.period, currency: "USD", basis,
+    calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true });
+  if (pending) expect(await outcome(approve(original))).toBe("conflict");
+  if (stage === "classic") {
+    expect(original.rewardConfig).not.toHaveProperty("referee");
+    await run(savePartnerProgram(who, { ...scope, revision: 1, cash: { valueType: "fixed", value: 11, currency: "USD" } }));
+    original = await current();
+    expect(original.rules.find(rule => rule.id === signupId)).toMatchObject({ isActive: true, config: coupon });
+  }
+  const conversion = { ...scope, revision: original.revision, serverTracking: true, basis };
+  if (!pending) expect(await outcome(savePartnerProgram(who, conversion))).toBe("conflict");
+  await run(savePartnerProgram(who, { ...conversion, excludedIds: pending ? [] : [signupId] }));
+  const draft = await current();
+  expect(draft.rewardConfig).not.toHaveProperty("referee");
+  expect(draft.rules.find(rule => rule.id === signupId)).toMatchObject({ isActive: false, config: coupon });
+  await run(approve(draft));
+  expect(await db.transaction(tx => approvedEconomics(tx, projectId, programId))).toMatchObject({
+    buyerDiscount: { kind: "none" }, validityDays: null, commission: { rules: [{ config: { reward: { type: "cash" } } }] },
+  });
+});
+
 it("a discount-only Double freezes an exact minimum, validity and empty commission; archived history keeps its slot", async () => {
   const who = actor();
   const projectId = world.p2.sandboxProjectId;
@@ -102,6 +151,7 @@ it("a discount-only Double freezes an exact minimum, validity and empty commissi
   const staged = await run(savePartnerProgram(who, { ...scope, revision, currency: "RUB", serverTracking: true,
     basis: null, discount: { valueType: "percentage", value: 12.345678, currency: "RUB", minPurchaseAmount: 12.34, validityDays: 5 } }));
   expect(staged.status).toBe("pending_approval");
+  expect(await run(savePartnerProgram(who, { ...scope, revision: staged.revision, serverTracking: true }))).toEqual(staged);
   const draft = await run(getPartnerProgram(who, scope));
   const reviewed = { ...scope, revision: draft.revision, version: draft.version, termsFingerprint: draft.termsFingerprint,
     reviewFingerprint: draft.reviewFingerprint, reviewedPeriod: draft.period, currency: "RUB", basis: null,
