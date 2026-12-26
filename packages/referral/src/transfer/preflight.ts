@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { DBType } from '@refref/coredb';
 
@@ -49,9 +49,26 @@ export function validateFiles(root: Root, files: Record<string, string>): Chain 
 
 export function extract(root: Root) {
   requireProof(Object.hasOwn(roots, root));
-  const base = fileURLToPath(new URL(`../../../../../inputs/${root}/`, import.meta.url));
   const paths = root === 'U' ? [] : ['packages/coredb/src/schema.ts', 'packages/coredb/drizzle.config.ts',
     root === 'B' ? 'docker-compose.yml' : 'infra/migrate.mjs'];
+  const cwd = new URL('../../../../', import.meta.url);
+  if (existsSync(new URL('.git', cwd))) {
+    // Use reviewed objects, not mutable checkout files or a sibling export.
+    const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], {
+      cwd, encoding: 'utf8', maxBuffer: 8 << 20,
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
+    });
+    const tree = git('ls-tree', '-r', roots[root].sha, '--', folder, ...paths);
+    requireProof(digest(tree) === roots[root].tree);
+    const files: Record<string, string> = {};
+    for (const row of tree.trimEnd().split('\n')) {
+      const [entry, path] = row.split('\t');
+      files[path!] = git('cat-file', 'blob', entry!.split(' ')[2]!);
+    }
+    return validateFiles(root, files);
+  }
+  // Git-free exports must still prove every file before any database read.
+  const base = fileURLToPath(new URL(`../../../../../inputs/${root}/`, import.meta.url));
   for (const dir of [folder, `${folder}/meta`]) {
     requireProof(realpathSync(base + dir) === base + dir);
     for (const name of readdirSync(base + dir)) {

@@ -2,7 +2,7 @@
 
 RefRef runs referral and loyalty programs for your product. Your backend sends RefRef its signups and purchases. RefRef decides which referral each one belongs to, earns the Rewards that your Program defines, and tells your product about them.
 
-This integration branch starts from the self-hosted **core edition**. Use an admitted build and disposable infrastructure. Do not install the original lock, reuse a live database or treat this branch as a released distribution.
+This integration branch starts from the self-hosted **core edition**. For source changes, use [local development](#local-development-with-pnpm) in the current repository. Verified exports and disposable infrastructure are for the private stack and release checks. Do not install the original lock, reuse a live database or treat this branch as a released distribution.
 
 [Website](https://refref.ai) · [Documentation](https://refref.ai/docs) · [Concepts](docs/concepts.md)
 
@@ -68,9 +68,9 @@ flowchart LR
 
 The API and core call the same services of [`packages/referral`](packages/referral), so each rule lives in one place. The API stores a fact and answers at once. The referral worker in core then decides attribution, earns Rewards, applies adjustments, and sends webhooks.
 
-## Local setup and isolated demo
+## Private stack and isolated demo
 
-Use the Node version from `.node-version` and the package manager pinned in `package.json`. Run the supply verifier **outside the checkout** against the exact export, signed `/admission` bundle, platform and offline store. A missing, stale or incomplete admission stops preparation. Do not use a network install, Corepack fallback or an unverified runtime.
+Use the Node version from `.node-version` and the package manager pinned in `package.json`. For the private stack and demo, run the supply verifier **outside the checkout** against the exact export, signed `/admission` bundle, platform and offline store. A missing, stale or incomplete admission stops preparation. Do not use a network install, Corepack fallback or an unverified runtime.
 
 Private and demo profiles have separate credentials and Compose projects. Run `node scripts/dev.mjs init` for private files under `../.local` (including `credentials.txt`); never expose this directory to a build or commit it. [PostgreSQL](packages/coredb/README.md) and [Core](apps/core/README.md) describe migrations, role separation and the mail file. Never use demo setup on a private installation.
 
@@ -130,12 +130,22 @@ The VM owns the isolated filter/sensor lease, and `/run/refref-private/<installa
 No billing network is needed for standalone use. On the isolated test engine, `node scripts/billing-network.mjs <bridge-id> [approved-container-id ...]` verifies the exact internal bridge and membership. Use only its successful result for `REFREF_BILLING_NETWORK`, recheck membership and enforce interface filtering outside the containers. Never attach a live network for tests. The `docker-compose.referrals.yml` overlay adds only the gateway. Port 8080 is internal: it forwards keyed JSON POSTs for `/tracking/v1/referrals/resolve` and `/tracking/v1/track/purchase`, with no path rewriting. This neither grants a key nor enables the partner domain by itself. Do not route billing traffic until the API, isolation and settlement checks pass.
 ## Local development with pnpm
 
-Keep the admitted export read-only in a dedicated directory with a private writable parent. Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` from that export on the isolated worker. Preparation creates `../prepared` from the exact signed inventory and refuses to replace an existing directory. Change into that working copy for the development commands below. Always invoke operator commands from the original export. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
+Work directly on `port/refref-core` in this repository. No second checkout, `/admission` mount, private runner or Docker daemon is required to edit or check sources. With Node 24 and the full local Git history of the fork and upstream, these checks need no package install or database:
 
-For local work, use a fresh, **admitted** checkout on a loopback-only worker and a new durable PG16 cluster. Run `initdb` and `pg_ctl` unprivileged in a fresh private directory. Listen on `127.0.0.1` with SCRAM and fsync enabled. Use a new database owned by a non-superuser migrator and a separate application role with schema usage and DML, not schema ownership. Set `umask 077`. Do not reuse a database, run the demo setup or mount a Docker socket.
+```bash
+node scripts/port-map.mjs --phase plan
+node docs/superpowers/tests/selfhost-contracts.mjs
+node --test scripts/transfer-{preflight,inputs,recovery,verify}.test.mjs
+```
 
-1. Start with an empty environment and disposable home, the verified tools, and no global `PORT`, `DATABASE_URL`, `PG*` or provider credentials. `node scripts/dev.mjs check-ports` must succeed before migrations. Stop on a conflict; never free a port by killing its owner.
-2. In the migration process **only**, set `DATABASE_URL` from the worker's private migration secret and run `pnpm db:migrate`. Return to the application role. Use `psql` with that role and a private password file to inspect `\dt public.*`. `db:generate` and `db:studio` are separate coredb maintenance commands; neither is needed for startup. Do not apply unregistered partner SQL.
+The first command checks the planned inventory, not release readiness. The second runs historical controls against the original B/F/U objects, not the current implementation. The transfer checks also read those pinned objects from Git; a Git-free runner uses its verified export instead.
+
+For workspace development use the pinned pnpm version and `pnpm install --ignore-scripts` in this directory. Review any lockfile changes. Do not reuse dependencies from the pre-port fork or run unreviewed install scripts. `pnpm dev` runs directly from the workspace; `pnpm dev:local` is the separate private-stack operator CLI. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
+
+For local application services, use a new durable PG16 cluster on loopback. Run `initdb` and `pg_ctl` unprivileged in a fresh private directory. Listen on `127.0.0.1` with SCRAM and fsync enabled. Use a new database owned by a non-superuser migrator and a separate application role with schema usage and DML, not schema ownership. Set `umask 077`. Do not reuse a database, run the demo setup or mount a Docker socket.
+
+1. Start with no inherited production settings or global `PORT`, `DATABASE_URL`, `PG*` or provider credentials. `node scripts/dev.mjs check-ports` must succeed before migrations. Stop on a conflict; never free a port by killing its owner.
+2. In the migration process **only**, set `DATABASE_URL` from the new local migration role and run `pnpm db:migrate`. Return to the application role. Use `psql` with that role and a private password file to inspect `\dt public.*`. `db:generate` and `db:studio` are separate coredb maintenance commands; neither is needed for startup. Do not apply unregistered partner SQL.
 3. Create `apps/{core,api,refer}/.env` individually, mode `0600`, with the application URL of this database and `HOST=127.0.0.1`. Core and API use the same new `BETTER_AUTH_SECRET`, `ENABLE_PASSWORD_AUTH=true`, `DISABLE_SIGN_UP=false` and the same public origins. Configure only the test SMTP/TLS receiver for Core. Do not put credentials in the repository root, an SPA, a `VITE_*` setting or a CLI option. Keep credentials stable across watch restarts.
 4. Use HTTP on localhost: Console `3000`, API `3001`, Refer `3002`, Core `3004`, Assets `3005`, Auth `3006`. Serve Assets on loopback. Keep the demo, website and private data out of this project.
 
@@ -157,6 +167,10 @@ pnpm -F @refref/auth-app preview
 ```
 
 Use `pnpm test:run` for units and `pnpm -F @refref/api test:watch` while editing the API. Database tests run only in the disposable runner, browser journeys in the isolated test profile. Stop your own processes and use `pg_ctl` on your own data directory only.
+
+### Private verification only
+
+Keep the admitted export read-only in a dedicated directory with a private writable parent. Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` from that export on the isolated worker. Preparation creates `../prepared` from the exact signed inventory and refuses to replace an existing directory. Change into that working copy for the private verification commands. Always invoke operator commands from the original export.
 
 `node scripts/dev.mjs audit` prints the admitted version count and reviewed advisory exceptions. `audit --prod` shows only packages reachable from non-dev and optional workspace dependencies (including peer-specific snapshots). Both verify the **entire** signed graph and toolchain first. The protected verifier must support the matching `--all` and `--prod` options. Neither command installs, updates or sends a package inventory.
 
