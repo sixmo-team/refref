@@ -34,6 +34,8 @@ export const projectPolicy = partner.table("project_policy", {
   customerKind: text("customer_kind", { enum: kinds }).notNull(),
   mixedEvidence: text("mixed_evidence"),
   customDefinitionIds: text("custom_definition_ids").array().notNull().default(sql`'{}'::text[]`),
+  // An old campaign may use a separately reviewed merchant domain.
+  landingOrigins: text("landing_origins").array().notNull().default(sql`'{}'::text[]`),
 }, (t) => [
   check("policy_customer_kind", sql`${t.customerKind} IN ('individual','group')`),
   check("policy_ingress", sql`(${t.ingress}='partner' AND ${t.mixedEvidence} IS NULL) OR

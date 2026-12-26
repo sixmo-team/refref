@@ -90,9 +90,9 @@ export function gatewayHosts(profile, html) {
   const classicAssets = (origin, direct) => ["widget", "attribution"]
     .map(name => assetRoute(name, origin, direct)).join("\n    ");
   const legacyRoutes = `${health("api", origins.partner, "/tracking")}
-    ${health("refer", origins.partner, "/r")}
+    location = /r/ ${proxy("refer/health", origins.partner, "none", "if ($request_method != GET) { return 405; }")}
     location /tracking/ ${proxy("api", origins.partner, "api", "if ($double_auth) { return 400; }")}
-    location /r/ ${proxy("refer", origins.partner, "none")}
+    location /r/ ${proxy("refer", origins.partner, "none", "if ($request_method != GET) { return 405; } rewrite ^(.*)$ $1? break;")}
     ${classicAssets(origins.partner, false)}
     location ~ ^/participant-portal(?:/|$) { return 308 ${origins.app}$request_uri; }
     ${reject}`;

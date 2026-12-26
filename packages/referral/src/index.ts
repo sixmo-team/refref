@@ -126,4 +126,5 @@ export {
 } from "./console.js";
 
 export { projectBrandColumns } from "./project-brand.js";
+export { partnerLanding } from "./partner/links.js";
 export { duplicateProgram } from "./program-duplicate.js";

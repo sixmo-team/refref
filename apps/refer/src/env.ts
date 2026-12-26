@@ -36,7 +36,7 @@ export function parseEnv(source: NodeJS.ProcessEnv): ReferEnv {
   const result = envSchema.safeParse(values);
   if (result.success) {
     const { NODE_ENV, PARTNER_ORIGIN: partner, REFERRAL_HOST_URL: native } = result.data;
-    if (partner && (!native || native === partner || (NODE_ENV === "production" &&
+    if (partner && (!native || new URL(native).host === new URL(partner).host || (NODE_ENV === "production" &&
         (!partner.startsWith("https://") || !native.startsWith("https://")))))
       throw new Error("PARTNER_ORIGIN requires a distinct REFERRAL_HOST_URL");
     return result.data;

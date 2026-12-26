@@ -12,6 +12,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import healthRoutes from "./routes/health.js";
 import referralRedirectRoutes from "./routes/r.js";
+import partnerRedirects from "./routes/partner.js";
 import type { ReferEnv } from "./env.js";
 
 export async function buildApp(options: {
@@ -65,7 +66,12 @@ export async function buildApp(options: {
   await app.register(healthRoutes);
 
   // Register referral redirect routes (/:code and /:projectSlug/:slug)
-  await app.register(referralRedirectRoutes);
+  if (env.PARTNER_ORIGIN && env.REFERRAL_HOST_URL) {
+    await app.register(partnerRedirects, { host: new URL(env.PARTNER_ORIGIN).host });
+    await app.register(referralRedirectRoutes, { host: new URL(env.REFERRAL_HOST_URL).host });
+  } else {
+    await app.register(referralRedirectRoutes);
+  }
 
   return app;
 }

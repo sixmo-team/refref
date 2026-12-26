@@ -17,6 +17,7 @@ describe("redirect service environment", () => {
     const env = { DATABASE_URL: databaseUrl, NODE_ENV: "production", PARTNER_ORIGIN: "https://partner.test" };
     expect(() => parseEnv(env)).toThrow("REFERRAL_HOST_URL");
     expect(() => parseEnv({ ...env, REFERRAL_HOST_URL: env.PARTNER_ORIGIN })).toThrow("REFERRAL_HOST_URL");
+    expect(() => parseEnv({ ...env, NODE_ENV: "test", REFERRAL_HOST_URL: "http://partner.test" })).toThrow("REFERRAL_HOST_URL");
     expect(parseEnv({ ...env, REFERRAL_HOST_URL: "https://native.test" }).PARTNER_ORIGIN).toBe(env.PARTNER_ORIGIN);
   });
   it("applies the defaults to a valid environment", () => {

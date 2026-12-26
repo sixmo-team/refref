@@ -6,7 +6,8 @@ import { arrivalDestination, createTouch } from "@refref/referral";
 import { Effect } from "effect";
 import { sendV1Error, sendV1ReferralError } from "@refref/utils";
 
-export default async function referralRedirectRoutes(fastify: FastifyInstance) {
+export default async function referralRedirectRoutes(fastify: FastifyInstance, options: { host?: string }) {
+  const route = options.host ? { constraints: { host: options.host } } : {};
   /**
    * The arrival of a code, or of a vanity link of it (`link`). The page is
    * the deep link `?to=`, then the link's destination, then the Program
@@ -92,6 +93,7 @@ export default async function referralRedirectRoutes(fastify: FastifyInstance) {
   /** `/<code>`: the share link of a referral code. */
   fastify.get<{ Params: { code: string } }>(
     "/:code",
+    route,
     async (request, reply) => {
       const code = await request.db.query.referralCode.findFirst({
         where: (row, { eq }) => eq(row.code, request.params.code),
@@ -102,6 +104,7 @@ export default async function referralRedirectRoutes(fastify: FastifyInstance) {
   /** `/<project-slug>/<link-slug>`: a vanity link of a Project. */
   fastify.get<{ Params: { projectSlug: string; slug: string } }>(
     "/:projectSlug/:slug",
+    route,
     async (request, reply) => {
       const project = await request.db.query.project.findFirst({
         where: (row, { eq }) => eq(row.slug, request.params.projectSlug),
