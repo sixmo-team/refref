@@ -16,28 +16,38 @@ afterEach(async () => {
   await app?.close();
 });
 
-async function logOf(failure: () => never, url = "/fail") {
+async function logOf(failure?: () => never) {
   const lines: string[] = [];
   app = Fastify({
     ...errorServerOptions,
-    logger: { ...loggerOptions("info"), stream: { write: (line) => lines.push(line) } },
+    logger: { ...loggerOptions("trace"), stream: { write: (line) => lines.push(line) } },
   });
   await app.register(errorsPlugin);
-  app.get("/fail", () => failure());
+  if (failure) app.get("/fail/:key", failure);
   app.post(
     "/body",
     { schema: { body: { type: "object", required: ["name"] } } },
     () => ({ ok: true }),
   );
-  await app.inject(
-    url === "/body"
-      ? { method: "POST", url, payload: {} }
-      : { method: "GET", url },
+  const headers = {
+    cookie: "sid=canary-cookie",
+    authorization: "Bearer canary-header",
+    "request-id": "canary-request-id",
+  };
+  const missing = await app.inject({
+    method: "GET", url: "/canary-unknown?token=canary-query", headers,
+  });
+  expect(missing.statusCode).toBe(404);
+  const response = await app.inject(
+    failure
+      ? { method: "GET", url: "/fail/canary-path?token=canary-query", headers }
+      : { method: "POST", url: "/body", headers, payload: { value: "canary-body" } },
   );
-  const line = lines
-    .map((text) => JSON.parse(text) as unknown)
-    .find((entry) => logLine.safeParse(entry).success);
-  return { line: logLine.parse(line), text: lines.join("") };
+  const entries = lines.map((text) => JSON.parse(text) as unknown);
+  const line = entries.find((entry) => logLine.safeParse(entry).success);
+  const text = lines.join("");
+  expect(text).not.toMatch(/canary-|token=|whsec_|private@example\.test/);
+  return { line: logLine.parse(line), text, entries, response };
 }
 
 describe("error log", () => {
@@ -89,10 +99,29 @@ describe("error log", () => {
     expect(line.err).not.toHaveProperty("params");
   });
 
+  it("logs only the route template and safe diagnostics of a nested connection error", async () => {
+    const { line, entries, response } = await logOf(() => {
+      try {
+        new URL("https://canary-host:99999/?token=canary-url");
+      } catch (cause) {
+        throw new Error("whsec_canary-upstream", { cause });
+      }
+      throw new Error("Expected an invalid URL");
+    });
+    expect(response.statusCode).toBe(500);
+    expect(response.body).not.toMatch(/canary-|token=|whsec_/);
+    expect(entries).toContainEqual(
+      expect.objectContaining({ req: { method: "GET", route: "/fail/:key" } }),
+    );
+    expect(line.err).toEqual({
+      type: "Error", cause: { type: "TypeError", code: "ERR_INVALID_URL" },
+    });
+  });
+
   it("logs a refused request under err at the info level", async () => {
-    const { line } = await logOf(() => {
-      throw new Error("unused");
-    }, "/body");
+    const { line, response } = await logOf();
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
     expect(line).toMatchObject({
       level: 30,
       msg: "Request refused",
