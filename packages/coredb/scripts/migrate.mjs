@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const registrations = {
   drizzle: ["0000_baseline", "0001_guards"],
-  "partner-drizzle": ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement"],
+  "partner-drizzle": ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement", "0005_wallet_exposure"],
 };
 export const migrationChains = Object.freeze(Object.keys(registrations).map(folder => Object.freeze({
   migrationsFolder: fileURLToPath(new URL(`../${folder}`, import.meta.url)),
@@ -123,6 +123,7 @@ export function assertIndexDefinitions(expected, actual) {
 function expectedObjects(files, count, tables, objects, indexes, partnerKeys) {
   if (!count) return;
   let commissionNet;
+  const functions = new Map();
   for (const [table, model] of Object.entries(tables)) {
     for (const column of Object.values(model.columns)) {
       const type = column.type === "timestamp" ? "timestamp without time zone" : column.type;
@@ -160,8 +161,10 @@ function expectedObjects(files, count, tables, objects, indexes, partnerKeys) {
         commissionNet = query;
         objects.push("v:partner.commission_net", "rule:partner.commission_net:_RETURN:1:O:1");
       }
-      for (const [, name, lang, options, body] of statement.matchAll(/^CREATE FUNCTION ([\w.]+)\([^]*?\s+LANGUAGE (\w+)(.*?) AS \$\$([^]*?)\$\$;/gm)) {
-        objects.push(`fn:${qualified(name)}:${lang}:${Number(options.includes("SECURITY DEFINER"))}:${options.includes("STABLE") ? "s" : "v"}:${options.includes("SET search_path") ? "search_path=pg_catalog, pg_temp" : ""}:${body}`);
+      for (const [, replace, name, lang, options, body] of statement.matchAll(/^CREATE (OR REPLACE )?FUNCTION ([\w.]+)\([^]*?\s+LANGUAGE (\w+)(.*?) AS \$\$([^]*?)\$\$;/gm)) {
+        const key = qualified(name);
+        lineage(functions.has(key) === !!replace);
+        functions.set(key, `fn:${key}:${lang}:${Number(options.includes("SECURITY DEFINER"))}:${options.includes("STABLE") ? "s" : "v"}:${options.includes("SET search_path") ? "search_path=pg_catalog, pg_temp" : ""}:${body}`);
       }
       for (const [, name, when, events, table, clauses, fn] of statement.matchAll(/^CREATE (?:CONSTRAINT )?TRIGGER (\w+)\s+(BEFORE|AFTER)\s+([^;]*?)\s+ON\s+([\w.]+)\s+([^;]*?)EXECUTE FUNCTION ([\w.]+)\(/gm)) {
         const type = 1 | (when === "BEFORE" ? 2 : 0) | (events.includes("INSERT") ? 4 : 0) |
@@ -171,12 +174,14 @@ function expectedObjects(files, count, tables, objects, indexes, partnerKeys) {
       }
     }
   }
+  objects.push(...functions.values());
   return commissionNet;
 }
 
 function migrationState(chains, rows, catalog, complete) {
   const pending = [];
   let commissionNet;
+  const functions = new Map();
   const expected = [];
   const indexes = [];
   const upstream = rows[0]?.length ?? 0;

@@ -62,7 +62,7 @@ test("privateDbBoundary: reject foreign lineage, serialize first migration, repl
   const extension = new URL("../packages/coredb/partner-drizzle/", import.meta.url);
   const partnerEntries = JSON.parse(readFileSync(new URL("meta/_journal.json", extension))).entries;
   const partnerJournal = "SELECT hash, created_at FROM drizzle.partner_migrations ORDER BY id;";
-  assert.deepEqual(partnerEntries.map(row => row.tag), ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement"]);
+  assert.deepEqual(partnerEntries.map(row => row.tag), ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement", "0005_wallet_exposure"]);
   assert.deepEqual(admin(partnerJournal).split("\n"), partnerEntries.map(({ tag, when }) =>
     `${createHash("sha256").update(readFileSync(new URL(`${tag}.sql`, extension))).digest("hex")}|${when}`));
   assert.equal(app(`SELECT has_table_privilege('partner.console_admission','INSERT') AND

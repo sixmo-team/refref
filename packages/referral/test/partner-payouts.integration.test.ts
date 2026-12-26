@@ -148,7 +148,14 @@ it("postPaymentDebt: a late proof survives a refund, with separate program expos
     id: "extra", currency: "RUB", amountMinor: 1n });
   const next = { ...request, projectId, amountMinor: "1", idempotencyKey: "next" };
   await expect(db.transaction(tx => requestPayout(tx, userId, next))).rejects.toMatchObject({ code: "conflict" });
+  const decide = (status: "rejected" | "approved") => db.transaction(tx =>
+    decideCommission(tx, admin, { projectId, id: commissionId, status }));
+  await decide("rejected");
+  expect(await statement()).toMatchObject({ availableMinor: 1n, setoffHold: true });
+  await expect(db.transaction(tx => requestPayout(tx, userId, next))).rejects.toMatchObject({ code: "conflict" });
   await run(adjustPartnerPurchase(f.adjuster, { ...f.restore, amountMinor: "1000", reversesExternalOperationId: debit.externalOperationId }));
+  expect(await statement()).toMatchObject({ availableMinor: 1n, setoffHold: false });
+  await decide("approved");
   expect(await statement()).toMatchObject({ availableMinor: 101n, setoffHold: false });
   const reserved = await db.transaction(tx => requestPayout(tx, userId, next));
   await run(adjustPartnerPurchase(f.adjuster, { ...f.other, amountMinor: "1001" }));

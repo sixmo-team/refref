@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as runner from "../packages/coredb/scripts/migrate.mjs";
 
-const tags = ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement"];
+const tags = ["0000_partner", "0001_partner_guards", "0002_console_admission", "0003_offer", "0004_settlement", "0005_wallet_exposure"];
 const entries = tags.map((tag, idx) => ({ tag, idx, version: "7", when: idx + 1, breakpoints: true }));
 const journal = { version: "7", dialect: "postgresql", entries };
 
