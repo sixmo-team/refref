@@ -30,11 +30,24 @@ export function authAppHref(to: string, search: string, config: ReturnOrigins, a
   return `${url.pathname}?${new URLSearchParams({ redirectTo: target })}`;
 }
 
+/** Check inbound form searches before a plugin gets a chance to use them. */
+export function formReturn(
+  location: { pathname: string; searchStr: string; hash: string }, config: ReturnOrigins, auth: string,
+) {
+  const query = new URLSearchParams(location.searchStr);
+  const values = query.getAll("redirectTo");
+  const checked = values.length === 1 ? checkedCallback(values[0], config, auth) : undefined;
+  const redirectTo = checked && new URL(checked).origin === auth ? checked.slice(auth.length) : checked;
+  const clean = !location.hash && (!query.size || (query.size === 1 && values[0] === redirectTo && !!redirectTo));
+  const path = location.pathname;
+  const replace = clean ? undefined : redirectTo ? `${path}?${new URLSearchParams({ redirectTo })}` : path;
+  return { checked, redirectTo, replace };
+}
 /** Consume an old query hint or new mail fragment once, before the router starts. */
 export function takeEmailHint(location: Pick<Location, "href">, history: Pick<History, "state" | "replaceState">) {
   const url = new URL(location.href);
   const invite = /^\/accept-invitation\/[\w-]{1,200}$/.test(url.pathname);
-  if (!invite && !/^\/sign-(?:in|up)\/?$/.test(url.pathname)) return {};
+  if (!invite && !/^\/(?:sign-in|sign-up|check-email)\/?$/.test(url.pathname)) return {};
   const hash = new URLSearchParams(url.hash.slice(1));
   const hints = [...url.searchParams.getAll("email"), ...hash.getAll("email")];
   if (!hints.length) return {};

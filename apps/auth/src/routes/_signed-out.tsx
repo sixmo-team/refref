@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { authClient } from "../lib/auth-client";
-import { checkedCallback } from "@refref/types";
+import { formReturn } from "../lib/redirect-to";
 
 /** The sign-in pages of a sign-in method that the build can turn off. */
 const requiredMethod: Partial<Record<string, "password">> = {
@@ -22,10 +22,8 @@ export const Route = createFileRoute("/_signed-out")({
       typeof search.redirectTo === "string" ? search.redirectTo : undefined,
     email: typeof search.email === "string" ? search.email : undefined,
   }),
-  beforeLoad: async ({ context, location, search }) => {
-    const auth = window.location.origin;
-    const checked = checkedCallback(search.redirectTo, context.config, auth);
-    const redirectTo = checked && new URL(checked).origin === auth ? checked.slice(auth.length) : checked;
+  beforeLoad: async ({ context, location }) => {
+    const { checked, redirectTo, replace } = formReturn(location, context.config, window.location.origin);
     const method = requiredMethod[location.pathname.replace(/\/$/, "")];
     if (method && (!context.config.signInMethods[method] ||
       (location.pathname.replace(/\/$/, "") === "/sign-up" && !context.config.signInMethods.signUp)))
@@ -35,11 +33,7 @@ export const Route = createFileRoute("/_signed-out")({
         replace: true,
         throw: true,
       });
-    if (search.redirectTo && search.redirectTo !== redirectTo) {
-      const safe = new URL(location.pathname, auth);
-      if (redirectTo) safe.searchParams.set("redirectTo", redirectTo);
-      redirect({ href: safe.href, replace: true, throw: true });
-    }
+    if (replace) redirect({ href: replace, replace: true, throw: true });
     const { data } = await authClient.getSession();
     if (data)
       redirect({

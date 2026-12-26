@@ -71,7 +71,7 @@ describe("search of the sign-in and sign-up pages", () => {
             config: { appURL: "https://app.example.test", trustedOrigins: ["https://app.example.test"],
               signInMethods: { password: false } },
           },
-          location: { pathname: "/sign-up" },
+          location: { pathname: "/sign-up", searchStr: `?${new URLSearchParams(search)}`, hash: "" },
           search,
         } as never);
       })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { callbackPath, callbackRedirectTo } from "@refref/types";
-import { authAppHref, safeRedirectTo, takeEmailHint, verifiedCallback } from "./redirect-to";
+import { authAppHref, formReturn, safeRedirectTo, takeEmailHint, verifiedCallback } from "./redirect-to";
 
 const app = "https://app.example.test";
 const authApp = "https://auth.example.test";
@@ -171,6 +171,18 @@ describe("email verification pages", () => {
     expect(href("/callback", "?redirectTo=%2Faccept-invitation%2Finv_1")).toBe("/accept-invitation/inv_1");
   });
 
+  it("normalizes form returns once without losing nested Console filters", () => {
+    const next = `${app}/orders?tab=pending#view`;
+    const clean = `?${new URLSearchParams({ redirectTo: next })}`;
+    for (const pathname of ["/sign-in", "/sign-up", "/check-email"]) {
+      const read = (searchStr: string, hash = "") => formReturn({ pathname, searchStr, hash }, config, authApp);
+      expect(read(clean)).toEqual({ checked: next, redirectTo: next, replace: undefined });
+      expect(read(clean, "token=secret").replace).toBe(pathname + clean);
+      expect(read(clean + "&email=a%40b.test").replace).toBe(pathname + clean);
+      for (const bad of ["?redirectTo=", "?token=secret", "?redirectTo=//other.test", clean + "&redirectTo=duplicate"])
+        expect(read(bad)).toEqual({ checked: undefined, redirectTo: undefined, replace: pathname });
+    }
+  });
   it("consumes old query and new fragment hints once, bound to the invitation", () => {
     for (const hint of ["?email=ada%40example.test", "#email=ada%40example.test"]) {
       const path = "/accept-invitation/inv_1";

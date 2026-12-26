@@ -8,7 +8,7 @@ import {
   useCooldown,
   verificationMailCooldown,
 } from "@refref/ui/hooks/use-cooldown";
-import { Link } from "@tanstack/react-router";
+import { getRouteApi, Link, useLocation } from "@tanstack/react-router";
 import {
   newPasswordPlaceholder,
   passwordLength,
@@ -16,8 +16,11 @@ import {
 } from "@refref/ui/lib/auth-ui";
 import type { AuthAppConfig } from "@refref/types";
 import { PageCard, signInFailedMessage } from "./auth-card";
-import { authClient } from "../lib/auth-client";
+import { authClient, emailCallbackURL } from "../lib/auth-client";
 import { pageErrorMessage } from "../lib/localization";
+import { MagicLink } from "./magic-link";
+
+const invitation = getRouteApi("/accept-invitation/$invitationId");
 
 /**
  * Sign-in and sign-up on the invitation page. Better Auth accepts an
@@ -51,26 +54,28 @@ export function InvitationSignIn({
   const { left: wait, start: startCooldown } = useCooldown(
     verificationMailCooldown,
   );
-  // Absolute on the auth app: Better Auth resolves a relative callback URL
-  // against core. Without the error of an earlier try.
-  const url = new URL(window.location.href);
-  url.searchParams.delete("error");
-  url.searchParams.delete("error_description");
-  const callbackURL = url.href;
+  const { config } = invitation.useRouteContext();
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const callbackURL = emailCallbackURL(pathname, config);
 
   async function run(
     action: () => Promise<{
-      error: { message?: string; code?: string } | null;
+      error: { code?: string; status?: number } | null;
     }>,
   ) {
     setPending(true);
     setError(undefined);
-    const { error } = await action();
-    setPending(false);
-    // Core sent the verification mail again.
-    if (error?.code === "EMAIL_NOT_VERIFIED") showLinkSent();
-    else if (error) setError(pageErrorMessage(error));
-    return !error;
+    try {
+      const { error } = await action();
+      if (error?.code === "EMAIL_NOT_VERIFIED") showLinkSent();
+      else if (error) setError(pageErrorMessage({ code: error.code, status: error.status }));
+      return !error;
+    } catch {
+      setError("Could not reach RefRef. Check your connection and try again.");
+      return false;
+    } finally {
+      setPending(false);
+    }
   }
 
   function showLinkSent() {
@@ -86,7 +91,7 @@ export function InvitationSignIn({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (mode === "sign-in") {
-      if (await run(() => authClient.signIn.email({ email, password })))
+      if (await run(() => authClient.signIn.email({ email, password, callbackURL })))
         await onSignedIn();
       return;
     }
@@ -103,7 +108,7 @@ export function InvitationSignIn({
     return (
       <PageCard
         title="Check your email"
-        description={`We sent a link to ${email}. It confirms the address and opens this invitation again.`}
+        description="Open the verification link in your inbox to return to this invitation."
       >
         <FieldError className="text-center">{error}</FieldError>
         <Button
@@ -131,21 +136,23 @@ export function InvitationSignIn({
     <PageCard
       title="Accept your invitation"
       description={
-        invitedEmail
-          ? `Sign in or create an account with ${invitedEmail} to accept the invitation.`
-          : "Sign in or create an account with the invited email to accept the invitation."
+        `${signInMethods.signUp ? "Sign in or create an account" : "Sign in"} with ${invitedEmail ?? "the invited email"} to accept the invitation.`
       }
     >
-      <div className="grid gap-2">
-        <Label htmlFor="email">Email</Label>
-        <Input
-          id="email"
-          type="email"
-          value={email}
-          readOnly={invitedEmail !== undefined}
-          onChange={(event) => setEmail(event.target.value)}
-        />
-      </div>
+      {signInMethods.password && (
+        <div className="grid gap-2">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            maxLength={254}
+            value={email}
+            readOnly={invitedEmail !== undefined}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </div>
+      )}
       {signInMethods.password && (
         <form className="grid gap-4" onSubmit={(event) => void submit(event)}>
           {mode === "sign-up" && (
@@ -165,6 +172,7 @@ export function InvitationSignIn({
               {mode === "sign-in" && (
                 <Link
                   to="/forgot-password"
+                  search={{ redirectTo: new URL(callbackURL).pathname }}
                   className="text-muted-foreground text-sm hover:underline"
                 >
                   Forgot password?
@@ -194,26 +202,37 @@ export function InvitationSignIn({
             {pending && <Spinner />}
             {mode === "sign-in" ? "Sign in" : "Create account"}
           </Button>
-          <Button
-            type="button"
-            variant="link"
-            onClick={() => {
-              setError(undefined);
-              setMode(mode === "sign-in" ? "sign-up" : "sign-in");
-            }}
-          >
-            {mode === "sign-in"
-              ? "No account yet? Create one"
-              : "Have an account? Sign in"}
-          </Button>
+          {signInMethods.signUp && (
+            <Button
+              type="button"
+              variant="link"
+              onClick={() => {
+                setError(undefined);
+                setMode(mode === "sign-in" ? "sign-up" : "sign-in");
+              }}
+            >
+              {mode === "sign-in"
+                ? "No account yet? Create one"
+                : "Have an account? Sign in"}
+            </Button>
+          )}
         </form>
       )}
-      {signInMethods.password && (
+      {signInMethods.magicLink && mode === "sign-in" && (
+        <MagicLink
+          callbackURL={callbackURL}
+          sharedEmail={signInMethods.password ? email : undefined}
+          defaultEmail={invitedEmail}
+          readOnly={invitedEmail !== undefined}
+          disabled={pending}
+        />
+      )}
+      {(signInMethods.password || signInMethods.magicLink) && signInMethods.google && (
         <FieldSeparator className="[&_[data-slot=field-separator-content]]:bg-card">
           or
         </FieldSeparator>
       )}
-      {socialSignInProviders.map(
+      {signInMethods.google && socialSignInProviders.map(
         ({ provider, name: providerName, icon: Icon }) => (
           <Button
             key={provider}

@@ -3,7 +3,7 @@ import { getRouteApi } from "@tanstack/react-router";
 import { ForgotPassword } from "@refref/ui/components/auth/forgot-password";
 import { ResetLinkSent } from "@refref/ui/components/auth/reset-link-sent";
 import { ResetPassword } from "@refref/ui/components/auth/reset-password";
-import { SignIn } from "@refref/ui/components/auth/sign-in";
+import { SignIn, type SignInProps } from "@refref/ui/components/auth/sign-in";
 import { SignUp } from "@refref/ui/components/auth/sign-up";
 import {
   Card,
@@ -15,6 +15,9 @@ import {
 import { cn } from "@refref/ui/lib/utils";
 import { newPasswordPlaceholder } from "@refref/ui/lib/auth-ui";
 import { prefilledEmail } from "../lib/prefill-email";
+import { resetReturn } from "@refref/types";
+import { emailCallbackURL } from "../lib/auth-client";
+import { MagicLink } from "./magic-link";
 
 /** The RefRef logo above each card, as on the sign-in page of the Console. */
 function Logo() {
@@ -35,6 +38,9 @@ const views: Record<
     className?: string;
     cardHeader?: ReactNode;
     defaultEmail?: string;
+    allowSignUp?: boolean;
+    renderMagicLink?: SignInProps["renderMagicLink"];
+    resetRedirect?: string;
   }>
 > = {
   SIGN_IN: SignIn,
@@ -88,10 +94,16 @@ const cardClassName = "w-full border px-2 py-6 shadow-lg sm:p-8";
 export function AuthCard({
   view,
   defaultEmail,
+  allowSignUp,
+  magicLinkURL,
+  resetRedirect,
 }: {
   view: AuthCardView;
   /** The first value of the email field of sign-in and sign-up. */
   defaultEmail?: string;
+  allowSignUp?: boolean;
+  magicLinkURL?: string;
+  resetRedirect?: string;
 }) {
   const heading = viewHeadings[view];
   usePageTitle(heading.title);
@@ -100,6 +112,16 @@ export function AuthCard({
     <View
       className={cn(cardClassName, "max-w-md")}
       defaultEmail={defaultEmail}
+      allowSignUp={allowSignUp}
+      renderMagicLink={magicLinkURL ? (email, disabled) => (
+        <MagicLink
+          callbackURL={magicLinkURL}
+          sharedEmail={email}
+          defaultEmail={defaultEmail}
+          disabled={disabled}
+        />
+      ) : undefined}
+      resetRedirect={resetRedirect}
       cardHeader={
         <div className="mb-2 text-center">
           <Logo />
@@ -125,8 +147,21 @@ const signedOut = getRouteApi("/_signed-out");
  * in the `email` of the page.
  */
 export function SignedOutCard({ view }: { view: AuthCardView }) {
-  const { email } = signedOut.useSearch();
-  return <AuthCard view={view} defaultEmail={prefilledEmail(email)} />;
+  const { email, redirectTo } = signedOut.useSearch();
+  const { config, emailHint } = signedOut.useRouteContext();
+  return (
+    <AuthCard
+      view={view}
+      defaultEmail={prefilledEmail(email ?? emailHint)}
+      allowSignUp={config.signInMethods.signUp}
+      magicLinkURL={view === "SIGN_IN" && config.signInMethods.magicLink
+        ? emailCallbackURL(redirectTo, config)
+        : undefined}
+      resetRedirect={view === "FORGOT_PASSWORD"
+        ? resetReturn(redirectTo, config, window.location.origin)
+        : undefined}
+    />
+  );
 }
 
 /** The message for an error that core sends back after a sign-in. */
