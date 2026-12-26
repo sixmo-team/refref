@@ -5,10 +5,10 @@ import {
 } from "@refref/api-contracts/v1";
 import { and, eq } from "drizzle-orm";
 import { lockPartyByRef } from "./participants.js";
+import { nativeFinancialSource } from "./partner/scope.js";
 import { serverNow } from "./programs.js";
 import { wakeParticipant } from "./queue.js";
 import {
-  apiSource,
   fail,
   fingerprint,
   operation,
@@ -29,7 +29,7 @@ export const submitPaidHistory = (principal: Principal, input: unknown) =>
         tx,
         principal,
         body,
-        await apiSource(tx, body.projectId),
+        await nativeFinancialSource(tx, body.projectId, body.participant),
       ),
   );
 

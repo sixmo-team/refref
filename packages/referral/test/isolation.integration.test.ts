@@ -1,8 +1,10 @@
+import { createRequire } from "node:module";
 import { schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { Effect } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import {
   createTenantWorld,
@@ -13,6 +15,9 @@ import {
 } from "../../coredb/test/tenant-world.js";
 import * as consoleModule from "../src/console.js";
 import * as referral from "../src/index.js";
+import { lockProgramParticipant } from "../src/participants.js";
+import { participantRefCode } from "../src/programs.js";
+import { transaction } from "../src/service.js";
 import {
   createBenefitRule,
   createReferralCode,
@@ -75,6 +80,9 @@ import {
   type ReferralError,
 } from "../src/index.js";
 import {
+  accepted,
+  later,
+  processed,
   refundInput,
   seedTenantFacts,
   type TenantProjectFacts,
@@ -97,14 +105,17 @@ afterAll(async () => {
   await cluster?.close();
 });
 
-function outcome(operation: Effect.Effect<unknown, ReferralError, Database>) {
+function outcome(
+  operation: Effect.Effect<unknown, ReferralError, Database>,
+  database = db,
+) {
   return Effect.runPromise(
     operation.pipe(
       Effect.match({
         onFailure: (error) => ({ ok: false, code: error.code }),
         onSuccess: (value) => ({ ok: true, value }),
       }),
-      Effect.provideService(Database, db),
+      Effect.provideService(Database, database),
     ),
   );
 }
@@ -179,6 +190,19 @@ const refund = (own: Ids) =>
 
 // An intake body names no source namespace, so an intake row
 // has no foreign-ID case.
+const isolatedTransport = {
+  allowPrivateTargets: false,
+  allowedOrigins: new Set([
+    "https://isolation.example.com",
+    "https://scoped.example.test",
+    "https://role.example.test",
+    "https://p1.example.com",
+    "https://p2.example.com",
+    "https://p3.example.com",
+  ]),
+  resolve: vi.fn(async () => ["93.184.216.34"]),
+  send: vi.fn(async () => 204),
+};
 const rows: Row[] = [
   {
     name: "intakeEvent (signup)",
@@ -550,9 +574,7 @@ const rows: Row[] = [
   {
     name: "subscribeWebhookEndpoint",
     run: (principal, input) =>
-      subscribeWebhookEndpoint(principal, input, {
-        allowPrivateTargets: false,
-      }),
+      subscribeWebhookEndpoint(principal, input, isolatedTransport),
     covers: subscribeWebhookEndpoint,
     input: (own) => ({
       projectId: own.projectId,
@@ -562,7 +584,7 @@ const rows: Row[] = [
   {
     name: "createWebhookEndpoint",
     run: (principal, input) =>
-      createWebhookEndpoint(principal, input, { allowPrivateTargets: false }),
+      createWebhookEndpoint(principal, input, isolatedTransport),
     covers: createWebhookEndpoint,
     input: (own) => ({
       projectId: own.projectId,
@@ -585,7 +607,7 @@ const rows: Row[] = [
     name: "updateWebhookEndpoint",
     id: "endpointId",
     run: (principal, input) =>
-      updateWebhookEndpoint(principal, input, { allowPrivateTargets: false }),
+      updateWebhookEndpoint(principal, input, isolatedTransport),
     covers: updateWebhookEndpoint,
     input: (own, other) => ({
       projectId: own.projectId,
@@ -598,7 +620,7 @@ const rows: Row[] = [
     name: "sendWebhookTest",
     id: "endpointId",
     run: (principal, input) =>
-      sendWebhookTest(principal, input, { allowPrivateTargets: false }),
+      sendWebhookTest(principal, input, isolatedTransport),
     covers: sendWebhookTest,
     input: (own, other) => ({
       projectId: own.projectId,
@@ -771,6 +793,7 @@ describe("Workspace and Project isolation of shared services", () => {
         // A worker pass over every Project's due deliveries; it takes the
         // database, not a principal (custom-rewards.integration.test.ts).
         value !== referral.processWebhookBatch &&
+        value !== referral.webhookTransportFromEnv &&
         // knownFailure maps an error and reads nothing; runTransaction runs
         // the work of its caller, which scopes it.
         value !== referral.knownFailure &&
@@ -793,6 +816,9 @@ describe("Workspace and Project isolation of shared services", () => {
       new Set([
         ...rows.map((row) => row.covers ?? row.run),
         ...management,
+        // Scoped in the caller's transaction; exercised against both
+        // catalogs and foreign Project/Workspace IDs below.
+        referral.requirePartnerScope,
         // Cross-Project and cross-Workspace checks:
         // recorded-referrals.integration.test.ts.
         referral.recordReferral,
@@ -830,6 +856,8 @@ describe("Workspace and Project isolation of shared services", () => {
           ),
         ),
       ).toEqual({ ok: false, code });
+      expect(isolatedTransport.resolve).not.toHaveBeenCalled();
+      expect(isolatedTransport.send).not.toHaveBeenCalled();
       expect(await tableChecksums(sql)).toEqual(before);
     },
   );
@@ -846,8 +874,227 @@ describe("Workspace and Project isolation of shared services", () => {
       expect(result).not.toEqual({ ok: false, code: "not_found" });
       // A batch records a failed item and continues, so it does not fail.
       expect(result).not.toHaveProperty("value.failures.0");
+      if (row.covers === sendWebhookTest) {
+        expect(isolatedTransport.resolve).toHaveBeenCalledTimes(1);
+        expect(isolatedTransport.send).toHaveBeenCalledTimes(1);
+      }
     },
   );
+});
+
+describe("financial ingress", () => {
+  const purchase = (
+    projectId: string,
+    externalId: string,
+    externalResourceId: string,
+  ) => ({
+    type: "purchase",
+    projectId,
+    participant: { kind: "individual", externalId },
+    purchase: {
+      resourceType: "order",
+      externalResourceId,
+      paidAt: occurredAt,
+      currency: "USD",
+      currencyExponent: 2,
+      paidAmountMinor: "1000",
+      taxMinor: "0",
+      commissionableAmountMinor: "1000",
+    },
+  });
+
+  it("preserves native purchase, history and adjustment intake before and after the extension", async () => {
+    const { migrationChains } = createRequire(import.meta.url)(
+      "../../coredb/scripts/migrate.mjs",
+    ) as { migrationChains: Parameters<typeof migrate>[1][] };
+    const [native] = migrationChains;
+    if (!native) throw new Error("Missing native migration chain");
+    await cluster!.createDatabase("native");
+    const client = cluster!.connect("native");
+    const database = drizzle(client, { schema });
+    await migrate(database, native);
+    const { p1 } = await createTenantWorld(client);
+    const key = principal("workspaceA");
+    const input = purchase(p1.projectId, p1.refereeExternalId, "first");
+    const fact = await accepted(database, intakeEvent(key, input));
+    const history = {
+      ...paidHistory(ids.p1),
+      coverage: {
+        from: tenantWorldStart.toISOString(),
+        through: occurredAt,
+        complete: true,
+        purchaseKeys: [{ resourceType: "order", externalResourceId: "first" }],
+      },
+    };
+    const correction = {
+      ...refund(ids.p1),
+      resourceType: "order",
+      externalResourceId: "first",
+    };
+    const proof = await accepted(database, submitPaidHistory(key, history));
+    const debit = await accepted(database, intakePurchaseAdjustment(key, correction));
+    expect(debit.purchaseId).not.toBeNull();
+    for (const chain of migrationChains.slice(1)) await migrate(database, chain);
+    expect(await accepted(database, intakeEvent(key, input))).toEqual(fact);
+    expect(await accepted(database, submitPaidHistory(key, history))).toEqual(proof);
+    expect(await accepted(database, intakePurchaseAdjustment(key, correction))).toEqual(debit);
+    expect(await client`SELECT * FROM partner.resource_owner`).toHaveLength(0);
+  });
+
+  it("distinguishes the two catalogs inside the verified project transaction", async () => {
+    const client = await migratedDatabase(cluster!, "partnerscope");
+    const database = drizzle(client, { schema });
+    const { p1, p2 } = await createTenantWorld(client);
+    await client`INSERT INTO partner.project_policy (project_id,ingress,customer_kind)
+      VALUES ('p1-project','partner','group'), ('p2-project','partner','individual')`;
+    await client`INSERT INTO partner.program (id,project_id,template_id,name,mode,status)
+      VALUES ('p1-program','p1-project','single-sided','One','frozen','active')`;
+    const key = principal("workspaceA");
+    const access = (user: Principal, project: string, program: string) =>
+      outcome(transaction(user, project, (tx) =>
+        referral.requirePartnerScope(tx, project, program)), database);
+    expect(await access(key, p1.projectId, p1.programId)).toMatchObject({ ok: true });
+    const before = await tableChecksums(client);
+    for (const result of [
+      await access(key, p2.projectId, p1.programId),
+      await access(key, p2.projectId, p2.programId),
+      await access(principal("workspaceB"), p1.projectId, p1.programId),
+      await access({ ...key, kind: "api_key", environment: "live", projectIds: [p2.projectId] },
+        p1.projectId, p1.programId),
+    ]) expect(result).toEqual({ ok: false, code: "not_found" });
+    expect(await access(principal("workspaceA", "sandbox"), p1.projectId, p1.programId))
+      .toEqual({ ok: false, code: "environment_mismatch" });
+    expect(await tableChecksums(client)).toEqual(before);
+  });
+
+  it("rejects H before creating a source, party, event or adjustment but admits signup", async () => {
+    const client = await migratedDatabase(cluster!, "hpolicy");
+    const database = drizzle(client, { schema });
+    const { p1 } = await createTenantWorld(client);
+    const projectId = p1.sandboxProjectId;
+    const key = principal("workspaceA", "sandbox");
+    await client`INSERT INTO partner.project_policy (project_id,ingress,customer_kind)
+      VALUES (${projectId},'partner','group')`;
+    const before = await tableChecksums(client);
+    for (const operation of [
+      intakeEvent(key, purchase(projectId, "unsolicited", "generic")),
+      intakePurchaseAdjustment(key, { ...refund(ids.p1), projectId }),
+      submitPaidHistory(key, { ...paidHistory(ids.p1), projectId }),
+    ]) expect(await outcome(operation, database)).toEqual({ ok: false, code: "forbidden" });
+    expect(await tableChecksums(client)).toEqual(before);
+    const signup = await accepted(database, intakeEvent(key, {
+      type: "signup", projectId, participant: { kind: "individual", externalId: "affiliate" },
+    }));
+    expect(await client`SELECT type FROM public.event WHERE id=${signup.eventId}`)
+      .toMatchObject([{ type: "signup" }]);
+  });
+
+  it("keeps a native retry, exact paid manifest and both benefits of a single mixed purchase", async () => {
+    const client = await migratedDatabase(cluster!, "mixed");
+    const database = drizzle(client, { schema });
+    const { p1 } = await createTenantWorld(client);
+    const { projectId } = p1;
+    const key = principal("workspaceA");
+    await client`INSERT INTO partner.purchase_domain (id,project_id,engine,evidence) VALUES
+      ('native-buyers','p1-project','native','approved'), ('other','p1-project','partner','verified')`;
+    await client`INSERT INTO partner.purchase_scope (project_id,participant_id,domain_id) VALUES
+      ('p1-project','p1-referee','native-buyers'), ('p1-project','p1-referrer','other')`;
+    await client`INSERT INTO partner.project_policy (project_id,ingress,customer_kind,mixed_evidence)
+      VALUES ('p1-project','mixed','individual','separate populations')`;
+    await client`INSERT INTO partner.event_definition (id,type,name) VALUES ('purchase-id','purchase','Purchase')`;
+    await client.begin(async (tx) => {
+      await tx`INSERT INTO partner.event (id,project_id,participant_id,definition_id,mode,profile,transport,
+        business_key,metadata,rule_snapshot,outcome) VALUES ('foreign','p1-project','p1-referrer','purchase-id',
+        'classic','partner','api','other-order','{"orderId":"other-order","orderAmount":10}',
+        '{"revision":null,"rules":[]}','processed')`;
+      await tx`INSERT INTO partner.purchase (id,project_id,event_id,buyer_id,source_namespace_id,resource_type,
+        external_resource_id,mode,paid_minor,currency)
+        VALUES ('foreign','p1-project','foreign','p1-referrer','p1-namespace','order','other-order','classic',1000,'USD')`;
+    });
+    const before = await tableChecksums(client);
+    for (const externalId of [p1.referrerExternalId, "unmapped"]) {
+      expect(await outcome(intakeEvent(key, purchase(projectId, externalId, "not-native")), database))
+        .toEqual({ ok: false, code: "forbidden" });
+      expect(await outcome(submitPaidHistory(key, {
+        ...paidHistory(ids.p1), participant: { kind: "individual", externalId },
+      }), database)).toEqual({ ok: false, code: "forbidden" });
+    }
+    const input = purchase(projectId, p1.refereeExternalId, "mine");
+    expect(await outcome(intakeEvent(key, purchase(projectId, p1.refereeExternalId, "other-order")), database))
+      .toEqual({ ok: false, code: "conflict" });
+    expect(await outcome(intakePurchaseAdjustment(key, {
+      ...refund(ids.p1), resourceType: "order", externalResourceId: "other-order",
+    }), database)).toEqual({ ok: false, code: "conflict" });
+    expect(await tableChecksums(client)).toEqual(before);
+
+    // Stack an independently published bonus with the world's once rule.
+    await client`INSERT INTO public.benefit_rule (id,project_id,program_id,event_type,beneficiary_role,purpose,name,initial_effective_at)
+      VALUES ('bonus','p1-project','p1-program','purchase','referrer','bonus','Bonus',${tenantWorldStart})`;
+    await client`INSERT INTO public.reward_terms_version (id,project_id,program_id,rule_id,beneficiary_role,benefit_kind,
+      version,published_at,effective_at,enabled,calculation,fixed_amount_minor,currency,currency_exponent,duration_mode,author,change_note)
+      VALUES ('bonus-v1','p1-project','p1-program','bonus','referrer','credit',1,${tenantWorldStart},
+        ${tenantWorldStart},true,'fixed',25,'USD',2,'once','system:seed','Bonus')`;
+    await accepted(database, intakeEvent(key, {
+      type: "signup", projectId, participant: input.participant, occurredAt: "2024-01-02T00:00:00Z",
+    }));
+    const batch = { projectId, now: later() };
+    await processed(database, processAttributionBatch(key, batch));
+    // The existing native identity remains in scope through its retired ID.
+    await accepted(database, rekeyParticipant(key, {
+      projectId, participant: input.participant, newExternalId: "renamed-native",
+    }));
+    const correction = await accepted(database, intakePurchaseAdjustment(key, {
+      ...refund(ids.p1), resourceType: "order", externalResourceId: "mine",
+    }));
+    expect(correction.purchaseId).toBeNull();
+    const first = await accepted(database, intakeEvent(key, input));
+    expect(await accepted(database, intakeEvent(key, input))).toEqual(first);
+    const proof = await accepted(database, submitPaidHistory(key, {
+      ...paidHistory(ids.p1),
+      coverage: {
+        from: tenantWorldStart.toISOString(),
+        through: occurredAt,
+        complete: true,
+        purchaseKeys: [{ resourceType: "order", externalResourceId: "mine" }],
+      },
+    }));
+    await processed(database, processAttributionBatch(key, batch));
+    await processed(database, processRewardBatch(key, batch));
+    expect(await client`SELECT external_resource_id FROM public.purchase`).toMatchObject([{ external_resource_id: "mine" }]);
+    expect(await client`SELECT r.rule_id, a.anchor_history_evidence_id AS proof
+      FROM public.earned_reward r JOIN public.benefit_allowance a ON a.id=r.allowance_id
+      JOIN public.purchase p ON p.id=r.purchase_id WHERE p.event_id=${first.eventId} ORDER BY r.rule_id`)
+      .toMatchObject([{ rule_id: "bonus", proof: proof.evidenceId }, { rule_id: p1.purchaseRuleId, proof: proof.evidenceId }]);
+    expect(await client`SELECT a.processing_state, o.pending_adjustment_id FROM public.purchase_adjustment a
+      JOIN partner.resource_owner o ON o.project_id=a.project_id AND o.purchase_id=a.purchase_id
+      WHERE a.id=${correction.purchaseAdjustmentId} AND o.external_resource_id='mine' AND o.engine='native'`)
+      .toMatchObject([{ processing_state: "complete", pending_adjustment_id: null }]);
+  });
+
+  it("retries a generated cross-engine collision in a savepoint, never replaces the selected code", async () => {
+    const client = await migratedDatabase(cluster!, "codekeys");
+    const database = drizzle(client, { schema });
+    const { p1, p2 } = await createTenantWorld(client);
+    await client`INSERT INTO partner.project_policy (project_id,ingress,customer_kind)
+      VALUES ('p1-project','partner','individual')`;
+    await client`INSERT INTO partner.program (id,project_id,template_id,name,mode,status)
+      VALUES ('partner-one','p1-project','single-sided','One','classic','active')`;
+    await client`INSERT INTO partner.code (id,project_id,program_id,participant_id,code,is_active)
+      VALUES ('chosen','p1-project','partner-one','p1-referrer','abc1234567',false)`;
+    const generated = ["Abc1234567", "fresh12345"];
+    const issue = (draw: () => string) => database.transaction(async (tx) => {
+      await lockProgramParticipant(tx, p2.projectId, p2.refereeParticipantId);
+      return participantRefCode(tx, p2.projectId, p2.refereeParticipantId, p2.programId, draw);
+    });
+    await expect(issue(() => "abc1234567")).rejects.toThrow("No free referral code after 5 attempts.");
+    expect(await issue(() => generated.shift()!)).toMatchObject({ code: "fresh12345" });
+    await expect(client`INSERT INTO partner.code (id,project_id,program_id,participant_id,code)
+      VALUES ('denied',${p1.projectId},'partner-one',${p1.referrerParticipantId},'fresh12345')`)
+      .rejects.toMatchObject({ code: "23505" });
+    expect(await client`SELECT code,is_active FROM partner.code`).toMatchObject([{ code: "abc1234567", is_active: false }]);
+    expect(await client`SELECT code FROM public.referral_code WHERE participant_id=${p2.refereeParticipantId}`)
+      .toMatchObject([{ code: "fresh12345" }]);
+  });
 });
 
 describe("API key environments", () => {

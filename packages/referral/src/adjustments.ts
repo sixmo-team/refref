@@ -12,9 +12,9 @@ import { and, asc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { z } from "zod";
 import { lockFulfillment, revokeRefundedFulfillment } from "./fulfillment.js";
+import { nativeFinancialSource } from "./partner/scope.js";
 import { serverNow } from "./programs.js";
 import {
-  apiSource,
   fail,
   fingerprint,
   operation,
@@ -195,7 +195,7 @@ export function intakePurchaseAdjustment(principal: Principal, input: unknown) {
         tx,
         principal,
         body,
-        await apiSource(tx, body.projectId),
+        await nativeFinancialSource(tx, body.projectId, undefined, body),
       ),
   );
 }

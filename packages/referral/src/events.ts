@@ -7,6 +7,7 @@ import {
 import { eventIntakeMember, type EventIntake } from "@refref/api-contracts/v1";
 import { and, eq, sql } from "drizzle-orm";
 import { wakePurchaseAdjustments } from "./adjustments.js";
+import { nativeFinancialSource } from "./partner/scope.js";
 import {
   factParties,
   lockCodeOwners,
@@ -379,6 +380,9 @@ async function oneSignup(
  * the fields of that member.
  */
 export const intakeEvent = (principal: Principal, input: unknown) =>
-  operation(eventIntakeMember(input), principal, input, async (tx, body) =>
-    acceptEvent(tx, principal, body, await apiSource(tx, body.projectId)),
-  );
+  operation(eventIntakeMember(input), principal, input, async (tx, body) => {
+    const source = "purchase" in body
+      ? await nativeFinancialSource(tx, body.projectId, body.participant, body.purchase)
+      : await apiSource(tx, body.projectId);
+    return acceptEvent(tx, principal, body, source);
+  });

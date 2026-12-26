@@ -22,6 +22,7 @@ import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ensureParticipants, lockProgramParticipant } from "./participants.js";
 import { checkedDestination } from "./link-destinations.js";
+import { hasPostgresCode } from "./transaction-retry.js";
 import {
   fail,
   operation,
@@ -465,25 +466,31 @@ export async function participantRefCode(
   if (!hasReferrers(program.kind))
     fail("invalid", "A loyalty Program issues no codes.");
   let code = await referralCodeOf(tx, projectId, participantId, programId);
-  // A code is unique across RefRef (`referral_code_code_unique`). A taken
-  // code inserts nothing and the next attempt draws another; any other
-  // conflict still fails, so the transaction stays usable.
+  // Native literal collisions insert nothing. A normalized partner collision
+  // is raised by an AFTER trigger, so only this draw needs a savepoint.
   for (let attempt = 1; !code; attempt++) {
     if (attempt > refCodeAttempts)
       throw new Error(
         `No free referral code after ${refCodeAttempts} attempts.`,
       );
-    [code] = await tx
-      .insert(schema.referralCode)
-      .values({
-        projectId,
-        participantId,
-        programId,
-        programKind: program.kind,
-        code: generate(),
-      })
-      .onConflictDoNothing({ target: schema.referralCode.code })
-      .returning();
+    const candidate = generate();
+    try {
+      [code] = await tx.transaction((sp) =>
+        sp
+          .insert(schema.referralCode)
+          .values({
+            projectId,
+            participantId,
+            programId,
+            programKind: program.kind,
+            code: candidate,
+          })
+          .onConflictDoNothing({ target: schema.referralCode.code })
+          .returning(),
+      );
+    } catch (error) {
+      if (!hasPostgresCode(error, ["23505"], "code_key_pkey")) throw error;
+    }
   }
   return {
     refCodeId: code.id,

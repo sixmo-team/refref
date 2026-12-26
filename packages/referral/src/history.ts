@@ -1,5 +1,6 @@
 import { schema } from "@refref/coredb";
 import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { nativePurchaseScope } from "./partner/scope.js";
 import {
   historicalTerms,
   qualify,
@@ -32,6 +33,10 @@ export async function resolvePaidAnchor(
   allowanceId: string,
   paidAt: Date,
 ): Promise<{ pending: PaidHistoryWait } | { allowance: Allowance }> {
+  // Native proofs describe only this buyer's native purchases. Never merge
+  // partner payments into the manifest or infer completeness across engines.
+  if ((await nativePurchaseScope(tx, rule.projectId, participantId)) === "denied")
+    return { pending: "paid_history_requires_reconciliation" };
   // Anchor candidates start at the rule, or for a referral role at the later
   // of the rule and the recorded lead of the referee. An
   // attributed decision always has a Referral.
