@@ -94,11 +94,37 @@ test("a clean merge still fails with reversed parents, extra ancestry, stale cod
     assert.throws(() => checkIntegration(dir, approval, point(root, F0, T)), /tree/);
 });
 
+test("an unmerged deletion cannot resurrect a removed route when restoring the approved tree", t => {
+  const { dir, approval: { B }, tree, point } = graph(t);
+  const fork = point(tree(["old path", "journal.sql"], "100755"), B);
+  const updated = tree(["journal.sql", "literal[*]"]);
+  const port = point(updated, B);
+  const checkout = join(dir, "work");
+  const run = (cwd, args, input) => execFileSync("git", ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null",
+    "-c", "user.name=Local", "-c", "user.email=test@refref.invalid", "-c", "merge.renames=false", ...args],
+    { cwd, env: { PATH: "/usr/bin:/bin", HOME: dir, GIT_CONFIG_NOSYSTEM: "1" }, input, stdio: "pipe" });
+  run(dir, ["worktree", "add", "--detach", checkout, fork]);
+  const call = (args, input) => run(checkout, args, input);
+  assert.throws(() => call(["merge", "--no-ff", "--no-commit", port]), { status: 1 });
+  const unresolved = call(["diff", "--name-only", "--diff-filter=U", "-z"]);
+  const { remove, restore } = checkResolution(new Set(["old path", "journal.sql"]), [unresolved],
+    call(["ls-tree", "-r", "--name-only", "-z", port]));
+  assert.equal(remove.toString(), "old path\0");
+  assert.equal(restore.toString(), "journal.sql\0");
+  const paths = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+  call(["rm", ...paths], remove);
+  call(["restore", `--source=${port}`, "--staged", "--worktree", ...paths], restore);
+  assert.equal(call(["ls-files", "-u"]).length, 0);
+  assert.equal(call(["write-tree"]).toString().trim(), updated);
+  assert.equal(call(["diff", "--name-only", port]).length, 0);
+});
+
 test("resolution refuses an unreviewed index, worktree or unmerged entry before restore", () => {
   const known = new Set(["journal.sql", "conflict with space"]);
-  assert.deepEqual(checkResolution(known, [Buffer.from("journal.sql\0conflict with space\0"), Buffer.from("journal.sql\0")]),
-    Buffer.from("conflict with space\0journal.sql\0"));
-  assert.throws(() => checkResolution(known, [Buffer.from("unknown\0")]));
-  assert.throws(() => checkResolution(known, [Buffer.from("journal.sql")]));
-  assert.throws(() => checkResolution(known, [Buffer.from([255,0])]));
+  const target = Buffer.from("conflict with space\0");
+  assert.deepEqual(checkResolution(known, [Buffer.from("journal.sql\0conflict with space\0"), Buffer.from("journal.sql\0")], target),
+    { restore: target, remove: Buffer.from("journal.sql\0") });
+  assert.throws(() => checkResolution(known, [Buffer.from("unknown\0")], target), /Unexpected merge path/);
+  assert.throws(() => checkResolution(known, [Buffer.from("journal.sql")], target), /Invalid path stream/);
+  assert.throws(() => checkResolution(known, [Buffer.from([255,0])], target), /Invalid path stream/);
 });

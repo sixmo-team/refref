@@ -69,7 +69,7 @@ export function checkSync(cwd, { Ulast, previous, fork, Unext, merge, tip, tree,
   return tree;
 }
 
-export function checkResolution(approved, streams) {
+export function checkResolution(approved, streams, target) {
   const changed = new Set();
   for (const stream of streams) {
     for (const file of paths(stream)) {
@@ -77,7 +77,12 @@ export function checkResolution(approved, streams) {
       changed.add(file);
     }
   }
-  return Buffer.from([...changed].sort().map(p => `${p}\0`).join(""));
+  // restore --staged --worktree rejects an unmerged path absent in T.
+  // Derive both disjoint lists before changing the index, never from stage 3.
+  const tree = new Set(paths(target));
+  const restore = [], remove = [];
+  for (const file of [...changed].sort()) (tree.has(file) ? restore : remove).push(`${file}\0`);
+  return { restore: Buffer.from(restore.join("")), remove: Buffer.from(remove.join("")) };
 }
 
 export function checkIntegration(cwd, approval, commit) {
@@ -115,10 +120,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else {
     const approved = checkPort(cwd, approval);
     if (mode === "--port" && head === approval.T) process.exitCode = 0;
-    else if (mode === "--resolution" && head === approval.F0 && line(cwd, "rev-parse", "MERGE_HEAD") === approval.T) {
+    else if (["--resolution-remove", "--resolution-restore"].includes(mode) && head === approval.F0 &&
+      line(cwd, "rev-parse", "MERGE_HEAD") === approval.T) {
       const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z"];
-      process.stdout.write(checkResolution(approved, [git(cwd, ...diff, "--cached", approval.T, "--"),
-        git(cwd, ...diff, approval.T, "--"), git(cwd, ...diff, "--diff-filter=U", "--")]));
+      const lists = checkResolution(approved, [git(cwd, ...diff, "--cached", approval.T, "--"),
+        git(cwd, ...diff, approval.T, "--"), git(cwd, ...diff, "--diff-filter=U", "--")],
+        git(cwd, "ls-tree", "-r", "--name-only", "-z", approval.T));
+      process.stdout.write(mode === "--resolution-remove" ? lists.remove : lists.restore);
     } else throw new Error("Wrong Git phase or branch");
   }
 }
