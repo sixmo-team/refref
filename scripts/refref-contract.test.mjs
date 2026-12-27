@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { frozenBoundary, offerReplays, operatorIsNotAProvider, runIsolated, verifyFixture, verifyOffer, verifyPartnerLink } from "./partner-consumer.mjs";
+import { frozenBoundary, offerReplays, operatorIsNotAProvider, reconcileFrozen, runIsolated, verifyFixture, verifyOffer, verifyPartnerLink } from "./partner-consumer.mjs";
 
 async function listen(t, respond) {
   const requests = [];
@@ -313,12 +313,96 @@ if (profile !== undefined) {
 
   test("local proof: a signed profile pins exact fixture bytes, not just parsed JSON", () => {
     const bytes = Buffer.from('{"synthetic":true}');
-    const manifest = { profile: "hono", revision: "a".repeat(40), fixtureSha256: createHash("sha256").update(bytes).digest("hex") };
-    assert.deepEqual(verifyFixture("hono", manifest, bytes), { synthetic: true });
-    assert.throws(() => verifyFixture("operator", manifest, bytes), /manifest/);
-    assert.throws(() => verifyFixture("hono", { ...manifest, revision: "unpinned" }, bytes), /manifest/);
-    assert.throws(() => verifyFixture("hono", { ...manifest, path: "/tmp/other" }, bytes), /manifest/);
-    assert.throws(() => verifyFixture("hono", manifest, Buffer.from(`${bytes}\n`)), /manifest/);
+    const manifest = { profile: "operator", revision: "a".repeat(40), fixtureSha256: createHash("sha256").update(bytes).digest("hex") };
+    assert.deepEqual(verifyFixture("operator", manifest, bytes), { synthetic: true });
+    assert.throws(() => verifyFixture("offer", manifest, bytes), /manifest/);
+    assert.throws(() => verifyFixture("operator", { ...manifest, revision: "unpinned" }, bytes), /manifest/);
+    assert.throws(() => verifyFixture("operator", { ...manifest, path: "/tmp/other" }, bytes), /manifest/);
+    assert.throws(() => verifyFixture("operator", manifest, Buffer.from(`${bytes}\n`)), /manifest/);
+    assert.throws(() => verifyFixture("hono", { ...manifest, profile: "hono" }, bytes), /manifest/);
+    const current = { ...manifest, profile: "hono", revision: "ea5f3e1b490f54b30be45fff2293cfc49794ced2",
+      mobileRevision: "106cc4689e025b24e1205115c4f51b584d6772aa",
+      sourceSha256: "2bded0e983015d709f8200b5b810b0ee70fa126afebae7a730df0ab6e962740b" };
+    const partial = { "consumers/h/packages/runtime/src/payment-events/service.ts": "a".repeat(64) };
+    const db = (role, suffix = "a") => `postgresql://marketing_${role}:local@127.0.0.1:5432/refref_h_test_${suffix.repeat(32)}`;
+    function verify(data, manifest = current) {
+      const fixture = Buffer.from(JSON.stringify(data));
+      verifyFixture("hono", { ...manifest, fixtureSha256: createHash("sha256").update(fixture).digest("hex") }, fixture, partial);
+    }
+    const roles = { postgresUrl: db("api"), postgresWorkerUrl: db("worker") };
+    assert.throws(() => verify(roles), /source/);
+    assert.throws(() => verify(roles, { ...current, mobileRevision: "08daa618fa986e94de3e40b5e9872e444112e339" }), /revision/);
+    for (const change of [{ postgresUrl: db("worker") }, { postgresWorkerUrl: db("api") },
+      { postgresWorkerUrl: undefined }, { postgresWorkerUrl: db("worker", "b") },
+      { postgresWorkerUrl: db("worker").replace("127.0.0.1", "outside.invalid") }])
+      assert.throws(() => verify({ ...roles, ...change }), /database/);
+  });
+
+  test("local frozenConsumer: only a fresh claim can confirm a lost ACK; invalid ACKs stay in review", async () => {
+    const { purchase, ack } = frozen();
+    const { userId: tenantId, orderId: checkoutId } = purchase.payload;
+    const checkout = { tenantId, id: checkoutId, amountMinor: 50, refrefEventId: null, lastReconciledAt: null };
+    const first = { tenantId, checkoutId, kind: "frozen", leaseOwner: id() };
+    async function run(change = {}, fault = "lost") {
+      const leases = [[first], ...(fault === "lost" ? [[{ ...first, leaseOwner: id(), ...change.second }]] : []), []];
+      if (change.first) leases[0] = change.first;
+      let claimed, authority, error = null, saved = checkout;
+      const worker = {
+        withWorkerAuthority: async (scope, action) => {
+          authority = scope;
+          try { return await action(); } finally { authority = null; }
+        },
+        billing: {
+          async claimPendingReconciliations({ providers }) {
+            assert.deepEqual(providers, []);
+            const batch = leases.shift();
+            [claimed] = batch;
+            return batch;
+          },
+          async getCheckoutSession(tenant, order) {
+            assert.deepEqual(authority, { kind: "checkout", checkoutId });
+            assert.deepEqual([tenant, order], [tenantId, checkoutId]);
+            return saved;
+          },
+          async completeReconciliationAttempt(claim, code) {
+            if (claim.leaseOwner !== claimed.leaseOwner || change.expired) return 0;
+            saved = { ...saved, lastReconciledAt: timestamp };
+            error = code;
+            return 1;
+          },
+        },
+        pool: { async query() { return { rows: [{ error, delay: error ? 0 : null }] }; } },
+      };
+      const job = {
+        checkout, faults: fault === "lost" ? ["lost", null] : [fault],
+        consumer(mode) {
+          return {
+            service: { async synchronizeCheckout(tenant, order, owner) {
+              assert.deepEqual(authority, { kind: "checkout", checkoutId });
+              assert.deepEqual([tenant, order, owner], [tenantId, checkoutId, claimed.leaseOwner]);
+              if (change.mutate) saved = { ...saved, amountMinor: 49 };
+              if (mode) return change.failure ?? (mode === "lost" ? "retry" : "review");
+              saved = { ...saved, refrefEventId: change.wrongAck ? id() : ack.eventId };
+              error = null;
+              return change.recovery ?? "confirmed";
+            } },
+            verify: async () => ack,
+          };
+        },
+      };
+      await reconcileFrozen(worker, [job]);
+      return { event: saved.refrefEventId, error };
+    }
+    assert.deepEqual(await run(), { event: ack.eventId, error: null });
+    for (const fault of ["extra", "amount"])
+      assert.deepEqual(await run({}, fault), { event: null, error: "PAYMENT_REVIEW_REQUIRED" });
+    for (const firstBatch of [[], [first, first], ...[{ tenantId: id() }, { checkoutId: id() }, { kind: "bank" },
+      { kind: "recover" }, { leaseOwner: "" }].map(change => [{ ...first, ...change }])])
+      await assert.rejects(run({ first: firstBatch }), /claim/);
+    for (const change of [{ second: first }, { expired: true }, { mutate: true }, { failure: "confirmed" },
+      { failure: "review" }, { wrongAck: true }, { recovery: "retry" }])
+      await assert.rejects(run(change), /claim|lease|checkout|reconciliation/);
+    await assert.rejects(run({ failure: "retry" }, "amount"), /reconciliation/);
   });
 
   test("local proof: direct H child invocation cannot supply a fixture via stdin", () => {

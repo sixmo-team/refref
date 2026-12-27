@@ -108,6 +108,7 @@ export function register(row) {
 }
 
 import { verifySourceEvidence } from './source-offer.mjs';
+import { consumerPins } from './partner-consumer.mjs';
 import { checkPort, checkIntegration, git as trustedGit } from './integration-tree.mjs';
 
 // The fixed B/F/U map stays immutable. A later documented F0 has its own
@@ -140,7 +141,7 @@ function currentCandidate(dir) {
   return identify(root, F, approval, git(['rev-parse', 'HEAD']).trim());
 }
 
-const baseline = { H: 'c183924c755c0c8149352948d78aa755e5659969', M: '08daa618fa986e94de3e40b5e9872e444112e339' };
+const consumers = [consumerPins.current, consumerPins.historical];
 const pin = id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id);
 const digestOf = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 const profileFor = row => row.case?.startsWith('[E] ') ? 'E' : 'R';
@@ -148,7 +149,7 @@ const sameCandidate = (entry, candidate) => entry?.tree === candidate.tree && en
   entry?.revision === candidate.revision;
 
 // The external App verifies the signatures before mounting the decisions. E is
-// additive: it cannot substitute for the current H/M consumer or its paid ACK.
+// additive: it cannot substitute for either reviewed H/M pair or its paid ACK.
 export function decisionsFor(dir, candidate, profile) {
   const decisions = {};
   if (!['R', 'E'].includes(profile)) throw Error('Unknown release profile');
@@ -159,19 +160,34 @@ export function decisionsFor(dir, candidate, profile) {
   for (const name of profile === 'E' ? ['R', 'E'] : ['R']) {
     const bytes = readFileSync(join(dir, `${name}.json`));
     const doc = JSON.parse(bytes);
-    if (!sameCandidate(doc, candidate) || doc.profile !== name || doc.decision !== 'accept' ||
-        !pin(doc.H) || !pin(doc.M) || doc.H === doc.M ||
-        (name === 'R' ? doc.H !== baseline.H || doc.M !== baseline.M :
-          doc.requiresR !== decisions.R.digest || doc.H === baseline.H || doc.M === baseline.M) ||
-        !checks[name].every(key => digestOf(doc.receipts?.[key]))) throw Error(`Incomplete ${name} admission`);
-    for (const key of checks[name]) {
-      const digest = doc.receipts[key];
-      const receipt = readFileSync(join(dir, `${digest}.json`));
-      const entry = JSON.parse(receipt);
-      if (sha256(receipt) !== digest || !sameCandidate(entry, candidate) || entry.profile !== name ||
-          entry.check !== key || entry.H !== doc.H || entry.M !== doc.M || entry.result !== 'passed' ||
-          !Number.isSafeInteger(entry.matched) || entry.matched < 1)
-        throw Error(`Invalid ${name} observation: ${key}`);
+    const bundles = name === 'R' ? [doc, doc.historical] : [doc];
+    const probes = new Set();
+    for (const [i, bundle] of bundles.entries()) {
+      if (!bundle || !sameCandidate(bundle, candidate) || bundle.profile !== name || bundle.decision !== 'accept' ||
+          !pin(bundle.H) || !pin(bundle.M) || bundle.H === bundle.M ||
+          (name === 'R' ? bundle.H !== consumers[i].H || bundle.M !== consumers[i].M || bundle.sourceSha256 !== consumers[i].sourceSha256 :
+            bundle.requiresR !== decisions.R.digest || consumers.some(p => bundle.H === p.H || bundle.M === p.M)) ||
+          !checks[name].every(key => digestOf(bundle.receipts?.[key]))) throw Error(`Incomplete ${name} admission`);
+      for (const key of checks[name]) {
+        const digest = bundle.receipts[key];
+        const receipt = readFileSync(join(dir, `${digest}.json`));
+        const entry = JSON.parse(receipt);
+        if (sha256(receipt) !== digest || !sameCandidate(entry, candidate) || entry.profile !== name ||
+            entry.check !== key || entry.H !== bundle.H || entry.M !== bundle.M || entry.result !== 'passed' ||
+            !Number.isSafeInteger(entry.matched) || entry.matched < 1)
+          throw Error(`Invalid ${name} observation: ${key}`);
+        if (key === 'frozen-ack') {
+          const { probe } = entry;
+          const effects = probe?.sideEffects;
+          if (entry.sourceSha256 !== bundle.sourceSha256 || probe?.revision !== bundle.H ||
+              probe.profile !== 'hono' || probe.scenario !== 'frozenConsumer' || probe.status !== 'passed' ||
+              effects?.confirmations !== 3 || effects.reviews !== (bundle === doc ? 2 : 0) ||
+              !Number.isSafeInteger(effects.acknowledgedRewards) || effects.acknowledgedRewards < 2 ||
+              !digestOf(probe.artifactDigest) || probes.has(probe.artifactDigest))
+            throw Error(`Invalid ${name} observation: ${key}`);
+          probes.add(probe.artifactDigest);
+        }
+      }
     }
     decisions[name] = { H: doc.H, M: doc.M, digest: sha256(bytes) };
   }

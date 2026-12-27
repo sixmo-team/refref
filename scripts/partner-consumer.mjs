@@ -4,6 +4,8 @@ import { fork, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual as same } from "node:util";
 
 const app = "https://app.refref.test:4310";
@@ -352,11 +354,83 @@ async function expectCode(promise, code) {
   throw new Error("H accepted invalid response");
 }
 
+// Only the matching signed source export can select a contract. These are
+// compatibility inputs, not an R decision or permission to operate H.
+export const consumerPins = Object.freeze({
+  historical: Object.freeze({
+    H: "c183924c755c0c8149352948d78aa755e5659969", M: "08daa618fa986e94de3e40b5e9872e444112e339",
+    sourceSha256: "97eece99d79909e1a1b2cd4a9c7dd2b3c2e934ebc225f8bbe76e742448c8c81b",
+  }),
+  current: Object.freeze({
+    H: "ea5f3e1b490f54b30be45fff2293cfc49794ced2", M: "106cc4689e025b24e1205115c4f51b584d6772aa",
+    sourceSha256: "2bded0e983015d709f8200b5b810b0ee70fa126afebae7a730df0ab6e962740b",
+  }),
+});
+
+// Mirror the frozen branch of H's worker, never its provider polling. A
+// review is terminal: invalid-ACK cases have their own paid fixtures. Only
+// retryable failures may return, after H's persisted backoff, on a new lease.
+export async function reconcileFrozen({ billing, pool, withWorkerAuthority }, jobs) {
+  const pending = new Map(jobs.map(job => [job.checkout.id, job]));
+  check(pending.size === jobs.length, "duplicate checkout");
+  const results = [];
+  const previous = new Map();
+  for (let round = 0; ; round++) {
+    const claims = await billing.claimPendingReconciliations({
+      providers: [], limit: pending.size + 1, minimumAgeMs: 0, leaseMs: 60000,
+    });
+    check(claims.length === pending.size && new Set(claims.map(c => c.checkoutId)).size === claims.length &&
+      claims.every(c => c.kind === "frozen" && pending.has(c.checkoutId) &&
+        c.tenantId === pending.get(c.checkoutId).checkout.tenantId && guid(c.leaseOwner) &&
+        c.leaseOwner !== previous.get(c.checkoutId)?.leaseOwner), "unexpected H claim");
+    if (!pending.size) return results;
+    let wait = 0;
+    for (const claim of claims) {
+      const { tenantId, checkoutId, leaseOwner } = claim;
+      const { checkout, faults, consumer } = pending.get(checkoutId);
+      const fault = faults[round];
+      const expected = fault === null ? "confirmed" : fault === "extra" || fault === "amount" ? "review" : "retry";
+      await withWorkerAuthority({ kind: "checkout", checkoutId }, async () => {
+        const load = () => billing.getCheckoutSession(tenantId, checkoutId);
+        const before = await load();
+        check(before && same(before, { ...checkout, lastReconciledAt: before.lastReconciledAt }), "changed paid checkout");
+        const old = previous.get(checkoutId);
+        if (old) check(await billing.completeReconciliationAttempt(old, "REFERRAL_SYNC_UNCONFIRMED") === 0, "stale H lease accepted");
+        const { service, verify } = consumer(fault);
+        const status = await service.synchronizeCheckout(tenantId, checkoutId, leaseOwner);
+        check(status === expected, "unexpected H reconciliation outcome");
+        const ack = await verify();
+        const eventId = status === "confirmed" ? ack.eventId : null;
+        check(same(await load(), { ...before, refrefEventId: eventId }), "paid checkout or ACK mismatch");
+        const error = status === "retry" ? "REFERRAL_SYNC_UNCONFIRMED" : status === "review" ? "PAYMENT_REVIEW_REQUIRED" : null;
+        if (error) check(await billing.completeReconciliationAttempt(claim, error) > 0, "lost H lease");
+        const { rows: [row] } = await pool.query(
+          `SELECT last_reconcile_error_code AS error,
+             ceil(extract(epoch FROM reconcile_next_at-clock_timestamp())*1000)::integer AS delay
+           FROM app.billing_checkout_sessions WHERE tenant_id=$1 AND id=$2
+             AND refref_event_id IS NOT DISTINCT FROM $3 AND reconcile_lease_owner IS NULL AND reconcile_lease_until IS NULL`,
+          [tenantId, checkoutId, eventId]);
+        check(row && row.error === error && (error ? Number.isSafeInteger(row.delay) : row.delay === null), "H lease not settled");
+        if (status === "retry") {
+          check(round + 1 < faults.length, "missing H reconciliation retry");
+          previous.set(checkoutId, claim);
+          wait = Math.max(wait, row.delay);
+        } else {
+          pending.delete(checkoutId);
+          results.push({ status, eventId: ack.eventId, rewardIds: ack.rewardIds });
+        }
+      });
+    }
+    if (wait) await delay(wait + 1);
+  }
+}
+
 // Runs under H's tsx + tsconfig. Use its services, SQL repository and actual
 // saved paid receipts; never manufacture a payment or feed a webhook to H.
-async function hono(f) {
-  check(/^postgresql:\/\/[a-z0-9_]+:[A-Za-z0-9_-]+@127\.0\.0\.1:5432\/refref_h_test_[a-f0-9]{32}$/.test(f.postgresUrl), "isolated H database required");
+async function hono(f, revision) {
+  const current = revision === consumerPins.current.H;
   process.env.POSTGRES_URL = f.postgresUrl;
+  if (current) process.env.POSTGRES_WORKER_URL = f.postgresWorkerUrl;
   const runtime = name => import(`${hRoot}/packages/runtime/src/${name}.ts`);
   const { RefrefClient } = await runtime("referrals/refref-client");
   const { calculateReferralOffer, freezeReferralSnapshot, expectedReferralRewardMinor } = await runtime("referrals/pricing");
@@ -364,21 +438,31 @@ async function hono(f) {
   const { PostgresPaymentEventRepository } = await runtime("payment-events/repository");
   const { PaymentEventService } = await runtime("payment-events/service");
   const { OpenBaoClient } = await runtime("openbao/client");
-  const { getSharedPool } = await runtime("db/pool");
-  const { buildPartnerProgramUrl } = await import(`${consumers}/m/src/config/partnerProgram.ts`);
+  const { getSharedPool, getWorkerPool, closeAuthorityPools } = await runtime("db/pool");
+  const { referralStatusForCheckout } = await import(`${hRoot}/packages/domain/src/billing.ts`);
+  const { buildPartnerProgramUrl } = createRequire(import.meta.url)(`${consumers}/m/src/config/partnerProgram.ts`);
+  const authority = current && await runtime("db/authority");
   const billing = new PostgresBillingRepository();
   const payments = new PostgresPaymentEventRepository();
   const bao = new OpenBaoClient({
     baseUrl: "http://127.0.0.1:8200", token: f.baoToken, requestTimeoutMs: 1000,
     fetchFn: (url, init) => fetch(url, { ...init, redirect: "error" }),
   });
+  const jobs = [];
   const result = [];
   try {
-    for (const kind of ["payable", "buyerOnly", "historical", "noCode"]) {
+    if (current) {
+      await authority.assertDatabaseAuthority(getSharedPool(), "api");
+      await authority.assertDatabaseAuthority(getWorkerPool(), "worker");
+    }
+    const kinds = ["payable", "buyerOnly", "historical", "noCode"];
+    if (current) kinds.push("extra", "amount");
+    for (const kind of kinds) {
       const fixture = f[kind];
       const { tenantId, checkoutId, productId, programId, secret } = fixture;
-      check(guid(tenantId) && guid(checkoutId) && /^[a-z0-9_-]+$/.test(secret), "invalid H scope");
-      const load = () => billing.getCheckoutSession(tenantId, checkoutId);
+      check(guid(tenantId) && guid(checkoutId) && typeof secret === "string" && /^[a-z0-9_-]+$/.test(secret), "invalid H scope");
+      const read = () => billing.getCheckoutSession(tenantId, checkoutId);
+      const load = () => current ? authority.withWorkerAuthority({ kind: "checkout", checkoutId }, read) : read();
       const checkout = await load();
       check(checkout && checkout.id === checkoutId && checkout.tenantId === tenantId &&
         checkout.status === "completed" && checkout.paymentStatus === "paid" &&
@@ -404,9 +488,11 @@ async function hono(f) {
       };
       const client = new RefrefClient(config);
       if (kind === "noCode") {
-        check(snapshot === null, "unexpected referral");
+        check(snapshot === null && referralStatusForCheckout(checkout) === "not_applicable", "unexpected referral");
         await expectCode(client.resolve(tenantId, "abc123", AbortSignal.abort()), "REFERRAL_UNAVAILABLE");
-        await new PaymentEventService(payments, billing, client).synchronizeCheckout(tenantId, checkoutId);
+        // Current H must never claim a no-code checkout. Only the historical
+        // service was called directly on completed orders without a lease.
+        if (!current) await new PaymentEventService(payments, billing, client).synchronizeCheckout(tenantId, checkoutId);
         check(!calls && same(checkout, await load()), "no-code checkout changed or attempted referral");
         continue;
       }
@@ -444,31 +530,44 @@ async function hono(f) {
       };
       const amounts = rules.map(r => expectedReferralRewardMinor(snapshot, r.config.reward));
       const probe = frozenBoundary(saved, amounts, kind === "historical" ? fixture.prior : undefined, admitted);
-      const observedClient = new RefrefClient(config, (url, init) => probe.send(url, init, fault));
-      const service = new PaymentEventService(payments, billing, observedClient);
-      const faults = kind === "payable" ? ["secret", "lost", "extra", "amount"] : ["lost"];
-      for (fault of faults) {
+      function consumer(mode) {
+        fault = mode;
         const before = probe.observed;
-        await service.synchronizeCheckout(tenantId, checkoutId);
-        check(same(await load(), checkout), "paid checkout changed after failed ACK");
-        check(fault === "secret" ? denied && !probe.observed : probe.observed === before + 1, "fault window not reached");
-        if (fault === "extra" || fault === "amount") {
-          await expectCode(observedClient.purchase(saved), "REFERRAL_ACK_INVALID");
+        const wire = fault ? probe : frozenBoundary(saved, amounts, { purchase: saved, ack: probe.receipt }, admitted);
+        const observed = new RefrefClient(config, (url, init) => wire.send(url, init, fault));
+        return {
+          service: new PaymentEventService(payments, billing, observed),
+          async verify() {
+            if (fault === "secret") check(denied && !wire.observed, "secret denial not reached");
+            else check(wire.observed === (fault ? before + 1 : 1), "fault window not reached");
+            if (fault === "extra" || fault === "amount")
+              await expectCode(observed.purchase(saved), "REFERRAL_ACK_INVALID");
+            return wire.receipt;
+          },
+        };
+      }
+      if (current) {
+        const faults = kind === "payable" ? ["secret", "lost", null] :
+          kind === "extra" || kind === "amount" ? [kind] : ["lost", null];
+        jobs.push({ checkout, faults, consumer });
+      } else {
+        const faults = kind === "payable" ? ["secret", "lost", "extra", "amount", null] : ["lost", null];
+        for (const mode of faults) {
+          const attempt = consumer(mode);
+          await attempt.service.synchronizeCheckout(tenantId, checkoutId);
+          const ack = await attempt.verify();
+          check(same(await load(), mode ? checkout : { ...checkout, refrefEventId: ack.eventId }), "historical reconciliation failed");
+          if (!mode) result.push({ status: "confirmed", eventId: ack.eventId, rewardIds: ack.rewardIds });
         }
       }
-      fault = undefined;
-      // Re-create the consumer without the failed client's in-memory state.
-      const first = probe.receipt;
-      const recovery = frozenBoundary(saved, amounts, { purchase: saved, ack: first }, admitted);
-      const retry = new RefrefClient(config, (url, init) => recovery.send(url, init));
-      await new PaymentEventService(payments, billing, retry).synchronizeCheckout(tenantId, checkoutId);
-      check(recovery.observed === 1 && same(await load(), { ...checkout, refrefEventId: first.eventId }), "reconciliation failed");
-      result.push({ eventId: first.eventId, rewardIds: first.rewardIds });
     }
+    if (current) result.push(...await reconcileFrozen({
+      billing, pool: getSharedPool(), withWorkerAuthority: authority.withWorkerAuthority,
+    }, jobs));
   } finally {
-    await getSharedPool().end();
+    await Promise.all([getSharedPool().end(), current && closeAuthorityPools()]);
   }
-  check(new Set(result.map(row => row.eventId)).size === 3, "cross-order receipt");
+  check(new Set(result.map(row => row.eventId)).size === (current ? 5 : 3), "cross-order receipt");
   return result;
 }
 
@@ -511,19 +610,38 @@ export async function offerReplays(f, target) {
 
 const scenarios = { operator: "operatorIsNotAProvider", hono: "frozenConsumer", offer: "postGReplay" };
 
-export function verifyFixture(profile, manifest, bytes) {
+export function verifyFixture(profile, manifest, bytes, artifacts) {
+  const fields = "profile revision fixtureSha256";
   check(typeof profile === "string" && Object.hasOwn(scenarios, profile) &&
-    exact(manifest, "profile revision fixtureSha256") && manifest.profile === profile &&
+    exact(manifest, profile === "hono" ? `${fields} mobileRevision sourceSha256` : fields) && manifest.profile === profile &&
     typeof manifest.revision === "string" && /^[0-9a-f]{40}$/.test(manifest.revision) &&
     manifest.fixtureSha256 === createHash("sha256").update(bytes).digest("hex"), "invalid P08 manifest");
-  return JSON.parse(bytes.toString("utf8"));
+  const data = JSON.parse(bytes.toString("utf8"));
+  if (profile === "hono") {
+    const pin = Object.values(consumerPins).find(p => p.H === manifest.revision);
+    check(pin && pin.M === manifest.mobileRevision && pin.sourceSha256 === manifest.sourceSha256, "unreviewed H/M revision");
+    const db = /^postgresql:\/\/([a-z0-9_]+):[A-Za-z0-9_-]+@127\.0\.0\.1:5432\/(refref_h_test_[a-f0-9]{32})$/;
+    const api = typeof data.postgresUrl === "string" && db.exec(data.postgresUrl);
+    const worker = typeof data.postgresWorkerUrl === "string" && db.exec(data.postgresWorkerUrl);
+    check(api && (pin === consumerPins.current ?
+      api[1] === "marketing_api" && worker?.[1] === "marketing_worker" && api[2] === worker[2] :
+      !Object.hasOwn(data, "postgresWorkerUrl")), "isolated H database required");
+    // P02 already verified every immutable file against these signed hashes.
+    // Hash the reviewed H runtime/domain/shared trees, root package, lock and
+    // tsconfig, and M's partner URL, screen and hook. Dependencies stay in P02.
+    const source = createHash("sha256");
+    for (const path of Object.keys(artifacts).filter(k => /^consumers\/[hm]\//.test(k) && !k.startsWith("consumers/h/node_modules/")).sort())
+      source.update(`${path}\0${artifacts[path]}\n`);
+    check(source.digest("hex") === pin.sourceSha256, "wrong H/M source");
+  }
+  return data;
 }
 
 // Both processes check the clean export, not the installed working tree.
 function admit(profile) {
   check(typeof profile === "string" && Object.hasOwn(scenarios, profile) && process.env.REFREF_BRIDGE_VM === "isolated" &&
     process.execPath === node && !process.execArgv.length && !process.env.NODE_OPTIONS && !process.env.NODE_USE_ENV_PROXY &&
-    !process.env.POSTGRES_URL && !process.env.DATABASE_URL, "explicit isolated P02 profile required");
+    !process.env.POSTGRES_URL && !process.env.POSTGRES_WORKER_URL && !process.env.DATABASE_URL, "explicit isolated P02 profile required");
   const mounts = readFileSync("/proc/self/mountinfo", "utf8").split("\n").map(line => line.split(" "))
     .filter(row => row[4] === source || row[4]?.startsWith(`${source}/`));
   check(mounts.some(row => row[4] === source) && mounts.every(row => row[5].split(",").includes("ro")) &&
@@ -536,7 +654,8 @@ function admit(profile) {
     const info = fstatSync(fd);
     check(info.isFile() && info.nlink === 1 && info.uid === process.geteuid() &&
       (info.mode & 0o7777) === 0o600 && info.size <= 8 * limit, "unsafe fixture file");
-    return { manifest, data: verifyFixture(profile, manifest, readFileSync(fd)) };
+    const artifacts = profile === "hono" && JSON.parse(readFileSync("/admission/report.json", "utf8")).artifacts;
+    return { manifest, data: verifyFixture(profile, manifest, readFileSync(fd), artifacts) };
   } finally {
     closeSync(fd);
   }
@@ -551,14 +670,18 @@ export async function runIsolated(profile) {
     let result, sideEffects;
     if (profile === "hono") {
       const child = fork(controller, ["--h-client"], {
-        execPath: node, execArgv: [], cwd: source, timeout: 90000, env: childEnv,
+        execPath: node, execArgv: [], cwd: source, timeout: 240000, env: childEnv,
         stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
       child.once("message", receipts => { result = receipts; });
       child.send(manifest);
       const [status] = await once(child, "close");
-      check(status === 0 && Array.isArray(result) && result.length === 3, "isolated H failed");
-      sideEffects = { confirmations: result.length, acknowledgedRewards: result.reduce((n, item) => n + item.rewardIds.length, 0) };
+      check(status === 0 && Array.isArray(result), "isolated H failed");
+      const confirmed = result.filter(row => row.status === "confirmed");
+      const reviews = result.filter(row => row.status === "review").length;
+      check(confirmed.length === 3 && reviews === (revision === consumerPins.current.H ? 2 : 0) &&
+        result.length === confirmed.length + reviews, "unexpected H outcomes");
+      sideEffects = { confirmations: confirmed.length, acknowledgedRewards: confirmed.reduce((n, item) => n + item.rewardIds.length, 0), reviews };
     } else if (profile === "operator") {
       result = await operatorIsNotAProvider(data, admitted);
       sideEffects = { distinctEvents: new Set([result.signup, result.purchase]).size, approvedRewards: 1 };
@@ -566,7 +689,7 @@ export async function runIsolated(profile) {
       result = await offerReplays(data, admitted);
       sideEffects = { verifiedReplays: result.length };
     }
-    const artifactDigest = createHash("sha256").update(JSON.stringify(result)).digest("hex");
+    const artifactDigest = createHash("sha256").update(JSON.stringify(profile === "hono" ? { manifest, result } : result)).digest("hex");
     return { revision, profile, scenario: scenarios[profile], status: "passed", sideEffects, artifactDigest };
   } catch {
     throw new Error("isolated P08 contract failed");
@@ -583,7 +706,7 @@ if (import.meta.main) {
       check(same(pin, manifest), "changed H admission");
       process.chdir(hRoot);
       await import(`${hRoot}/node_modules/tsx/dist/loader.mjs`);
-      process.send(await hono(data));
+      process.send(await hono(data, manifest.revision));
     } else {
       console.log(JSON.stringify(await runIsolated(process.argv[2])));
     }

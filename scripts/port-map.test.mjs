@@ -109,8 +109,33 @@ test('P10: existing consumers need a frozen ACK, independent E needs both approv
     for (const check of checks) doc.receipts[check] = record(null, {...candidate, profile, H, M, check, result: 'passed', matched: 1});
     return doc;
   }
-  const r = approve('R', 'c183924c755c0c8149352948d78aa755e5659969', '08daa618fa986e94de3e40b5e9872e444112e339',
-    ['existing-client', 'checkout-repository', 'paid-reconciliation', 'live-ingress', 'portal', 'mobile-contract', 'frozen-ack']);
+  const checks = ['existing-client', 'checkout-repository', 'paid-reconciliation', 'live-ingress', 'portal', 'mobile-contract', 'frozen-ack'];
+  function consumer(H, M, sourceSha256, reviews) {
+    const doc = approve('R', H, M, checks.filter(key => key !== 'frozen-ack'));
+    const probe = { profile: 'hono', revision: H, scenario: 'frozenConsumer', status: 'passed',
+      sideEffects: { confirmations: 3, acknowledgedRewards: 2, reviews }, artifactDigest: reviews ? 'a'.repeat(64) : 'b'.repeat(64) };
+    const ack = { ...candidate, H, M, sourceSha256, profile: 'R', check: 'frozen-ack', result: 'passed', matched: 1, probe };
+    doc.receipts['frozen-ack'] = record(null, ack);
+    return { doc: { ...doc, sourceSha256 }, ack };
+  }
+  const { doc: historical, ack: original } = consumer('c183924c755c0c8149352948d78aa755e5659969', '08daa618fa986e94de3e40b5e9872e444112e339',
+    '97eece99d79909e1a1b2cd4a9c7dd2b3c2e934ebc225f8bbe76e742448c8c81b', 0);
+  const { doc: current, ack } = consumer('ea5f3e1b490f54b30be45fff2293cfc49794ced2', '106cc4689e025b24e1205115c4f51b584d6772aa',
+    '2bded0e983015d709f8200b5b810b0ee70fa126afebae7a730df0ab6e962740b', 2);
+  const r = { ...current, historical };
+  for (const invalid of [historical, current, { ...r, historical: current }, { ...r, M: historical.M },
+    { ...r, historical: { ...historical, sourceSha256: r.sourceSha256 } }]) {
+    record('R', invalid);
+    assert.throws(() => decisionsFor(dir, candidate, 'R'), /R admission/);
+  }
+  for (const changed of [{ probe: undefined }, { sourceSha256: historical.sourceSha256 }, { probe: original.probe },
+    { probe: { ...ack.probe, artifactDigest: original.probe.artifactDigest } },
+    { probe: { ...ack.probe, sideEffects: original.probe.sideEffects } }, { probe: { ...ack.probe, status: 'skipped' } }]) {
+    record('R', { ...r, receipts: { ...r.receipts, 'frozen-ack': record(null, { ...ack, ...changed }) } });
+    assert.throws(() => decisionsFor(dir, candidate, 'R'), /R observation/);
+  }
+  record('R', { ...r, historical: { ...historical, receipts: r.receipts } });
+  assert.throws(() => decisionsFor(dir, candidate, 'R'), /R observation/);
   const rDigest = record('R', r);
   assert.equal(decisionsFor(dir, candidate, 'R').R.digest, rDigest);
   assert.throws(() => decisionsFor(dir, candidate, 'E'), /E.json/);
@@ -123,7 +148,7 @@ test('P10: existing consumers need a frozen ACK, independent E needs both approv
     assert.throws(() => decisionsFor(dir, candidate, 'E'), /E admission/);
     assert.equal(decisionsFor(dir, candidate, 'R').R.M, r.M);
   }
-  for (const change of [{H: r.H}, {M: r.M}, {requiresR: '9'.repeat(64)}, {M: e.H}, {decision: 'block'}]) {
+  for (const change of [{H: r.H}, {M: r.M}, {H: historical.H}, {M: historical.M}, {requiresR: '9'.repeat(64)}, {M: e.H}, {decision: 'block'}]) {
     record('E', {...e, ...change});
     assert.throws(() => decisionsFor(dir, candidate, 'E'), /E admission/);
   }
