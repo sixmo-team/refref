@@ -33,24 +33,29 @@ export async function hasOfferAccess(tx: Transaction, grant: PartnerGrant) {
 // The caller of reserve holds the group party lock through insertion. Reuse
 // after a refund, code changes or ownership changes is still use. The F order
 // evidence includes already accepted checkouts not yet delivered by H.
+// An anonymous V1 order with unknown transport can contradict a clean
+// history, but its metadata cannot establish payment or code ownership.
 async function usage(tx: Transaction, projectId: string, externalId: string, codeId: string) {
   const [facts] = await tx.execute<{ used: boolean; paid: boolean; pending: boolean; pendingFirst: boolean }>(sql`
     WITH buyer AS (SELECT participant_id FROM ${p.identity} WHERE project_id=${projectId}
       AND origin='tenant' AND external_id=${externalId}),
-    orders AS (SELECT e.code_id FROM ${p.purchase} b JOIN ${p.event} e ON e.project_id=b.project_id AND e.id=b.event_id
+    orders AS (SELECT e.code_id, b.buyer_id IS NULL AND e.transport='unknown' AS unresolved
+      FROM ${p.purchase} b JOIN ${p.event} e ON e.project_id=b.project_id AND e.id=b.event_id
       WHERE b.project_id=${projectId} AND (b.buyer_id IN (SELECT participant_id FROM buyer)
-        OR (b.buyer_id IS NULL AND b.mode='classic' AND e.transport='api'
-          AND e.metadata#>>'{customData,userId}'=${externalId}))
+        OR (b.buyer_id IS NULL AND b.mode='classic' AND e.transport IN ('api','unknown')
+          AND e.metadata#>'{customData,userId}'=to_jsonb(${externalId}::text)))
         AND (b.paid_minor>0 OR (b.mode='classic' AND (e.metadata->>'orderAmount')::numeric>0))),
     held AS (SELECT code_id,phase,offer FROM ${p.reservation} WHERE project_id=${projectId} AND phase<>'released'
       AND buyer_id IN (SELECT participant_id FROM buyer)),
     outstanding AS (SELECT snapshot FROM ${p.orderEvidence} e WHERE e.project_id=${projectId} AND e.external_id=${externalId}
       AND NOT EXISTS (SELECT FROM ${p.purchase} b WHERE b.project_id=e.project_id AND b.resource_type='order'
         AND b.external_resource_id=e.order_id))
-    SELECT (EXISTS (SELECT FROM held WHERE code_id=${codeId}) OR EXISTS (SELECT FROM orders WHERE code_id=${codeId})
+    SELECT (EXISTS (SELECT FROM held WHERE code_id=${codeId})
+      OR EXISTS (SELECT FROM orders WHERE NOT unresolved AND code_id=${codeId})
       OR EXISTS (SELECT FROM outstanding WHERE snapshot#>>'{attribution,codeId}'=${codeId})) AS used,
-      EXISTS (SELECT FROM orders) AS paid,
-      (EXISTS (SELECT FROM held WHERE phase<>'consumed') OR EXISTS (SELECT FROM outstanding)) AS pending,
+      EXISTS (SELECT FROM orders WHERE NOT unresolved) AS paid,
+      (EXISTS (SELECT FROM held WHERE phase<>'consumed') OR EXISTS (SELECT FROM outstanding)
+        OR EXISTS (SELECT FROM orders WHERE unresolved)) AS pending,
       (EXISTS (SELECT FROM held WHERE phase<>'consumed' AND offer->>'firstPaidOnly'='true') OR
         EXISTS (SELECT FROM outstanding WHERE snapshot->>'firstPaidOnly'='true')) AS "pendingFirst"`);
   if (!facts) fail("conflict", "Cannot establish buyer history.");

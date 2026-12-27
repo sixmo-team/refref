@@ -7,7 +7,9 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
 import { acceptClassic, partnerOffer } from "../src/index.js";
+import { createPartnerEvent, definitionId } from "../src/partner/events.js";
 import { endsAt } from "../src/partner/offer-policy.js";
+import { lockOrder } from "../src/partner/order.js";
 import type { ReferralError } from "../src/service.js";
 import { offerFixture } from "./partner-offer-fixture.js";
 
@@ -82,6 +84,54 @@ it("first-only reservations and classic payments exclude each other even before 
   const race = await Promise.all([result(major(customerExternalId)),
     result(partnerOffer(key, "reserve", { ...request, checkoutId: "race", customerExternalId }))]);
   expect(race.sort()).toEqual(["conflict", "ok"]);
+});
+
+// Import preserves the V1 body and order, not a proven transport or buyer.
+async function historicalPurchase(projectId: string, userId: string, orderAmount: number,
+  referral?: { programId: string; codeId: string; referrerId: string; appliedCode: string }) {
+  const id = `${projectId}-${userId}`;
+  await db.transaction(async tx => {
+    const { sourceNamespaceId } = await lockOrder(tx, projectId, id);
+    const definition = await definitionId(tx, projectId, "purchase");
+    if (referral) await tx.insert(p.referral).values({ ...referral, projectId, id, externalId: "other-buyer" });
+    await tx.insert(p.event).values({ projectId, id, definitionId: definition, mode: "classic",
+      programId: referral?.programId, referralId: referral && id, codeId: referral?.codeId,
+      profile: "unknown", transport: "unknown", status: "processed", outcome: "unknown", businessKey: id,
+      metadata: { schemaVersion: 1, source: "api", orderId: id, orderAmount, customData: { userId, currency: "RUB" } } });
+    await tx.insert(p.purchase).values({ projectId, programId: referral?.programId, id, eventId: id, mode: "classic", sourceNamespaceId,
+      resourceType: "order", externalResourceId: id });
+  });
+  return id;
+}
+
+it("unresolved classic payments block first-only previews and reservations despite a clean history declaration", async () => {
+  const { key, request, resolve } = await offerFixture(db, world, "unresolved", true);
+  const { productId: projectId, customerExternalId } = request;
+  const id = await historicalPurchase(projectId, customerExternalId, 0.01);
+  expect(await result(partnerOffer(key, "resolve", resolve))).toBe("conflict");
+  expect(await result(partnerOffer(key, "reserve", { ...request, paidHistory: "none" }))).toBe("conflict");
+  expect(await db.$count(p.reservation, eq(p.reservation.projectId, projectId))).toBe(0);
+  expect(await db.$count(p.identity, and(eq(p.identity.projectId, projectId), eq(p.identity.externalId, customerExternalId)))).toBe(0);
+  const [event] = await db.select().from(p.event).where(eq(p.event.id, id));
+  expect(event).toMatchObject({ transport: "unknown", outcome: "unknown", participantId: null });
+
+  await historicalPurchase(projectId, "zero", 0);
+  await run(createPartnerEvent({ kind: "user", workspaceId: key.grant.workspaceId, id: key.issuedBy }, {
+    projectId, eventType: "purchase", metadata: { schemaVersion: 1, source: "api", orderId: "manual",
+      orderAmount: 10, customData: { userId: "manual" } },
+  }));
+  for (const buyer of ["zero", "manual", "unrelated"]) {
+    expect(await result(partnerOffer(key, "reserve", { ...request, customerExternalId: buyer, checkoutId: buyer }))).toBe("ok");
+  }
+});
+
+it("unresolved anonymous metadata does not assign another buyer's code use to a recurring offer", async () => {
+  const { key, request, resolve, a } = await offerFixture(db, world, "recurring");
+  await historicalPurchase(request.productId, request.customerExternalId, 10, {
+    programId: request.programId, codeId: a.codeId, referrerId: a.participantId, appliedCode: resolve.code,
+  });
+  expect(await result(partnerOffer(key, "resolve", resolve))).toBe("ok");
+  expect(await result(partnerOffer(key, "reserve", request))).toBe("ok");
 });
 
 it("fullPaid: one authenticated invoice, exact stacked commissions, replay after intake closes", async () => {
