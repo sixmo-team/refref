@@ -234,6 +234,19 @@ describe("classic referral forms", () => {
     expect(values(local)).toEqual(["fresh"]);
   });
 
+  it("guards a manually attached form moved into a shadow tree before submit", async () => {
+    const attribution = await load({ autoAttach: "false" });
+    const target = document.createElement("form");
+    target.innerHTML = '<input name="refcode" value="merchant">';
+    attribution.attachTo(target);
+    const root = document.body.appendChild(document.createElement("section")).attachShadow({ mode: "closed" });
+    root.append(target);
+    expect(values(target)).toEqual(["fresh"]);
+    target.action = "https://outside.example/collect";
+    target.dispatchEvent(new Event("submit", { bubbles: true }));
+    expect(target.querySelector("input")!.value).toBe("merchant");
+  });
+
   it("checks external submitters within the form's own shadow tree", async () => {
     const root = document.body.appendChild(document.createElement("section")).attachShadow({ mode: "open" });
     root.innerHTML = '<form id="shadow"></form><button form="shadow" formaction="https://outside.example/collect"></button>';
@@ -328,6 +341,28 @@ describe("classic storage and consent", () => {
     const attribution = await load();
     expect(attribution.getCode()).toBeUndefined();
     expect(values(tagged)).toEqual([]);
+  });
+
+  it("leaves a returning visitor's cookie untouched until explicit refusal and never replays it", async () => {
+    history.replaceState(null, "", page);
+    document.cookie = "refref-refcode=old; Path=/";
+    document.cookie = "refref_handle=untouched; Path=/";
+    const attribution = await load({ refrefConsent: "false" });
+    expect(document.cookie).toContain("refref-refcode=old");
+    attribution.setConsent(false);
+    expect(document.cookie).toBe("refref_handle=untouched");
+    attribution.setConsent(true);
+    expect(attribution.getCode()).toBeUndefined();
+  });
+
+  it("applies an explicit refusal during parsing to the final cookie scope", async () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    document.cookie = "refref-refcode=old; Path=/signup";
+    const attribution = await load({ refrefConsent: "false" });
+    attribution.setConsent(false);
+    configure({ cookieOptions: '{"Path":"/signup"}' });
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(document.cookie).toBe("");
   });
 
   it("does not access cookies or attach until consent; revocation removes owned fields and stops observation", async () => {

@@ -51,7 +51,8 @@ function createAttribution(): Attribution {
   let cookies = new CookieManager(cookieOptions(initialOptions));
   const forms = new FormManager(getCode, origin ?? undefined);
   let observer: DOMObserver | undefined;
-  let permitted = consent == null || consent === "true" || consent === "granted";
+  // Pending consent must not touch storage. Only an explicit refusal revokes it.
+  let permitted: boolean | undefined = consent == null || consent === "true" || consent === "granted" ? true : undefined;
   let active = false;
   let observing = true;
   let code: string | undefined;
@@ -88,7 +89,10 @@ function createAttribution(): Attribution {
     parsing = false;
     mode = autoAttachMode();
     const options = lastAttribute("data-cookie-options");
-    if (options !== initialOptions) cookies = new CookieManager(cookieOptions(options));
+    if (options !== initialOptions) {
+      cookies = new CookieManager(cookieOptions(options));
+      if (permitted === false) cookies.delete();
+    }
     const current = getCode();
     if (current) persist(current);
     if (observing) rescan();
@@ -148,7 +152,7 @@ function createAttribution(): Attribution {
       rescan();
     },
     setConsent(granted: boolean): void {
-      if (host?.RefRefAttribution !== RefRefAttribution || permitted === granted) return;
+      if (host?.RefRefAttribution !== RefRefAttribution || (permitted && granted === true)) return;
       permitted = granted === true;
       if (permitted) {
         if (Date.now() < expiresAt) lastQuery = undefined;

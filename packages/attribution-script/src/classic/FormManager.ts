@@ -1,6 +1,8 @@
 import { FIELD } from "./constants.js";
 import type { AutoAttachMode } from "./types.js";
 
+const submissionEvents = ["submit", "formdata"];
+
 type Attachment = {
   root: Node;
   input: HTMLInputElement;
@@ -43,8 +45,8 @@ export class FormManager {
     return true;
   }
 
-  // A form= change may send our input to a form we never attached to.
-  // Capture on the tree root: submit() skips submit but still fires formdata.
+  // Guard the form across shadow boundary moves and its root for form= reassignment.
+  // Direct submit() skips submit but still fires formdata.
   private checkDestination = (event: Event) => {
     const recipient = event.target;
     if (!(recipient instanceof HTMLFormElement)) return;
@@ -100,9 +102,9 @@ export class FormManager {
       field = { root, input, original: existing?.value, written: undefined };
       this.attached.set(form, field);
       const count = this.roots.get(root) ?? 0;
-      if (!count) {
-        root.addEventListener("submit", this.checkDestination, true);
-        root.addEventListener("formdata", this.checkDestination, true);
+      for (const type of submissionEvents) {
+        HTMLFormElement.prototype.addEventListener.call(form, type, this.checkDestination, true);
+        if (!count) root.addEventListener(type, this.checkDestination, true);
       }
       this.roots.set(root, count + 1);
     }
@@ -119,10 +121,10 @@ export class FormManager {
     const { root } = field;
     const count = this.roots.get(root)! - 1;
     if (count) this.roots.set(root, count);
-    else {
-      this.roots.delete(root);
-      root.removeEventListener("submit", this.checkDestination, true);
-      root.removeEventListener("formdata", this.checkDestination, true);
+    else this.roots.delete(root);
+    for (const type of submissionEvents) {
+      HTMLFormElement.prototype.removeEventListener.call(form, type, this.checkDestination, true);
+      if (!count) root.removeEventListener(type, this.checkDestination, true);
     }
     if (field.original === undefined) field.input.remove();
     else if (field.input.value === field.written) field.input.value = field.original;

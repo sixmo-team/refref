@@ -219,7 +219,11 @@ test("Attribution ownership and consent through a real submission", async (t) =>
   });
   const page = await browser.newPage({ serviceWorkers: "block" });
   await page.clock.install();
+  await page.context().addCookies([{ name: "refref-refcode", value: "returning", url: origin }]);
   await page.goto(`${origin}/?refcode=fresh`);
+  assert.equal(await page.evaluate(() => document.cookie), "refref-refcode=returning");
+  await page.evaluate(() => window.RefRefAttribution.setConsent(false));
+  assert.deepEqual(await page.context().cookies(), []);
   async function submit() {
     const response = page.waitForResponse(`${origin}/submit`);
     await page.evaluate(() => document.forms[0].submit());
@@ -289,16 +293,24 @@ test("formExtensions: parser-loaded UMD, real Chromium submission and last-momen
   }
   assert.deepEqual(submissions.map((data) => data.getAll("refcode")), [["fresh"], [], ["fresh"]]);
   // Direct submit bypasses submit listeners and runs before mutation delivery.
-  for (const scenario of ["action", "reassign", "shadow"]) {
+  for (const scenario of ["action", "reassign", "shadow", "moved"]) {
     const action = `${foreign}/rejected`;
     const received = page.waitForResponse(action);
     await page.evaluate(({ action, scenario }) => {
       const target = document.createElement("form");
       target.method = "post";
       target.innerHTML = `<input name="case" value="${scenario}">`;
-      if (scenario === "shadow") {
+      if (scenario === "shadow" || scenario === "moved") {
         const root = document.body.appendChild(document.createElement("section")).attachShadow({ mode: "open" });
         target.id = "checkout";
+        if (scenario === "moved") {
+          window.RefRefAttribution.attachTo(target);
+          root.append(target);
+          if (new FormData(target).get("refcode") !== "fresh") throw new Error("Missing code before action change");
+          target.action = action;
+          target.submit();
+          return;
+        }
         root.append(target);
         window.RefRefAttribution.attachTo(target);
         const submitter = document.createElement("button");
