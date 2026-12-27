@@ -1,0 +1,3282 @@
+openapi: 3.1.0
+info:
+  title: RefRef Partner API
+  version: 0.1.0
+  description: JSON bodies are limited to 256 KiB. Schemas describe structural validation; ownership, history and arithmetic are checked by the server. An API key needs the listed action for the submitted form.
+servers:
+  - url: /tracking
+paths:
+  /:
+    get:
+      operationId: getRootHealth
+      tags:
+        - Health
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /health:
+    get:
+      operationId: getHealth
+      tags:
+        - Health
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /openapi:
+    get:
+      operationId: getOpenApiDocument
+      security: []
+      responses:
+        "200":
+          description: This OpenAPI document
+          content:
+            text/yaml:
+              schema:
+                type: string
+  /v1/programs/{id}:
+    get:
+      operationId: getProgram
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - classic
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Published program
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProgramResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+  /v1/widget/init:
+    post:
+      operationId: initWidget
+      security:
+        - WidgetJWT: []
+      description: The productId must match the signed productId. A participantId in the body never selects the subject.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WidgetRequest"
+      responses:
+        "200":
+          description: Widget configuration and referral link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WidgetResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+  /v1/track/signup:
+    post:
+      operationId: trackSignup
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - classic
+      description: Records a signup at receipt time. A code can supply the missing programId.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/trackSignupRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/trackSignupResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+  /v1/track/purchase:
+    post:
+      operationId: trackPurchase
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - classic
+        - purchase
+      description: Use classic for major units or purchase for a frozen minor-unit order. Never mix the two forms.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/trackPurchaseRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/trackPurchaseResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/referrals/resolve:
+    post:
+      operationId: resolveReferralCode
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - resolve
+      description: Read frozen checkout terms without accepting a purchase.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/resolveReferralCodeRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/resolveReferralCodeResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/landing-context:
+    post:
+      operationId: readLandingContext
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - landing:read
+      description: Server only. Requires explicit permission; browser-originated requests are denied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/readLandingContextRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/readLandingContextResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/resolve:
+    post:
+      operationId: offer_resolve
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - offer:resolve
+      description: Offer resolve. Requires the offer:resolve grant for this program.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/offer_resolveRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/offer_resolveResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/reserve:
+    post:
+      operationId: offer_reserve
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - reserve
+      description: Offer reserve. Requires the reserve grant for this program.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/offer_reserveRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/offer_reserveResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/bind:
+    post:
+      operationId: offer_bind
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - bind
+      description: Offer bind. Requires the bind grant for this program.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/offer_bindRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/offer_bindResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/settle:
+    post:
+      operationId: offer_settle
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - settle
+      description: Offer settle. Requires the settle grant for this program.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/offer_settleRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/offer_settleResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/grant:
+    post:
+      operationId: offer_grant
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - settle
+      description: Offer grant. Requires the settle grant for this program.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/offer_grantRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/offer_grantResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/release:
+    post:
+      operationId: offer_release
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - release
+      description: Offer release. Requires the release grant for this program.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/offer_releaseRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/offer_releaseResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+  /v1/offer/adjust:
+    post:
+      operationId: adjustOffer
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - adjust
+      description: Record a purchase adjustment. Pending or review is not an applied adjustment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/adjustOfferRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/adjustOfferResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: Server-side only. Never send a key to the browser.
+    WidgetJWT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Classic HS256 JWT issued by the merchant backend. Requires productId, sub, iat and exp. Maximum lifetime one hour. No API key.
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        service:
+          type: string
+          const: refref-api
+        checks:
+          type: object
+          properties:
+            api:
+              type: object
+              properties:
+                ok:
+                  type: boolean
+              required:
+                - ok
+              additionalProperties: false
+            database:
+              type: object
+              properties:
+                ok:
+                  type: boolean
+              required:
+                - ok
+              additionalProperties: false
+          required:
+            - api
+            - database
+          additionalProperties: false
+      required:
+        - ok
+        - service
+        - checks
+      additionalProperties: false
+    AccessError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
+      additionalProperties: false
+    TrackingError:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: false
+        message:
+          type: string
+        code:
+          type: string
+        statusCode:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+      required:
+        - success
+        - message
+        - code
+        - statusCode
+      additionalProperties: false
+    AccessOrTrackingError:
+      anyOf:
+        - type: object
+          properties:
+            error:
+              type: string
+            message:
+              type: string
+          required:
+            - error
+            - message
+          additionalProperties: false
+        - type: object
+          properties:
+            success:
+              type: boolean
+              const: false
+            message:
+              type: string
+            code:
+              type: string
+            statusCode:
+              type: integer
+              minimum: -9007199254740991
+              maximum: 9007199254740991
+          required:
+            - success
+            - message
+            - code
+            - statusCode
+          additionalProperties: false
+    ProgramResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          properties:
+            id:
+              type: string
+            productId:
+              type: string
+            programTemplateId:
+              type: string
+            name:
+              type: string
+            status:
+              type: string
+              const: active
+            startDate:
+              anyOf:
+                - type: string
+                  allOf:
+                    - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                    - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+                - type: "null"
+            endDate:
+              anyOf:
+                - type: string
+                  allOf:
+                    - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                    - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+                - type: "null"
+            createdAt:
+              type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            updatedAt:
+              type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            config:
+              anyOf:
+                - type: object
+                  properties:
+                    schemaVersion:
+                      type: number
+                    actions:
+                      type: array
+                      items: {}
+                    rewardConfig: {}
+                    brandConfig: {}
+                    notification: {}
+                    templateConfig: {}
+                    widgetConfig: {}
+                    selfService:
+                      type: object
+                      properties:
+                        enabled:
+                          type: boolean
+                        termsId:
+                          type: string
+                      additionalProperties: false
+                    serverTracking:
+                      type: object
+                      properties:
+                        calculationVersion:
+                          type: number
+                        approvedAt:
+                          type: string
+                        ownershipVerified:
+                          type: boolean
+                      required:
+                        - calculationVersion
+                        - approvedAt
+                        - ownershipVerified
+                      additionalProperties: false
+                  additionalProperties: false
+                - type: "null"
+          required:
+            - id
+            - productId
+            - programTemplateId
+            - name
+            - status
+            - startDate
+            - endDate
+            - createdAt
+            - updatedAt
+            - config
+          additionalProperties: false
+      required:
+        - success
+        - data
+      additionalProperties: false
+    WidgetRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: \S
+        refcode:
+          type: string
+          minLength: 1
+          maxLength: 64
+        participantId:
+          type: string
+      required:
+        - productId
+      additionalProperties: false
+    WidgetResponse:
+      type: object
+      properties:
+        position:
+          type: string
+          enum:
+            - bottom-right
+            - bottom-left
+            - top-right
+            - top-left
+        triggerText:
+          type: string
+        icon:
+          type: string
+          enum:
+            - gift
+            - heart
+            - star
+            - zap
+        title:
+          type: string
+        subtitle:
+          type: string
+        logoUrl:
+          type: string
+        cssVariables:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+        shareMessage:
+          type: string
+        enabledPlatforms:
+          type: object
+          propertyNames:
+            type: string
+            enum:
+              - facebook
+              - twitter
+              - linkedin
+              - whatsapp
+              - email
+              - instagram
+              - telegram
+          additionalProperties:
+            type: boolean
+          required:
+            - facebook
+            - twitter
+            - linkedin
+            - whatsapp
+            - email
+            - instagram
+            - telegram
+        referralLink:
+          type: string
+        productName:
+          type: string
+      required:
+        - position
+        - triggerText
+        - icon
+        - title
+        - subtitle
+        - logoUrl
+        - shareMessage
+        - enabledPlatforms
+        - referralLink
+        - productName
+      additionalProperties: false
+    trackSignupRequest:
+      type: object
+      properties:
+        orderAmountMinor:
+          not: {}
+        referralSnapshot:
+          not: {}
+        customer:
+          not: {}
+        customerExternalId:
+          not: {}
+        projectId:
+          not: {}
+        workspaceId:
+          not: {}
+        environment:
+          not: {}
+        timestamp:
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+        productId:
+          type: string
+          minLength: 1
+        programId:
+          type: string
+          minLength: 1
+        payload:
+          type: object
+          properties:
+            orderAmountMinor:
+              not: {}
+            referralSnapshot:
+              not: {}
+            customer:
+              not: {}
+            customerExternalId:
+              not: {}
+            projectId:
+              not: {}
+            workspaceId:
+              not: {}
+            environment:
+              not: {}
+            productId:
+              not: {}
+            programId:
+              not: {}
+            userId:
+              type: string
+              minLength: 1
+            name:
+              type: string
+              maxLength: 200
+            email:
+              type: string
+              maxLength: 320
+              format: email
+              pattern: ^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+            refcode:
+              type: string
+              minLength: 1
+          required:
+            - userId
+      required:
+        - timestamp
+        - productId
+        - payload
+    trackSignupResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        eventId:
+          type: string
+        message:
+          type: string
+          const: Signup tracked successfully.
+      required:
+        - success
+        - eventId
+        - message
+      additionalProperties: false
+    trackPurchaseRequest:
+      anyOf:
+        - type: object
+          properties:
+            orderAmountMinor:
+              not: {}
+            referralSnapshot:
+              not: {}
+            customer:
+              not: {}
+            customerExternalId:
+              not: {}
+            projectId:
+              not: {}
+            workspaceId:
+              not: {}
+            environment:
+              not: {}
+            timestamp:
+              type: string
+              format: date-time
+              pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            productId:
+              type: string
+              minLength: 1
+            programId:
+              type: string
+              minLength: 1
+            payload:
+              type: object
+              properties:
+                orderAmountMinor:
+                  not: {}
+                referralSnapshot:
+                  not: {}
+                customer:
+                  not: {}
+                customerExternalId:
+                  not: {}
+                projectId:
+                  not: {}
+                workspaceId:
+                  not: {}
+                environment:
+                  not: {}
+                productId:
+                  not: {}
+                programId:
+                  not: {}
+                userId:
+                  type: string
+                  minLength: 1
+                orderAmount:
+                  type: number
+                  exclusiveMinimum: 0
+                orderId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                productIds:
+                  type: array
+                  items:
+                    type: string
+                currency:
+                  default: USD
+                  type: string
+                  minLength: 1
+              required:
+                - userId
+                - orderAmount
+                - orderId
+          required:
+            - timestamp
+            - productId
+            - payload
+        - type: object
+          properties:
+            productId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            programId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            timestamp:
+              type: string
+              format: date-time
+              pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            payload:
+              type: object
+              properties:
+                orderId:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{1,200}$
+                orderAmountMinor:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 9007199254740991
+                currency:
+                  type: string
+                  enum:
+                    - USD
+                    - EUR
+                    - GBP
+                    - RUB
+                referralSnapshot:
+                  type: object
+                  properties:
+                    calculationVersion:
+                      type: number
+                      const: 1
+                    firstPaidOnly:
+                      type: boolean
+                    buyerDiscount:
+                      oneOf:
+                        - type: object
+                          properties:
+                            kind:
+                              type: string
+                              const: none
+                          required:
+                            - kind
+                          additionalProperties: false
+                        - type: object
+                          properties:
+                            kind:
+                              type: string
+                              const: fixed
+                            amountMinor:
+                              type: integer
+                              minimum: 0
+                              maximum: 9007199254740991
+                            minPurchaseAmountMinor:
+                              anyOf:
+                                - type: integer
+                                  minimum: 0
+                                  maximum: 9007199254740991
+                                - type: "null"
+                          required:
+                            - kind
+                            - amountMinor
+                            - minPurchaseAmountMinor
+                          additionalProperties: false
+                        - type: object
+                          properties:
+                            kind:
+                              type: string
+                              const: percent
+                            percentDecimal:
+                              type: string
+                              pattern: ^(?:100(?:\.0{1,6})?|(?:0|[1-9]\d?)(?:\.\d{1,6})?)$
+                            minPurchaseAmountMinor:
+                              anyOf:
+                                - type: integer
+                                  minimum: 0
+                                  maximum: 9007199254740991
+                                - type: "null"
+                          required:
+                            - kind
+                            - percentDecimal
+                            - minPurchaseAmountMinor
+                          additionalProperties: false
+                    commission:
+                      type: object
+                      properties:
+                        basis:
+                          anyOf:
+                            - type: string
+                              enum:
+                                - base_amount
+                                - payable_amount
+                            - type: "null"
+                        rules:
+                          maxItems: 32
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              ruleId:
+                                type: string
+                                pattern: ^[A-Za-z0-9_-]{1,200}$
+                              priority:
+                                type: integer
+                                minimum: -9007199254740991
+                                maximum: 9007199254740991
+                              config:
+                                type: object
+                                properties:
+                                  schemaVersion:
+                                    type: number
+                                    const: 1
+                                  trigger:
+                                    type: object
+                                    properties:
+                                      event:
+                                        type: string
+                                        const: purchase
+                                    required:
+                                      - event
+                                    additionalProperties: false
+                                  participantType:
+                                    type: string
+                                    const: referrer
+                                  conditions:
+                                    type: object
+                                    properties:
+                                      firstPaidOnly:
+                                        type: boolean
+                                    required:
+                                      - firstPaidOnly
+                                    additionalProperties: false
+                                  reward:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        const: cash
+                                      amount:
+                                        type: number
+                                        minimum: 0
+                                      unit:
+                                        type: string
+                                        enum:
+                                          - fixed
+                                          - percent
+                                      currency:
+                                        type: string
+                                        enum:
+                                          - USD
+                                          - EUR
+                                          - GBP
+                                          - RUB
+                                      minPurchaseAmount:
+                                        type: number
+                                        minimum: 0
+                                      validityDays:
+                                        type: integer
+                                        exclusiveMinimum: 0
+                                        maximum: 9007199254740991
+                                    required:
+                                      - type
+                                      - amount
+                                      - unit
+                                      - currency
+                                    additionalProperties: false
+                                required:
+                                  - schemaVersion
+                                  - trigger
+                                  - participantType
+                                  - reward
+                                additionalProperties: false
+                            required:
+                              - ruleId
+                              - priority
+                              - config
+                            additionalProperties: false
+                      required:
+                        - basis
+                        - rules
+                      additionalProperties: false
+                    schemaVersion:
+                      type: number
+                      const: 1
+                    acceptedAt:
+                      type: string
+                      format: date-time
+                      pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                    offerVersion:
+                      type: string
+                      pattern: ^[a-f0-9]{64}$
+                    attribution:
+                      type: object
+                      properties:
+                        productId:
+                          type: string
+                          pattern: ^[A-Za-z0-9_-]{1,200}$
+                        programId:
+                          type: string
+                          pattern: ^[A-Za-z0-9_-]{1,200}$
+                        codeId:
+                          type: string
+                          pattern: ^[A-Za-z0-9_-]{1,200}$
+                        codeValue:
+                          type: string
+                          pattern: ^[a-z0-9]{3,32}$
+                        referrerParticipantId:
+                          type: string
+                          pattern: ^[A-Za-z0-9_-]{1,200}$
+                      required:
+                        - productId
+                        - programId
+                        - codeId
+                        - codeValue
+                        - referrerParticipantId
+                      additionalProperties: false
+                    pricing:
+                      type: object
+                      properties:
+                        planCode:
+                          type: string
+                          minLength: 1
+                          maxLength: 100
+                        priceVersion:
+                          type: string
+                          minLength: 1
+                          maxLength: 200
+                        currency:
+                          type: string
+                          enum:
+                            - USD
+                            - EUR
+                            - GBP
+                            - RUB
+                        baseAmountMinor:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        discountAmountMinor:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        payableAmountMinor:
+                          type: integer
+                          exclusiveMinimum: 0
+                          maximum: 9007199254740991
+                        buyerDiscountApplicable:
+                          type: boolean
+                        buyerDiscountReason:
+                          anyOf:
+                            - type: string
+                              maxLength: 200
+                            - type: "null"
+                      required:
+                        - planCode
+                        - priceVersion
+                        - currency
+                        - baseAmountMinor
+                        - discountAmountMinor
+                        - payableAmountMinor
+                        - buyerDiscountApplicable
+                        - buyerDiscountReason
+                      additionalProperties: false
+                  required:
+                    - calculationVersion
+                    - firstPaidOnly
+                    - buyerDiscount
+                    - commission
+                    - schemaVersion
+                    - acceptedAt
+                    - offerVersion
+                    - attribution
+                    - pricing
+                  additionalProperties: false
+                userId:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{1,200}$
+                customer:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                    email:
+                      type: string
+                      maxLength: 320
+                      format: email
+                      pattern: ^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+                  required:
+                    - name
+                    - email
+                  additionalProperties: false
+              required:
+                - orderId
+                - orderAmountMinor
+                - currency
+                - referralSnapshot
+                - userId
+                - customer
+              additionalProperties: false
+          required:
+            - productId
+            - programId
+            - timestamp
+            - payload
+          additionalProperties: false
+    trackPurchaseResponse:
+      anyOf:
+        - type: object
+          properties:
+            success:
+              type: boolean
+              const: true
+            eventId:
+              type: string
+            message:
+              type: string
+              const: Purchase tracked successfully.
+          required:
+            - success
+            - eventId
+            - message
+          additionalProperties: false
+        - type: object
+          properties:
+            productId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            programId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            success:
+              type: boolean
+              const: true
+            message:
+              type: string
+            eventId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            orderId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            codeId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            customerExternalId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            participantId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            referralId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            referrerParticipantId:
+              type: string
+              pattern: ^[A-Za-z0-9_-]{1,200}$
+            rewardIds:
+              maxItems: 32
+              type: array
+              items:
+                type: string
+                pattern: ^[A-Za-z0-9_-]{1,200}$
+            rewards:
+              maxItems: 32
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,200}$
+                  ruleId:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,200}$
+                  participantId:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,200}$
+                  type:
+                    type: string
+                    const: cash
+                  amountMinor:
+                    type: integer
+                    minimum: 0
+                    maximum: 9999999999
+                  currency:
+                    type: string
+                    enum:
+                      - USD
+                      - EUR
+                      - GBP
+                      - RUB
+                  config:
+                    type: object
+                    properties:
+                      schemaVersion:
+                        type: number
+                        const: 1
+                      trigger:
+                        type: object
+                        properties:
+                          event:
+                            type: string
+                            const: purchase
+                        required:
+                          - event
+                        additionalProperties: false
+                      participantType:
+                        type: string
+                        const: referrer
+                      conditions:
+                        type: object
+                        properties:
+                          firstPaidOnly:
+                            type: boolean
+                        required:
+                          - firstPaidOnly
+                        additionalProperties: false
+                      reward:
+                        type: object
+                        properties:
+                          type:
+                            type: string
+                            const: cash
+                          amount:
+                            type: number
+                            minimum: 0
+                          unit:
+                            type: string
+                            enum:
+                              - fixed
+                              - percent
+                          currency:
+                            type: string
+                            enum:
+                              - USD
+                              - EUR
+                              - GBP
+                              - RUB
+                          minPurchaseAmount:
+                            type: number
+                            minimum: 0
+                          validityDays:
+                            type: integer
+                            exclusiveMinimum: 0
+                            maximum: 9007199254740991
+                        required:
+                          - type
+                          - amount
+                          - unit
+                          - currency
+                        additionalProperties: false
+                    required:
+                      - schemaVersion
+                      - trigger
+                      - participantType
+                      - reward
+                    additionalProperties: false
+                required:
+                  - id
+                  - ruleId
+                  - participantId
+                  - type
+                  - amountMinor
+                  - currency
+                  - config
+                additionalProperties: false
+            duplicate:
+              type: boolean
+          required:
+            - productId
+            - programId
+            - success
+            - message
+            - eventId
+            - orderId
+            - codeId
+            - customerExternalId
+            - participantId
+            - referralId
+            - referrerParticipantId
+            - rewardIds
+            - rewards
+            - duplicate
+          additionalProperties: false
+    resolveReferralCodeRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        programId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        customerExternalId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        code:
+          type: string
+          maxLength: 64
+          pattern: ^\s*[A-Za-z0-9]{3,32}\s*$
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - code
+      additionalProperties: false
+    resolveReferralCodeResponse:
+      type: object
+      properties:
+        productId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        programId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        calculationVersion:
+          type: number
+          const: 1
+        firstPaidOnly:
+          type: boolean
+        buyerDiscount:
+          oneOf:
+            - type: object
+              properties:
+                kind:
+                  type: string
+                  const: none
+              required:
+                - kind
+              additionalProperties: false
+            - type: object
+              properties:
+                kind:
+                  type: string
+                  const: fixed
+                amountMinor:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                minPurchaseAmountMinor:
+                  anyOf:
+                    - type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    - type: "null"
+              required:
+                - kind
+                - amountMinor
+                - minPurchaseAmountMinor
+              additionalProperties: false
+            - type: object
+              properties:
+                kind:
+                  type: string
+                  const: percent
+                percentDecimal:
+                  type: string
+                  pattern: ^(?:100(?:\.0{1,6})?|(?:0|[1-9]\d?)(?:\.\d{1,6})?)$
+                minPurchaseAmountMinor:
+                  anyOf:
+                    - type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    - type: "null"
+              required:
+                - kind
+                - percentDecimal
+                - minPurchaseAmountMinor
+              additionalProperties: false
+        commission:
+          type: object
+          properties:
+            basis:
+              anyOf:
+                - type: string
+                  enum:
+                    - base_amount
+                    - payable_amount
+                - type: "null"
+            rules:
+              maxItems: 32
+              type: array
+              items:
+                type: object
+                properties:
+                  ruleId:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{1,200}$
+                  priority:
+                    type: integer
+                    minimum: -9007199254740991
+                    maximum: 9007199254740991
+                  config:
+                    type: object
+                    properties:
+                      schemaVersion:
+                        type: number
+                        const: 1
+                      trigger:
+                        type: object
+                        properties:
+                          event:
+                            type: string
+                            const: purchase
+                        required:
+                          - event
+                        additionalProperties: false
+                      participantType:
+                        type: string
+                        const: referrer
+                      conditions:
+                        type: object
+                        properties:
+                          firstPaidOnly:
+                            type: boolean
+                        required:
+                          - firstPaidOnly
+                        additionalProperties: false
+                      reward:
+                        type: object
+                        properties:
+                          type:
+                            type: string
+                            const: cash
+                          amount:
+                            type: number
+                            minimum: 0
+                          unit:
+                            type: string
+                            enum:
+                              - fixed
+                              - percent
+                          currency:
+                            type: string
+                            enum:
+                              - USD
+                              - EUR
+                              - GBP
+                              - RUB
+                          minPurchaseAmount:
+                            type: number
+                            minimum: 0
+                          validityDays:
+                            type: integer
+                            exclusiveMinimum: 0
+                            maximum: 9007199254740991
+                        required:
+                          - type
+                          - amount
+                          - unit
+                          - currency
+                        additionalProperties: false
+                    required:
+                      - schemaVersion
+                      - trigger
+                      - participantType
+                      - reward
+                    additionalProperties: false
+                required:
+                  - ruleId
+                  - priority
+                  - config
+                additionalProperties: false
+          required:
+            - basis
+            - rules
+          additionalProperties: false
+        codeId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        canonicalCode:
+          type: string
+          pattern: ^[a-z0-9]{3,32}$
+        referrerParticipantId:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,200}$
+        referrerDisplayName:
+          type: string
+          maxLength: 100
+        currency:
+          type: string
+          enum:
+            - USD
+            - EUR
+            - GBP
+            - RUB
+      required:
+        - productId
+        - programId
+        - calculationVersion
+        - firstPaidOnly
+        - buyerDiscount
+        - commission
+        - codeId
+        - canonicalCode
+        - referrerParticipantId
+        - currency
+      additionalProperties: false
+    readLandingContextRequest:
+      type: object
+      properties:
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        code:
+          type: string
+          maxLength: 64
+          pattern: ^\s*[A-Za-z0-9]{3,32}\s*$
+      required:
+        - programId
+        - code
+      additionalProperties: false
+    readLandingContextResponse:
+      type: object
+      properties:
+        participantId:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: \S
+        displayName:
+          type: string
+        email:
+          type: string
+          format: email
+          pattern: ^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+      required:
+        - participantId
+      additionalProperties: false
+    offer_resolveRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        customerExternalId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        applyAt:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        periodStart:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        planVersion:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        code:
+          type: string
+          maxLength: 64
+          pattern: ^\s*[A-Za-z0-9]{3,32}\s*$
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - applyAt
+        - periodStart
+        - planVersion
+        - code
+      additionalProperties: false
+    offer_resolveResponse:
+      type: object
+      properties:
+        validFrom:
+          anyOf:
+            - type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            - type: "null"
+        validUntil:
+          anyOf:
+            - type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            - type: "null"
+        eligiblePlans:
+          anyOf:
+            - minItems: 1
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 200
+                pattern: \S
+            - type: "null"
+        minMinor:
+          anyOf:
+            - type: string
+              pattern: ^(0|[1-9][0-9]*)$
+            - type: "null"
+        combine:
+          type: string
+          enum:
+            - allow
+            - exclude
+            - unknown
+        usage:
+          type: string
+          const: oncePerTenantCode
+        firstPaidOnly:
+          type: boolean
+        accessGrant:
+          anyOf:
+            - type: object
+              properties:
+                closedPlanRef:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: \S
+                benefitTerm:
+                  type: string
+                  pattern: ^P[1-9]\d{0,3}[DMY]$
+              required:
+                - closedPlanRef
+                - benefitTerm
+              additionalProperties: false
+            - type: "null"
+        commission:
+          anyOf:
+            - type: object
+              properties:
+                basis:
+                  anyOf:
+                    - type: string
+                      enum:
+                        - base_amount
+                        - payable_amount
+                    - type: "null"
+                rules:
+                  maxItems: 32
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      ruleId:
+                        type: string
+                        pattern: ^[A-Za-z0-9_-]{1,200}$
+                      priority:
+                        type: integer
+                        minimum: -9007199254740991
+                        maximum: 9007199254740991
+                      config:
+                        type: object
+                        properties:
+                          schemaVersion:
+                            type: number
+                            const: 1
+                          trigger:
+                            type: object
+                            properties:
+                              event:
+                                type: string
+                                const: purchase
+                            required:
+                              - event
+                            additionalProperties: false
+                          participantType:
+                            type: string
+                            const: referrer
+                          conditions:
+                            type: object
+                            properties:
+                              firstPaidOnly:
+                                type: boolean
+                            required:
+                              - firstPaidOnly
+                            additionalProperties: false
+                          reward:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                const: cash
+                              amount:
+                                type: number
+                                minimum: 0
+                              unit:
+                                type: string
+                                enum:
+                                  - fixed
+                                  - percent
+                              currency:
+                                type: string
+                                enum:
+                                  - USD
+                                  - EUR
+                                  - GBP
+                                  - RUB
+                              minPurchaseAmount:
+                                type: number
+                                minimum: 0
+                              validityDays:
+                                type: integer
+                                exclusiveMinimum: 0
+                                maximum: 9007199254740991
+                            required:
+                              - type
+                              - amount
+                              - unit
+                              - currency
+                            additionalProperties: false
+                        required:
+                          - schemaVersion
+                          - trigger
+                          - participantType
+                          - reward
+                        additionalProperties: false
+                    required:
+                      - ruleId
+                      - priority
+                      - config
+                    additionalProperties: false
+              required:
+                - basis
+                - rules
+              additionalProperties: false
+            - type: "null"
+        meteroidOfferCode:
+          anyOf:
+            - type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            - type: "null"
+        codeId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        canonicalCode:
+          type: string
+          pattern: ^[a-z0-9]{3,32}$
+        referrerParticipantId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        termsId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+      required:
+        - validFrom
+        - validUntil
+        - eligiblePlans
+        - minMinor
+        - combine
+        - usage
+        - firstPaidOnly
+        - accessGrant
+        - commission
+        - meteroidOfferCode
+        - codeId
+        - canonicalCode
+        - referrerParticipantId
+        - termsId
+      additionalProperties: false
+    offer_reserveRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        customerExternalId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        applyAt:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        periodStart:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        planVersion:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        checkoutId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        codeId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        termsId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        consentId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        paidHistory:
+          type: string
+          enum:
+            - none
+            - paid
+            - unknown
+        historyEvidenceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - applyAt
+        - periodStart
+        - planVersion
+        - checkoutId
+        - codeId
+        - termsId
+        - consentId
+        - paidHistory
+        - historyEvidenceId
+      additionalProperties: false
+    offer_reserveResponse:
+      type: object
+      properties:
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        state:
+          type: string
+          enum:
+            - reserved
+            - bound
+            - consumed
+            - released
+        termsId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+      required:
+        - reservationId
+        - state
+        - termsId
+      additionalProperties: false
+    offer_bindRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        customerExternalId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        invoiceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        periodStart:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        periodEnd:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        currency:
+          type: string
+          const: RUB
+        agreedMinor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - reservationId
+        - invoiceId
+        - periodStart
+        - periodEnd
+        - currency
+        - agreedMinor
+      additionalProperties: false
+    offer_bindResponse:
+      type: object
+      properties:
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        invoiceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        state:
+          type: string
+          enum:
+            - reserved
+            - bound
+            - consumed
+            - released
+      required:
+        - reservationId
+        - invoiceId
+        - state
+      additionalProperties: false
+    offer_settleRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        customerExternalId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        orderId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        kind:
+          type: string
+          enum:
+            - paid
+            - zero
+        currency:
+          type: string
+          const: RUB
+        paidMinor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+        confirmedAt:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        evidenceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - reservationId
+        - orderId
+        - kind
+        - currency
+        - paidMinor
+        - confirmedAt
+        - evidenceId
+      additionalProperties: false
+    offer_settleResponse:
+      oneOf:
+        - type: object
+          properties:
+            reservationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            applicationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            duplicate:
+              type: boolean
+            orderId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            codeId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            termsId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            kind:
+              type: string
+              const: paid
+            purchase:
+              type: object
+              properties:
+                eventId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: \S
+                referralId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: \S
+                participantId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: \S
+                referrerParticipantId:
+                  type: string
+                  minLength: 1
+                  maxLength: 200
+                  pattern: \S
+                paidMinor:
+                  type: string
+                  allOf:
+                    - pattern: ^(0|[1-9][0-9]*)$
+                    - pattern: ^[1-9]
+                currency:
+                  type: string
+                  const: RUB
+                rewards:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                        pattern: \S
+                      ruleId:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                        pattern: \S
+                      participantId:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
+                        pattern: \S
+                      type:
+                        type: string
+                        const: cash
+                      amountMinor:
+                        type: string
+                        pattern: ^(0|[1-9][0-9]*)$
+                      currency:
+                        type: string
+                        const: RUB
+                      config:
+                        type: object
+                        properties:
+                          schemaVersion:
+                            type: number
+                            const: 1
+                          trigger:
+                            type: object
+                            properties:
+                              event:
+                                type: string
+                                const: purchase
+                            required:
+                              - event
+                            additionalProperties: false
+                          participantType:
+                            type: string
+                            const: referrer
+                          conditions:
+                            type: object
+                            properties:
+                              firstPaidOnly:
+                                type: boolean
+                            required:
+                              - firstPaidOnly
+                            additionalProperties: false
+                          reward:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                const: cash
+                              amount:
+                                type: number
+                                minimum: 0
+                              unit:
+                                type: string
+                                enum:
+                                  - fixed
+                                  - percent
+                              currency:
+                                type: string
+                                enum:
+                                  - USD
+                                  - EUR
+                                  - GBP
+                                  - RUB
+                              minPurchaseAmount:
+                                type: number
+                                minimum: 0
+                              validityDays:
+                                type: integer
+                                exclusiveMinimum: 0
+                                maximum: 9007199254740991
+                            required:
+                              - type
+                              - amount
+                              - unit
+                              - currency
+                            additionalProperties: false
+                        required:
+                          - schemaVersion
+                          - trigger
+                          - participantType
+                          - reward
+                        additionalProperties: false
+                    required:
+                      - id
+                      - ruleId
+                      - participantId
+                      - type
+                      - amountMinor
+                      - currency
+                      - config
+                    additionalProperties: false
+              required:
+                - eventId
+                - referralId
+                - participantId
+                - referrerParticipantId
+                - paidMinor
+                - currency
+                - rewards
+              additionalProperties: false
+          required:
+            - reservationId
+            - applicationId
+            - duplicate
+            - orderId
+            - codeId
+            - termsId
+            - kind
+            - purchase
+          additionalProperties: false
+        - type: object
+          properties:
+            reservationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            applicationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            duplicate:
+              type: boolean
+            orderId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            codeId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            termsId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            kind:
+              type: string
+              const: zero
+            purchase:
+              type: "null"
+          required:
+            - reservationId
+            - applicationId
+            - duplicate
+            - orderId
+            - codeId
+            - termsId
+            - kind
+            - purchase
+          additionalProperties: false
+    offer_grantRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        customerExternalId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        assignmentId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        closedPlanRef:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        startsAt:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        endsAt:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        evidenceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - reservationId
+        - assignmentId
+        - closedPlanRef
+        - startsAt
+        - endsAt
+        - evidenceId
+      additionalProperties: false
+    offer_grantResponse:
+      type: object
+      properties:
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        applicationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        duplicate:
+          type: boolean
+        assignmentId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        kind:
+          type: string
+          const: grant
+        purchase:
+          type: "null"
+      required:
+        - reservationId
+        - applicationId
+        - duplicate
+        - assignmentId
+        - kind
+        - purchase
+      additionalProperties: false
+    offer_releaseRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        programId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        customerExternalId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        closedAt:
+          type: string
+          allOf:
+            - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+            - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+        closureEvidenceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        unpaid:
+          type: boolean
+          const: true
+        noLiveLink:
+          type: boolean
+          const: true
+        noLiveBenefit:
+          type: boolean
+          const: true
+        noPayableInvoice:
+          type: boolean
+          const: true
+      required:
+        - productId
+        - programId
+        - customerExternalId
+        - reservationId
+        - closedAt
+        - closureEvidenceId
+        - unpaid
+        - noLiveLink
+        - noLiveBenefit
+        - noPayableInvoice
+      additionalProperties: false
+    offer_releaseResponse:
+      type: object
+      properties:
+        reservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        state:
+          type: string
+          const: released
+      required:
+        - reservationId
+        - state
+      additionalProperties: false
+    adjustOfferRequest:
+      oneOf:
+        - type: object
+          properties:
+            productId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            programId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            customerExternalId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            orderId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            resourceType:
+              type: string
+              enum:
+                - invoice
+                - order
+            externalOperationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            currency:
+              type: string
+              enum:
+                - USD
+                - EUR
+                - GBP
+                - RUB
+            amountMinor:
+              type: string
+              allOf:
+                - pattern: ^(0|[1-9][0-9]*)$
+                - pattern: ^[1-9]
+            occurredAt:
+              type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            evidenceId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            kind:
+              type: string
+              enum:
+                - refund
+                - dispute_loss
+                - cancellation
+          required:
+            - productId
+            - programId
+            - customerExternalId
+            - orderId
+            - resourceType
+            - externalOperationId
+            - currency
+            - amountMinor
+            - occurredAt
+            - evidenceId
+            - kind
+          additionalProperties: false
+        - type: object
+          properties:
+            productId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            programId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            customerExternalId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            orderId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            resourceType:
+              type: string
+              enum:
+                - invoice
+                - order
+            externalOperationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            currency:
+              type: string
+              enum:
+                - USD
+                - EUR
+                - GBP
+                - RUB
+            amountMinor:
+              type: string
+              allOf:
+                - pattern: ^(0|[1-9][0-9]*)$
+                - pattern: ^[1-9]
+            occurredAt:
+              type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            evidenceId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+            kind:
+              type: string
+              const: restoration
+            reversesExternalOperationId:
+              type: string
+              minLength: 1
+              maxLength: 200
+              pattern: \S
+          required:
+            - productId
+            - programId
+            - customerExternalId
+            - orderId
+            - resourceType
+            - externalOperationId
+            - currency
+            - amountMinor
+            - occurredAt
+            - evidenceId
+            - kind
+            - reversesExternalOperationId
+          additionalProperties: false
+    adjustOfferResponse:
+      type: object
+      properties:
+        adjustmentId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        orderId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        externalOperationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: \S
+        state:
+          type: string
+          enum:
+            - applied
+            - pending
+            - review
+        duplicate:
+          type: boolean
+      required:
+        - adjustmentId
+        - orderId
+        - externalOperationId
+        - state
+        - duplicate
+      additionalProperties: false

@@ -31,12 +31,13 @@ describe("Health Endpoints", () => {
       expect(response.ok()).toBe(true);
       expect(response.status()).toBe(200);
 
-      const body = await response.json();
+      const body = (await response.json()) as Record<string, unknown>;
 
       expect(body).toMatchObject({
         status: "ok",
         service: "refer",
       });
+      expect(body.timestamp).toBeDefined();
     });
 
     it("should have correct content-type header", async () => {
@@ -48,17 +49,18 @@ describe("Health Endpoints", () => {
   });
 
   describe("GET /", () => {
-    it("should identify the redirect service at the root endpoint", async () => {
+    it("should return status ok with service name and message", async () => {
       const response = await apiContext.get("/");
 
       expect(response.ok()).toBe(true);
       expect(response.status()).toBe(200);
 
-      const body = await response.json();
+      const body: unknown = await response.json();
 
       expect(body).toMatchObject({
         status: "ok",
         service: "refer",
+        message: "RefRef Refer Server",
       });
     });
 

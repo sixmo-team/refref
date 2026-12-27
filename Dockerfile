@@ -1,64 +1,98 @@
-FROM node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f AS builder
-ENV CI=true NEXT_TELEMETRY_DISABLED=1 TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 \
-    NODE_OPTIONS=--max-old-space-size=1024 VITE_REFREF_API_ENDPOINT=/tracking \
-    COREPACK_HOME=/opt/corepack
-RUN corepack enable && corepack prepare pnpm@10.34.7 --activate && \
-    mkdir -p /app /runtime && chown node:node /app /runtime
-WORKDIR /app
-COPY --chown=node:node . .
-USER node
-RUN pnpm install --frozen-lockfile --ignore-scripts --store-dir=/app/.pnpm-store \
-    --network-concurrency=4 --child-concurrency=1 \
-    --filter refref --filter @refref/webapp... --filter @refref/api... --filter @refref/refer... \
-    --filter @refref/widget... --filter @refref/attribution-script...
-ARG PUBLIC_APP_URL=http://127.0.0.1:4310
-ENV NEXT_PUBLIC_APP_URL=$PUBLIC_APP_URL NEXT_PUBLIC_REFER_URL=$PUBLIC_APP_URL/r \
-    DATABASE_URL=postgresql://build-only.invalid/refref \
-    BETTER_AUTH_SECRET=build-only-placeholder-not-a-runtime-secret \
-    BETTER_AUTH_URL=$PUBLIC_APP_URL
-RUN --network=none pnpm exec turbo run build --concurrency=1 --filter @refref/webapp... \
-    --filter @refref/api... --filter @refref/refer... \
-    --filter @refref/widget... --filter @refref/attribution-script...
-RUN --network=none \
-    pnpm --config.ignore-scripts=true --config.offline=true --config.store-dir=/app/.pnpm-store --filter @refref/api deploy --prod /runtime/api && \
-    pnpm --config.ignore-scripts=true --config.offline=true --config.store-dir=/app/.pnpm-store --filter @refref/refer deploy --prod /runtime/refer
-
-FROM node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f AS node-runtime
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
-WORKDIR /app
+# Build only on the admitted, networkless builder. Each digest and the
+# read-only `admission` context come from the external verifier, not the PR.
+ARG NODE_SHA256
+ARG NGINX_SHA256
+ARG VERIFIER_SHA256
+FROM node@sha256:${NODE_SHA256} AS runtime
+ENV NODE_ENV=production BETTER_AUTH_TELEMETRY=false DO_NOT_TRACK=1 NEXT_TELEMETRY_DISABLED=1
 USER node
 
-FROM node-runtime AS webapp
-ENV PORT=3000 HOSTNAME=0.0.0.0 NODE_OPTIONS=--max-old-space-size=448
-COPY --from=builder --chown=node:node /app/apps/webapp/.next/standalone ./
-COPY --from=builder --chown=node:node /app/apps/webapp/.next/static ./apps/webapp/.next/static
-COPY --from=builder --chown=node:node /app/apps/webapp/public ./apps/webapp/public
-CMD ["node", "apps/webapp/server.js"]
+FROM local/refref-verifier@sha256:${VERIFIER_SHA256} AS dependencies
+ENV PATH=/admission/tools:/opt/refref/bin:/usr/bin:/bin CI=true NEXT_TELEMETRY_DISABLED=1 TURBO_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 BETTER_AUTH_TELEMETRY=false COREPACK_ENABLE_NETWORK=0 NPM_CONFIG_USERCONFIG=/dev/null
+WORKDIR /repo
+COPY --chown=1000:1000 . .
+USER 1000:1000
+RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
+    /opt/refref/bin/node /opt/refref/scripts/supply.mjs && \
+    /admission/tools/pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/admission/store --config.manage-package-manager-versions=false
 
-FROM node-runtime AS api
-ENV PORT=3001 HOST=0.0.0.0 NODE_OPTIONS=--max-old-space-size=128
-COPY --from=builder --chown=node:node /runtime/api ./
-CMD ["node", "dist/index.js"]
+FROM dependencies AS private-build
+ARG REFREF_SITE_ORIGIN
+ARG VITE_DOCS_ORIGIN=${REFREF_SITE_ORIGIN}
+ARG VITE_COMMUNITY_URL
+ARG VITE_REFREF_LOCAL_DIAGNOSTICS=false
+ARG VITE_CONSOLE_INVITE_ENABLED=false
+ARG VITE_REFREF_SOURCE_OFFER=false
+ARG VITE_REFREF_SIGNUP_FIXTURE=false
+ARG VITE_DISABLE_SIGN_UP=true
+ARG CLASSIC_API_ORIGIN
+ARG CLASSIC_REFER_ORIGIN
+ARG CLASSIC_ASSETS_ORIGIN
+ARG REFREF_APP_ORIGIN=https://app.refref.test:4310
+ARG REFREF_CORE_ORIGIN=https://core.refref.test:4310
+ARG REFREF_AUTH_ORIGIN=https://auth.refref.test:4310
+ARG REFREF_API_ORIGIN=https://api.refref.test:4310
+ARG REFREF_ASSETS_ORIGIN=https://assets.refref.test:4310
+ARG REFREF_REFER_ORIGIN=https://refer.refref.test:4310
+ARG REFREF_PARTNER_ORIGIN=https://partner.refref.test:4310
+ENV VITE_APP_URL=$REFREF_APP_ORIGIN VITE_CORE_URL=$REFREF_CORE_ORIGIN VITE_AUTH_APP_URL=$REFREF_AUTH_ORIGIN \
+    VITE_API_URL=$REFREF_API_ORIGIN VITE_REFREF_API_ENDPOINT=$REFREF_API_ORIGIN VITE_ASSETS_URL=$REFREF_ASSETS_ORIGIN \
+    VITE_REFER_URL=$REFREF_REFER_ORIGIN VITE_PARTNER_ORIGIN=$REFREF_PARTNER_ORIGIN \
+    VITE_TRUSTED_ORIGINS=$REFREF_APP_ORIGIN,$REFREF_AUTH_ORIGIN VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" \
+    VITE_DISABLE_SIGN_UP=$VITE_DISABLE_SIGN_UP VITE_ENABLE_MAGIC_LINK_AUTH=false
+RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
+    pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer... \
+      --filter=@refref/auth-app... --filter=@refref/webapp... && \
+    pnpm -F @refref/assets build:release && \
+    node scripts/gateway-config.mjs && \
+    find apps/assets/public apps/auth/dist apps/webapp/dist -name '*.map' -delete && \
+    for service in core api refer coredb; do \
+      pnpm --filter "@refref/$service" deploy --offline --prod --ignore-scripts --store-dir=/admission/store "/tmp/deployed/$service" || exit 1; \
+    done && node scripts/runtime-files.mjs
 
-FROM node-runtime AS refer
-ENV PORT=3002 HOST=0.0.0.0 NODE_OPTIONS=--max-old-space-size=80
-COPY --from=builder --chown=node:node /runtime/refer ./
-CMD ["node", "dist/index.js"]
+FROM runtime AS backend
+WORKDIR /repo/apps/core
+COPY --from=private-build /tmp/deployed/core /repo/apps/core
+COPY --from=private-build /tmp/public-profile.json /repo/apps/core/public-profile.json
+COPY --from=private-build /tmp/deployed/api /repo/apps/api
+COPY --from=private-build /tmp/deployed/refer /repo/apps/refer
+CMD ["node", "scripts/private.mjs"]
 
-FROM api AS migrate
-COPY --from=builder --chown=node:node /app/packages/coredb/drizzle ./migrations
-COPY --chown=node:node infra/migrate.mjs infra/bootstrap.mjs ./infra/
-CMD ["node", "infra/migrate.mjs"]
+FROM runtime AS migrate
+WORKDIR /repo/packages/coredb
+COPY --from=private-build /tmp/deployed/coredb /repo/packages/coredb
+CMD ["node", "scripts/migrate.mjs"]
 
-FROM nginx:stable-alpine@sha256:970364228b1e4f932abc22d321932816782cca8a20b85a77552a7cfe9acfb3b5 AS gateway
+FROM runtime AS assets
+WORKDIR /repo/apps/assets
+COPY --from=private-build /repo/apps/assets/package.json ./
+COPY --from=private-build /repo/apps/assets/src/server.ts /repo/apps/assets/src/paths.ts ./src/
+COPY --from=private-build /repo/apps/assets/public ./public/
+CMD ["node", "src/server.ts"]
+
+FROM nginx@sha256:${NGINX_SHA256} AS gateway
+USER 101:101
 COPY infra/nginx.conf /etc/nginx/nginx.conf
-COPY --from=builder /app/packages/widget/dist/widget.umd.js /srv/assets/widget.v1.js
-COPY --from=builder /app/packages/attribution-script/dist/attribution-script.umd.js /srv/assets/attribution.v1.js
-USER nginx
-ENTRYPOINT ["nginx", "-g", "daemon off;"]
+COPY --from=private-build /tmp/private-hosts.conf /etc/nginx/private-hosts.conf
+COPY --from=private-build /repo/apps/webapp/dist /srv/app
+COPY --from=private-build /repo/apps/auth/dist /srv/auth
+COPY --from=private-build /tmp/site /srv/site
+ENTRYPOINT ["nginx"]
+CMD ["-g", "daemon off;"]
+# Only disposable test and demo images contain the development workspace.
+FROM dependencies AS runner
+COPY --from=admission /tools/ /admission/tools/
+RUN --network=none pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer...
 
-FROM postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea AS database
-COPY --chmod=755 infra/postgres-init.sh /docker-entrypoint-initdb.d/10-refref-roles.sh
-COPY --chmod=755 infra/postgres-guard.sh /usr/local/bin/refref-postgres
-ENTRYPOINT ["/usr/local/bin/refref-postgres"]
-USER postgres
+FROM dependencies AS workspace
+ARG VITE_DOCS_ORIGIN
+ARG VITE_COMMUNITY_URL
+COPY --from=admission /tools/ /admission/tools/
+ENV VITE_REFREF_API_ENDPOINT=http://localhost:3001 VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" VITE_DISABLE_SIGN_UP=false VITE_ENABLE_MAGIC_LINK_AUTH=false
+RUN --network=none pnpm turbo run build --filter='!@refref/assets' && \
+    pnpm -F @refref/assets build:release
+
+FROM nginx@sha256:${NGINX_SHA256} AS web
+COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=workspace /repo/apps/webapp/dist /usr/share/nginx/html/console
+COPY --from=workspace /repo/apps/auth/dist /usr/share/nginx/html/auth

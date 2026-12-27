@@ -1,0 +1,40 @@
+RefRef — bundled source notices
+
+The service and included site retain the GNU Affero General Public License
+in LICENSE and apps/www/LICENSE. The separate @refrefhq/better-auth SDK
+retains its own MIT terms and copyright in packages/refref-better-auth/LICENSE.
+The original @refref/better-auth manifests identify that SDK as MIT; they do
+not supply the above SDK's copyright notice. Do not apply it to unrelated code.
+
+Registry adaptations: packages/ui/README.md identifies the shadcn Base UI,
+ReUI and Better Auth UI registries. Retain the local changes and the applicable
+original notices when updating these files. This inventory does not grant
+redistribution rights to code, logos, content or dependencies.
+
+Bundled fonts — copyright (SFNT name 0) and license reference (name 14)
+
+Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage)
+https://scripts.sil.org/OFL
+packages/ui/src/styles/fonts/BricolageGrotesque-Variable-latin-ext.woff2
+packages/ui/src/styles/fonts/BricolageGrotesque-Variable-latin.woff2
+
+Copyright 2020 The DM Mono Project Authors (https://www.github.com/googlefonts/dm-mono)
+http://scripts.sil.org/OFL
+packages/ui/src/styles/fonts/DMMono-Medium-latin-ext.woff2
+packages/ui/src/styles/fonts/DMMono-Medium-latin.woff2
+packages/ui/src/styles/fonts/DMMono-Regular-latin-ext.woff2
+packages/ui/src/styles/fonts/DMMono-Regular-latin.woff2
+
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font)
+https://openfontlicense.org
+packages/ui/src/styles/fonts/Geist-Variable.woff2
+
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+https://openfontlicense.org
+packages/ui/src/styles/fonts/Inter-Variable-latin-ext.woff2
+packages/ui/src/styles/fonts/Inter-Variable-latin.woff2
+
+Copyright 2025 The Stack Sans Project Authors (https://github.com/DylanYoungKoto/Stack-Sans)
+https://openfontlicense.org
+packages/ui/src/styles/fonts/StackSansNotch-Light-latin-ext.woff2
+packages/ui/src/styles/fonts/StackSansNotch-Light-latin.woff2

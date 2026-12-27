@@ -1,67 +1,26 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getUserByEmail, verifyPassword, createSession } from "@/lib/state";
+import { type NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getUserByEmail, verifyPassword } from "@/lib/state";
+import { startSession } from "../session";
+
+const input = z.object({
+  email: z.string().trim().min(1),
+  password: z.string().min(1),
+});
 
 export async function POST(request: NextRequest) {
-  try {
-    const body = await request.json();
-    const { email, password } = body;
-
-    // Validate input
-    if (!email || !password) {
-      return NextResponse.json(
-        { error: "Email and password are required" },
-        { status: 400 },
-      );
-    }
-
-    // Get user by email
-    const user = getUserByEmail(email);
-    if (!user) {
-      return NextResponse.json(
-        { error: "Invalid email or password" },
-        { status: 401 },
-      );
-    }
-
-    // Verify password
-    if (!verifyPassword(user, password)) {
-      return NextResponse.json(
-        { error: "Invalid email or password" },
-        { status: 401 },
-      );
-    }
-
-    // Create session
-    const session = createSession(user.id);
-
-    // Create response
-    const response = NextResponse.json(
-      {
-        success: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-        },
-      },
-      { status: 200 },
-    );
-
-    // Set session cookie
-    response.cookies.set("session", session.id, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24, // 24 hours
-      path: "/",
-    });
-
-    return response;
-  } catch (error) {
-    console.error("Login error:", error);
+  const body = input.safeParse(await request.json().catch(() => null));
+  if (!body.success)
     return NextResponse.json(
-      { error: "Internal server error" },
-      { status: 500 },
+      { error: "Email and password are required" },
+      { status: 400 },
     );
-  }
+  const { email, password } = body.data;
+  const user = getUserByEmail(email);
+  if (!user || !verifyPassword(user, password))
+    return NextResponse.json(
+      { error: "Invalid email or password" },
+      { status: 401 },
+    );
+  return startSession(request, user, 200);
 }

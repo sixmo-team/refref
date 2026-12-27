@@ -1,0 +1,26 @@
+# Test VM only. The authority attaches the closed resolver (.12), optional
+# relay (.11) and optional receiver (.10) by lease on this internal network.
+# Dynamic addresses never overlap them; CA private keys stay outside the app.
+services:
+  backend:
+    networks: !override [db, services, recipients]
+    dns: !override [192.0.2.12]
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/secrets/isolation-ca.pem
+    secrets:
+      - { source: refref_isolation_ca, target: isolation-ca.pem }
+
+networks:
+  recipients:
+    internal: true
+    labels:
+      refref.isolation.lease: ${REFREF_ISOLATION_LEASE:?isolated VM lease required}
+    ipam:
+      config:
+        - subnet: 192.0.2.0/24
+          ip_range: 192.0.2.128/25
+          gateway: 192.0.2.1
+
+secrets:
+  refref_isolation_ca:
+    file: ${REFREF_ISOLATION_DIR:?ephemeral CA directory required}/ca.pem

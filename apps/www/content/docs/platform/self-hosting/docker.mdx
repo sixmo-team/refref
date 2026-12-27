@@ -1,108 +1,34 @@
 ---
-title: Docker Setup
-description: Using docker compose to setup RefRef
+title: Docker Compose
+description: Operate separate private, test and demo profiles from the release directory.
 ---
 
-# Docker Deployment for RefRef
+## Private installation
 
-Docker provides the simplest way to deploy RefRef on your infrastructure. This guide walks you through the process of setting up RefRef using Docker containers.
+Use a dedicated worker with the signed release export, matching offline store, approved VM network policy and a private writable parent directory. Run the operator commands from the original read-only export, not from this website. Do not start the private Compose file directly: the operator checks the release, installation, images and isolated engine before running Compose.
 
-## Prerequisites
+Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare`. Preparation creates a fresh working directory; do not overwrite an existing one. On a new installation only, run `node scripts/dev.mjs init` to create the installation identity and credentials. Keep these files outside the export and its build context. Preserve separate administrator, migration and runtime credentials.
 
-Before you begin, ensure you have:
+Supply `tls.crt` and `tls.key` in the protected installation directory alongside those credentials. Use mode 0600, the private runtime UID 1000 and a certificate covering each approved hostname. Trust the local CA on clients. Keep the Console, Auth, Core, API, Assets and Refer origins distinct. Do not disable certificate checks.
 
-- Docker 20.10+ installed on your host system
-- Docker Compose for multi-container deployment
-- At least 2GB of RAM and 2 CPU cores available
-- Basic understanding of Docker concepts
+## Start and verify
 
-## Quick Start
+To produce candidates, run `node scripts/dev.mjs build` and submit them for independent review. This does not install or activate them. The worker administrator must load the approved manifests and bind them to the isolated engine and installation. Stop if an approval is missing.
 
-The fastest way to get RefRef running is using our official Docker images:
+Run `node scripts/dev.mjs up`, then `node scripts/dev.mjs status`. Check database health, completed migrations and backend readiness. Gateway `/healthz` alone proves only liveness. Check `/health` on the API origin. Run `node scripts/dev.mjs bootstrap` to create or verify the initial owner. Sign in through the Console with the protected owner credentials. Check a test referral before opening traffic. Use `node scripts/dev.mjs logs` for a limited service log, never a source of credentials.
 
-```bash
-# Pull the latest RefRef image
-docker pull refref/refref:latest
+## Disposable tests
 
-# Create a docker-compose.yml file with the necessary configuration
-# Start the containers
-docker-compose up -d
-```
+Use a separate, admitted networkless test VM. Its administrator supplies the isolated engine, runner image pin and test settings. Run `node scripts/dev.mjs testdb` for a freshly migrated PostgreSQL 16 database and schema checks. Do not point the test runner at the private engine or an existing database.
 
-## Sample Docker Compose Configuration
+## Demo store
 
-Create a `docker-compose.yml` file with the following content:
+Use a separate directory and Compose project. After admission, run `node scripts/dev.mjs init-demo` once. Keep the generated demo environment file private. Supply the preloaded approved image digests `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` and the isolated receiver file `REFREF_DEMO_MAIL_FILE`. Start with no inherited Compose options or credential overrides:
 
-```yaml
-version: '3.8'
+`docker compose --env-file ../.local/demo.env -p refref-demo -f docker-compose.yml --profile demo up --no-build --pull never`
 
-services:
-  refref:
-    image: refref/refref:latest
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@db:5432/refref
-      - REDIS_URL=redis://redis:6379
-      # Add other environment variables as needed
-    depends_on:
-      - db
-      - redis
+Keep the listeners on loopback. Open the store on localhost port 3003, share a link and open it as a different customer in a private window. Select **Use my referral link** before signing up. Without consent the demo discards the referral. Make a test purchase, then compare the reward in the widget and the Console on port 3000. The sample customers and prices belong only to this demo.
 
-  db:
-    image: postgres:14
-    restart: unless-stopped
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    environment:
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_USER=postgres
-      - POSTGRES_DB=refref
+## Stop safely
 
-  redis:
-    image: redis:7
-    restart: unless-stopped
-    volumes:
-      - redis_data:/data
-
-volumes:
-  postgres_data:
-  redis_data:
-```
-
-## Production Considerations
-
-For production deployments, consider these additional steps:
-
-1. **Use Specific Versions**: Pin to specific image versions rather than using `latest`
-2. **External Database**: Consider using a managed PostgreSQL service for better reliability
-3. **Persistent Storage**: Configure proper volume mounts for data persistence
-4. **Networking**: Set up proper network isolation
-5. **Monitoring**: Add container monitoring with Prometheus/Grafana
-6. **Backups**: Implement regular database backups
-
-## Upgrading
-
-To upgrade your Docker-based RefRef deployment:
-
-```bash
-# Pull the latest image (or specific version)
-docker pull refref/refref:latest
-
-# Restart your containers
-docker-compose down
-docker-compose up -d
-```
-
-Always back up your data before upgrading.
-
-## Troubleshooting Docker Deployments
-
-Common issues with Docker deployments:
-
-- **Container fails to start**: Check logs with `docker-compose logs refref`
-- **Database connection issues**: Verify network connectivity between containers
-- **Performance problems**: Check resource allocation and container limits
-
-For more detailed information on self-hosting RefRef, refer to our [main self-hosting documentation](/docs/platform/self-hosting).
+For private, run `node scripts/dev.mjs down` from the signed export. For demo, use the same environment and Compose command, replacing `up --no-build --pull never` with `down`. Preserve the volumes, matching installation identity, owner record and original credentials. Never remove a database marker to repair a failed start. [Verify a restoration](/docs/platform/self-hosting#restore-a-backup) before replacing a release.

@@ -1,10 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -24,10 +22,11 @@ export default function LoginPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
-        credentials: "include",
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
       });
 
-      const result = await response.json();
+      const result = (await response.json()) as { error?: string };
 
       if (!response.ok) {
         setError(result.error || "Login failed");
@@ -35,8 +34,7 @@ export default function LoginPage() {
         return;
       }
 
-      // Redirect to dashboard after successful login
-      router.push("/dashboard");
+      window.location.replace("/dashboard");
     } catch {
       setError("Network error. Please try again.");
       setLoading(false);
@@ -46,11 +44,12 @@ export default function LoginPage() {
   return (
     <div style={{ maxWidth: "400px", margin: "100px auto", padding: "20px" }}>
       <h1>ACME Login</h1>
-      <p>Test application for RefRef integration</p>
+      <p>Use your test account and a throwaway password.</p>
 
       {error && (
         <div
           data-testid="acme-login-error"
+          role="alert"
           style={{
             marginTop: "20px",
             padding: "10px",
@@ -63,7 +62,12 @@ export default function LoginPage() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} style={{ marginTop: "30px" }}>
+      <form
+        method="post"
+        action="/api/login"
+        onSubmit={(e) => void handleSubmit(e)}
+        style={{ marginTop: "30px" }}
+      >
         <div style={{ marginBottom: "15px" }}>
           <label
             htmlFor="email"
@@ -131,7 +135,7 @@ export default function LoginPage() {
 
       <div style={{ marginTop: "20px", textAlign: "center" }}>
         <a href="/signup" style={{ color: "#0070f3" }}>
-          Don&apos;t have an account? Sign up
+          Sign up or finish registration
         </a>
       </div>
     </div>

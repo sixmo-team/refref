@@ -1,69 +1,89 @@
 {
-  "name": "@refref/better-auth",
-  "version": "0.1.0",
-  "description": "Better Auth integration package for RefRef referral tracking",
+  "name": "@refrefhq/better-auth",
+  "version": "0.1.1",
+  "description": "Better Auth plugin for RefRef: track signups and referrals from your projects that use Better Auth.",
+  "keywords": [
+    "better-auth",
+    "better-auth-plugin",
+    "refref",
+    "referral",
+    "referral-program",
+    "signup-tracking"
+  ],
+  "homepage": "https://refref.ai/docs/platform/better-auth",
+  "license": "MIT",
+  "author": {
+    "name": "RefRef",
+    "email": "help@refref.ai",
+    "url": "https://refref.ai"
+  },
+  "bugs": {
+    "email": "help@refref.ai"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/amicalhq/refref.git",
+    "directory": "packages/refref-better-auth"
+  },
+  "type": "commonjs",
+  "sideEffects": false,
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
-  "types": "./dist/index.d.ts",
+  "types": "./dist/index.d.cts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.cjs"
-    }
-  },
-  "scripts": {
-    "build": "unbuild",
-    "dev": "unbuild --watch",
-    "test": "vitest run --maxWorkers=1",
-    "test:watch": "vitest --maxWorkers=1",
-    "test:coverage": "vitest run --coverage",
-    "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist"
-  },
-  "dependencies": {
-    "better-auth": "1.7.11",
-    "better-call": "1.4.2",
-    "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "@refref/types": "workspace:*",
-    "@refref/typescript-config": "workspace:*",
-    "bun-types": "1.3.14",
-    "@types/node": "24.19.2",
-    "typescript": "^5.9.3",
-    "unbuild": "^3.6.1",
-    "vitest": "^4.1.12"
-  },
-  "peerDependencies": {
-    "bun-types": "^1.3.14",
-    "@types/node": "^22.20.5 || ^24.19.2",
-    "better-auth": ">=1.7.11"
-  },
-  "peerDependenciesMeta": {
-    "bun-types": {
-      "optional": true
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
-    "@types/node": {
-      "optional": true
-    }
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"
   ],
-  "keywords": [
-    "better-auth",
-    "refref",
-    "referral",
-    "tracking",
-    "analytics",
-    "authentication"
-  ],
-  "license": "MIT",
-  "author": "RefRef",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/refref/refref.git",
-    "directory": "packages/refref-better-auth"
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "bunchee --dts-bundle --minify --no-sourcemap --tsconfig tsconfig.build.json",
+    "dev": "pnpm build --watch",
+    "lint": "eslint src",
+    "test": "vitest run",
+    "test:run": "vitest run",
+    "test:watch": "vitest",
+    "type:check": "tsc --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "tldts": "^7.4.10",
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "better-auth": "^1.7.32",
+    "@types/node": "^22.20.5 || ^24.13.3",
+    "bun-types": "^1.3.8"
+  },
+  "peerDependenciesMeta": {
+    "@types/node": { "optional": true },
+    "bun-types": { "optional": true }
+  },
+  "devDependencies": {
+    "@refref/api-contracts": "workspace:*",
+    "@refref/types": "workspace:*",
+    "@refref/typescript-config": "workspace:*",
+    "@types/node": "^24.13.3",
+    "@typescript/native": "catalog:",
+    "better-auth": "1.7.32",
+    "bunchee": "^7.0.0",
+    "typescript": "catalog:",
+    "vitest": "4.1.12"
   }
 }

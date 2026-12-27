@@ -1,60 +1,67 @@
 #!/bin/sh
-set -eu
+set -efu
 
 : "${PGDATA:=/var/lib/postgresql/data}"
-: "${REFREF_DATA_MAX_KIB:=1048576}"
-: "${REFREF_MIN_FREE_KIB:=8388608}"
+: "${REFREF_DATA_MAX_KIB=1048576}"
+: "${REFREF_MIN_FREE_KIB=8388608}"
+
+unsigned() {
+    case "$1" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+    [ "$1" -ge 0 ] 2>/dev/null
+}
 for limit in "$REFREF_DATA_MAX_KIB" "$REFREF_MIN_FREE_KIB"; do
-    case "$limit" in ''|*[!0-9]*) echo 'Invalid RefRef disk limit' >&2; exit 64 ;; esac
-    [ "$limit" -gt 0 ] || exit 64
+    unsigned "$limit" && [ "$limit" -gt 0 ] || exit 64
 done
 
-check_disk() {
-    metadata=$(stat -f -c '%a %S' "$PGDATA") || return 78
+disk_ok() {
+    metadata=$(stat -f -c '%a %S' "$PGDATA") || return 1
     set -- $metadata
-    [ "$#" -eq 2 ] || return 78
-    free_kib=$(($1 * $2 / 1024))
-    metadata=$(du -sk "$PGDATA") || return 78
+    [ "$#" -eq 2 ] && unsigned "$1" && unsigned "$2" && [ "$2" -gt 0 ] || return 1
+    [ "$1" -le $((9223372036854775807 / $2)) ] || return 1
+    free=$(($1 * $2 / 1024))
+    metadata=$(du -sk "$PGDATA") || return 1
     set -- $metadata
-    [ "$#" -ge 1 ] || return 78
-    if [ "$free_kib" -lt "$REFREF_MIN_FREE_KIB" ] || [ "$1" -gt "$REFREF_DATA_MAX_KIB" ]; then
-        printf 'RefRef disk guard: data=%s KiB, free=%s KiB; refusing/stopping only RefRef PostgreSQL.\n' "$1" "$free_kib" >&2
-        return 78
-    fi
+    [ "$#" -ge 2 ] && unsigned "$1" || return 1
+    [ "$free" -ge "$REFREF_MIN_FREE_KIB" ] && [ "$1" -le "$REFREF_DATA_MAX_KIB" ]
 }
 
-if [ "${1:-}" = '--check' ]; then
-    check_disk
-    exit 0
+disk_ok || { echo 'PostgreSQL disk guard refused startup' >&2; exit 78; }
+[ "${1:-}" != --check ] || exit 0
+[ "${1:-}" = postgres ] || exit 64
+# The image entrypoint skips all init scripts once PG_VERSION exists. Never
+# let a partial cluster (including an interrupted initdb) take that branch.
+contents=$(ls -A "$PGDATA") || exit 78
+if [ -n "$contents" ]; then
+    [ -s "$PGDATA/PG_VERSION" ] && [ -s "$PGDATA/.refref-ready" ] || exit 78
+    [ "$(cat "$PGDATA/.refref-ready")" = "${REFREF_INSTALLATION_ID:?}" ] || exit 78
 fi
-check_disk || exit 78
 
 child=
 shutdown() {
-    trap '' INT TERM
+    trap '' TERM INT
     if [ -s "$PGDATA/postmaster.pid" ]; then
         pg_ctl -D "$PGDATA" -m fast -t 10 stop || true
     fi
-    if [ -n "$child" ]; then
-        kill -TERM "$child" 2>/dev/null || true
+    if [ -n "$child" ] && kill -TERM "$child" 2>/dev/null; then
         for attempt in 1 2 3 4 5 6 7 8 9 10; do
             kill -0 "$child" 2>/dev/null || break
             sleep 1
         done
         kill -KILL "$child" 2>/dev/null || true
     fi
-    # Exiting the container also terminates orphaned initdb/psql children in its PID namespace.
-    exit 0
+    # Container exit also terminates initdb/psql in this PID namespace.
+    exit "$1"
 }
-trap shutdown INT TERM
+trap 'shutdown 0' TERM INT
 /usr/local/bin/docker-entrypoint.sh "$@" &
 child=$!
 while kill -0 "$child" 2>/dev/null; do
-    # ponytail: du scans this small private DB every 15s; use filesystem quotas for larger deployments.
     sleep 15 &
     wait $! || true
-    if ! check_disk; then
-        shutdown
+    kill -0 "$child" 2>/dev/null || break
+    if ! disk_ok; then
+        echo 'PostgreSQL disk guard stopping this instance' >&2
+        shutdown 78
     fi
 done
 wait "$child"

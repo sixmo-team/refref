@@ -2,22 +2,33 @@
   "name": "@refref/acme",
   "version": "1.0.0",
   "private": true,
-  "description": "Test application for RefRef integration testing and demos",
+  "description": "Demo store that sends its signups and purchases to RefRef",
   "scripts": {
-    "dev": "portless refref-acme -- next dev",
+    "dev": "next dev --port 3003",
     "build": "next build",
-    "start": "next start --port 3003"
+    "lint": "eslint .",
+    "type:check": "next typegen && tsc --noEmit",
+    "start": "next start --port 3003",
+    "test:run": "vitest run"
   },
   "dependencies": {
-    "jose": "^6.2.12",
-    "next": "16.4.2",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "@refref/api-contracts": "workspace:*",
+    "@refref/types": "workspace:*",
+    "jose": "^6.2.8",
+    "next": "16.5.3",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "typescript": "^5.9.3"
+    "@refref/eslint-config": "workspace:*",
+    "@refref/typescript-config": "workspace:*",
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "@typescript/native": "catalog:",
+    "standardwebhooks": "1.1.1",
+    "typescript": "catalog:",
+    "vitest": "4.1.12"
   }
 }

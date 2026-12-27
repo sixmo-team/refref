@@ -1,0 +1,19 @@
+services:
+  backend:
+    environment:
+      REFREF_SOURCE_OFFER: "true"
+  bootstrap:
+    environment:
+      REFREF_SOURCE_OFFER: "true"
+  gateway:
+    volumes:
+      - type: bind
+        source: ${REFREF_SECRET_DIR:?private mounts required}/source.tar
+        target: /srv/source/refref-${REFREF_SOURCE_COMMIT:?approval required}.tar
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${REFREF_SECRET_DIR:?private mounts required}/source.html
+        target: /srv/source/index.html
+        read_only: true
+        bind: { create_host_path: false }

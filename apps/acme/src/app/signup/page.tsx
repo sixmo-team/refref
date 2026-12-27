@@ -1,16 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { trackSignup } from "@/lib/refref-events";
+import { captureSignup } from "@/lib/refref-browser";
 
 export default function SignupPage() {
-  const router = useRouter();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (loading) return;
     setError("");
     setLoading(true);
 
@@ -19,17 +18,25 @@ export default function SignupPage() {
       name: formData.get("name") as string,
       email: formData.get("email") as string,
       password: formData.get("password") as string,
+      referralConsent: formData.has("referralConsent"),
     };
 
     try {
+      // The backend identifies the browser's handle with the signup.
+      const identify = await captureSignup(data.referralConsent);
       const response = await fetch("/api/signup", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(35_000),
+        headers: {
+          "Content-Type": "application/json",
+          ...(!identify && { "X-Acme-Skip-Handle": "1" }),
+        },
         body: JSON.stringify(data),
-        credentials: "include",
       });
 
-      const result = await response.json();
+      const result = (await response.json()) as { error?: string };
 
       if (!response.ok) {
         setError(result.error || "Signup failed");
@@ -37,11 +44,7 @@ export default function SignupPage() {
         return;
       }
 
-      // Track signup event with RefRef
-      await trackSignup(data.email, data.name);
-
-      // Redirect to dashboard after successful signup
-      router.push("/dashboard");
+      window.location.replace("/dashboard");
     } catch {
       setError("Network error. Please try again.");
       setLoading(false);
@@ -51,11 +54,12 @@ export default function SignupPage() {
   return (
     <div style={{ maxWidth: "400px", margin: "100px auto", padding: "20px" }}>
       <h1>ACME Signup</h1>
-      <p>Create your account</p>
+      <p>Use a made-up name, test email and throwaway password. This demo keeps them in memory.</p>
 
       {error && (
         <div
           data-testid="acme-signup-error"
+          role="alert"
           style={{
             marginTop: "20px",
             padding: "10px",
@@ -68,7 +72,12 @@ export default function SignupPage() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} style={{ marginTop: "30px" }}>
+      <form
+        method="post"
+        action="/api/signup"
+        onSubmit={(e) => void handleSubmit(e)}
+        style={{ marginTop: "30px" }}
+      >
         <div style={{ marginBottom: "15px" }}>
           <label
             htmlFor="name"
@@ -137,6 +146,19 @@ export default function SignupPage() {
             }}
           />
         </div>
+
+        <label style={{ display: "block", marginBottom: "15px" }}>
+          <input
+            type="checkbox"
+            name="referralConsent"
+            disabled={loading}
+            onChange={(event) => {
+              if (!event.currentTarget.checked) void captureSignup(false);
+            }}
+          />{" "}
+          Use my referral link (optional). Allow a first-party cookie to link
+          this signup to the person who referred me.
+        </label>
 
         <button
           type="submit"

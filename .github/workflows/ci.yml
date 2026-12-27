@@ -4,52 +4,53 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  merge_group:
 
-env:
-  PNPM_VERSION: 10.4.1
-  DATABASE_URL: "postgresql://placeholder"
-  BETTER_AUTH_SECRET: "placeholder-secret-for-build"
-  SKIP_ENV_VALIDATION: "true"
+permissions:
+  checks: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# This workflow is NOT the trust anchor. Require the independent App checks
+# by App ID in the repository ruleset, including on the merge candidate.
+# Only that controller may run the immutable verifier, then hand the exact
+# admitted tree to a disposable, offline, unprivileged executor. No checkout,
+# PR code, actions, cache, database, Docker socket or installation here.
 jobs:
-  test:
-    runs-on: ubuntu-latest
-
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APP_ID: ${{ vars.REFREF_ADMISSION_APP_ID }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: 20
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v2
-        with:
-          version: ${{ env.PNPM_VERSION }}
-
-      - name: Get pnpm store directory
+      - name: Require independent preflight and isolated checks for this exact SHA
         shell: bash
         run: |
-          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
-
-      - name: Setup pnpm cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-
-      - name: Install dependencies
-        run: pnpm install
-
-      - name: Type Check
-        run: pnpm type:check
-
-      - name: Run Tests
-        run: pnpm test:run
-        env:
-          SKIP_ENV_VALIDATION: "true"
+          set -euo pipefail
+          [[ "$APP_ID" =~ ^[1-9][0-9]*$ ]]
+          # filter=latest, one run per required name, all bound to the same
+          # signed report digest and UTC expiry. Never accept skipped jobs.
+          required='["refref/admission","refref/format-build-types-lint-unit","refref/database","refref/platform","refref/local-source","refref/demo"]'
+          for attempt in {1..120}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?app_id=$APP_ID&filter=latest&per_page=100" |
+              jq -er --arg app "$APP_ID" --arg sha "$GITHUB_SHA" --argjson required "$required" '
+                if .total_count != (.check_runs | length) then error("incomplete checks") else .check_runs end
+                | map(select((.app.id | tostring) == $app and .app.slug != "github-actions" and .head_sha == $sha)
+                      | select(.name as $name | $required | index($name)))
+                | if any(.[]; .status == "completed" and .conclusion != "success") then "denied"
+                  elif (map(.name) | sort) != ($required | sort) or any(.[]; .status != "completed") then "waiting"
+                  elif (map(.external_id) | unique | length) != 1 then "denied"
+                  elif (.[0].external_id | test("^[0-9a-f]{64}:[0-9]{10}$")) and
+                       (.[0].external_id | split(":")[1] | tonumber) > now then "verified"
+                  else "denied" end')
+            case "$result" in
+              verified) exit 0 ;;
+              waiting) sleep 20 ;;
+              *) echo 'Independent verification denied' >&2; exit 1 ;;
+            esac
+          done
+          echo 'Missing independent checks' >&2
+          exit 1

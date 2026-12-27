@@ -1,0 +1,5061 @@
+{
+  "id": "8953446e-b9bf-4017-bacc-481c06531049",
+  "prevId": "d3e4e283-0056-4a1d-96c7-0dd76da4bee8",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "partner.acceptance": {
+      "name": "acceptance",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "terms_id": {
+          "name": "terms_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "acceptance_owner_fk": {
+          "name": "acceptance_owner_fk",
+          "tableFrom": "acceptance",
+          "columnsFrom": [
+            "project_id",
+            "user_id",
+            "participant_id"
+          ],
+          "tableTo": "owner",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "user_id",
+            "participant_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "acceptance_terms_fk": {
+          "name": "acceptance_terms_fk",
+          "tableFrom": "acceptance",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "terms_id"
+          ],
+          "tableTo": "terms",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "acceptance_once": {
+          "name": "acceptance_once",
+          "columns": [
+            "project_id",
+            "program_id",
+            "user_id",
+            "terms_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.account_state": {
+      "name": "account_state",
+      "schema": "partner",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "banned": {
+          "name": "banned",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ban_reason": {
+          "name": "ban_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ban_expires": {
+          "name": "ban_expires",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "service": {
+          "name": "service",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "account_state_user_id_user_id_fk": {
+          "name": "account_state_user_id_user_id_fk",
+          "tableFrom": "account_state",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.application": {
+      "name": "application",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reservation_id": {
+          "name": "reservation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "assignment_id": {
+          "name": "assignment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "purchase_id": {
+          "name": "purchase_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "proof": {
+          "name": "proof",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "application_project_id_project_policy_project_id_fk": {
+          "name": "application_project_id_project_policy_project_id_fk",
+          "tableFrom": "application",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "application_reservation_fk": {
+          "name": "application_reservation_fk",
+          "tableFrom": "application",
+          "columnsFrom": [
+            "project_id",
+            "reservation_id"
+          ],
+          "tableTo": "reservation",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "application_purchase_fk": {
+          "name": "application_purchase_fk",
+          "tableFrom": "application",
+          "columnsFrom": [
+            "project_id",
+            "purchase_id"
+          ],
+          "tableTo": "purchase",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "application_scope": {
+          "name": "application_scope",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "application_reservation": {
+          "name": "application_reservation",
+          "columns": [
+            "project_id",
+            "reservation_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "application_invoice": {
+          "name": "application_invoice",
+          "columns": [
+            "project_id",
+            "invoice_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "application_assignment": {
+          "name": "application_assignment",
+          "columns": [
+            "project_id",
+            "assignment_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "application_purchase": {
+          "name": "application_purchase",
+          "columns": [
+            "project_id",
+            "purchase_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "application_shape": {
+          "name": "application_shape",
+          "value": "(\"partner\".\"application\".\"kind\" IN ('paid','zero','grant') AND num_nonnulls(\"partner\".\"application\".\"invoice_id\",\"partner\".\"application\".\"assignment_id\")=1\n    AND (\"partner\".\"application\".\"kind\"='paid')=(\"partner\".\"application\".\"purchase_id\" IS NOT NULL) AND (\"partner\".\"application\".\"kind\"='grant')=(\"partner\".\"application\".\"assignment_id\" IS NOT NULL)\n    AND \"partner\".\"application\".\"proof\"->>'reservationId'=\"partner\".\"application\".\"reservation_id\" AND btrim(\"partner\".\"application\".\"proof\"->>'evidenceId')<>''\n    AND (CASE WHEN \"partner\".\"application\".\"kind\"='grant' THEN \"partner\".\"application\".\"proof\"->>'assignmentId'=\"partner\".\"application\".\"assignment_id\"\n      ELSE \"partner\".\"application\".\"proof\"->>'kind'=\"partner\".\"application\".\"kind\" AND \"partner\".\"application\".\"proof\"->>'orderId'=\"partner\".\"application\".\"invoice_id\" END)) IS TRUE"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.code": {
+      "name": "code",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_active": {
+          "name": "is_active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        }
+      },
+      "indexes": {
+        "code_by_owner": {
+          "name": "code_by_owner",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "participant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "code_program_fk": {
+          "name": "code_program_fk",
+          "tableFrom": "code",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "code_participant_fk": {
+          "name": "code_participant_fk",
+          "tableFrom": "code",
+          "columnsFrom": [
+            "project_id",
+            "participant_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "code_code_unique": {
+          "name": "code_code_unique",
+          "columns": [
+            "code"
+          ],
+          "nullsNotDistinct": false
+        },
+        "code_scope": {
+          "name": "code_scope",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "code_attribution": {
+          "name": "code_attribution",
+          "columns": [
+            "project_id",
+            "program_id",
+            "participant_id",
+            "id",
+            "code"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "code_canonical": {
+          "name": "code_canonical",
+          "value": "\"partner\".\"code\".\"code\" COLLATE \"C\" ~ '^[a-z0-9]{3,32}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.code_key": {
+      "name": "code_key",
+      "schema": "partner",
+      "columns": {
+        "normalized": {
+          "name": "normalized",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "engine": {
+          "name": "engine",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "code_key_engine": {
+          "name": "code_key_engine",
+          "value": "\"partner\".\"code_key\".\"engine\" IN ('native','partner')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.commission": {
+      "name": "commission",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rule_id": {
+          "name": "rule_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "initial_status": {
+          "name": "initial_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_minor": {
+          "name": "amount_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "disbursed_at": {
+          "name": "disbursed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "commission_owner_range": {
+          "name": "commission_owner_range",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "participant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "commission_participant_fk": {
+          "name": "commission_participant_fk",
+          "tableFrom": "commission",
+          "columnsFrom": [
+            "project_id",
+            "participant_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "commission_program_fk": {
+          "name": "commission_program_fk",
+          "tableFrom": "commission",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "commission_rule_fk": {
+          "name": "commission_rule_fk",
+          "tableFrom": "commission",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "rule_id"
+          ],
+          "tableTo": "rule",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "commission_event_fk": {
+          "name": "commission_event_fk",
+          "tableFrom": "commission",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "event_id"
+          ],
+          "tableTo": "event",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "commission_fact": {
+          "name": "commission_fact",
+          "columns": [
+            "project_id",
+            "event_id",
+            "rule_id",
+            "participant_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.console_admission": {
+      "name": "console_admission",
+      "schema": "partner",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "console_admission_user_id_user_id_fk": {
+          "name": "console_admission_user_id_user_id_fk",
+          "tableFrom": "console_admission",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.event": {
+      "name": "event",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "referral_id": {
+          "name": "referral_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "definition_id": {
+          "name": "definition_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "profile": {
+          "name": "profile",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "transport": {
+          "name": "transport",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "status_revision": {
+          "name": "status_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "business_key": {
+          "name": "business_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "invoice": {
+          "name": "invoice",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "type": "stored",
+            "as": "mode='offer'"
+          }
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rule_snapshot": {
+          "name": "rule_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "event_range": {
+          "name": "event_range",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        },
+        "event_code_range": {
+          "name": "event_code_range",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "code_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "event_project_id_project_policy_project_id_fk": {
+          "name": "event_project_id_project_policy_project_id_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "event_definition_id_event_definition_id_fk": {
+          "name": "event_definition_id_event_definition_id_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "definition_id"
+          ],
+          "tableTo": "event_definition",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "event_program_fk": {
+          "name": "event_program_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "event_participant_fk": {
+          "name": "event_participant_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "project_id",
+            "participant_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "event_referral_fk": {
+          "name": "event_referral_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "project_id",
+            "referral_id"
+          ],
+          "tableTo": "referral",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "event_referral_program_fk": {
+          "name": "event_referral_program_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "referral_id"
+          ],
+          "tableTo": "referral",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "event_referral_code_fk": {
+          "name": "event_referral_code_fk",
+          "tableFrom": "event",
+          "columnsFrom": [
+            "project_id",
+            "referral_id",
+            "code_id"
+          ],
+          "tableTo": "referral",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id",
+            "code_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "event_scope": {
+          "name": "event_scope",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "event_program_scope": {
+          "name": "event_program_scope",
+          "columns": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "event_purchase_scope": {
+          "name": "event_purchase_scope",
+          "columns": [
+            "project_id",
+            "id",
+            "mode",
+            "business_key"
+          ],
+          "nullsNotDistinct": false
+        },
+        "event_business_key": {
+          "name": "event_business_key",
+          "columns": [
+            "project_id",
+            "definition_id",
+            "invoice",
+            "business_key"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "event_origin": {
+          "name": "event_origin",
+          "value": "\"partner\".\"event\".\"transport\" IN ('api','web','unknown') AND \"partner\".\"event\".\"profile\" IN ('direct','partner','unknown')\n    AND (\"partner\".\"event\".\"profile\"<>'direct' OR (\"partner\".\"event\".\"mode\"='classic' AND \"partner\".\"event\".\"transport\"='api'))\n    AND ((\"partner\".\"event\".\"transport\"<>'unknown' AND \"partner\".\"event\".\"profile\"<>'unknown') OR \"partner\".\"event\".\"outcome\"='unknown')\n    AND \"partner\".\"event\".\"outcome\" IN ('pending','processed','failed','unknown') AND (\"partner\".\"event\".\"code_id\" IS NULL OR \"partner\".\"event\".\"referral_id\" IS NOT NULL)"
+        },
+        "event_shape": {
+          "name": "event_shape",
+          "value": "((\"partner\".\"event\".\"mode\"='classic' AND (\"partner\".\"event\".\"metadata\" IS NULL OR\n      (jsonb_typeof(\"partner\".\"event\".\"metadata\")='object' AND NOT (\"partner\".\"event\".\"metadata\" ?| ARRAY['orderAmountMinor','referralSnapshot'])\n       AND (NOT (\"partner\".\"event\".\"metadata\" ? 'schemaVersion') OR \"partner\".\"event\".\"metadata\"->'schemaVersion'='1'::jsonb)))\n      AND (\"partner\".\"event\".\"outcome\"='unknown' OR (jsonb_typeof(\"partner\".\"event\".\"rule_snapshot\")='object' AND \"partner\".\"event\".\"rule_snapshot\" ? 'revision'\n        AND jsonb_typeof(\"partner\".\"event\".\"rule_snapshot\"->'rules')='array'))) OR\n    (\"partner\".\"event\".\"mode\"='frozen' AND \"partner\".\"event\".\"transport\" IN ('api','unknown') AND \"partner\".\"event\".\"outcome\" IN ('processed','unknown')\n      AND num_nonnulls(\"partner\".\"event\".\"program_id\",\"partner\".\"event\".\"participant_id\",\"partner\".\"event\".\"referral_id\",\"partner\".\"event\".\"code_id\",\"partner\".\"event\".\"occurred_at\",\"partner\".\"event\".\"business_key\")=6\n      AND \"partner\".\"event\".\"metadata\"->'schemaVersion'='2'::jsonb AND \"partner\".\"event\".\"metadata\"->>'source'='api'\n      AND \"partner\".\"event\".\"metadata\"->>'orderId'=\"partner\".\"event\".\"business_key\" AND \"partner\".\"event\".\"metadata\"#>'{referralSnapshot,schemaVersion}'='1'::jsonb\n      AND \"partner\".\"event\".\"metadata\"#>'{referralSnapshot,calculationVersion}'='1'::jsonb) OR\n    (\"partner\".\"event\".\"mode\"='offer' AND \"partner\".\"event\".\"transport\"='api' AND \"partner\".\"event\".\"profile\"='partner' AND \"partner\".\"event\".\"outcome\"='processed' AND \"partner\".\"event\".\"status\"='processed'\n      AND num_nonnulls(\"partner\".\"event\".\"program_id\",\"partner\".\"event\".\"participant_id\",\"partner\".\"event\".\"referral_id\",\"partner\".\"event\".\"code_id\",\"partner\".\"event\".\"occurred_at\",\"partner\".\"event\".\"business_key\")=6\n      AND \"partner\".\"event\".\"metadata\"->'schemaVersion'='3'::jsonb AND \"partner\".\"event\".\"metadata\"->>'source'='api'\n      AND \"partner\".\"event\".\"metadata\"->>'invoiceId'=\"partner\".\"event\".\"business_key\" AND \"partner\".\"event\".\"metadata\"->>'currency'='RUB'\n      AND \"partner\".\"event\".\"metadata\"->>'paidMinor' ~ '^[1-9][0-9]*$' AND jsonb_typeof(\"partner\".\"event\".\"rule_snapshot\"->'rules')='array')) IS TRUE"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.event_definition": {
+      "name": "event_definition",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "config": {
+          "name": "config",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "event_definition_type_unique": {
+          "name": "event_definition_type_unique",
+          "columns": [
+            "type"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.event_status_history": {
+      "name": "event_status_history",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "from_status": {
+          "name": "from_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "to_status": {
+          "name": "to_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "changed_at": {
+          "name": "changed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "event_status_history_actor_id_user_id_fk": {
+          "name": "event_status_history_actor_id_user_id_fk",
+          "tableFrom": "event_status_history",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "history_event_fk": {
+          "name": "history_event_fk",
+          "tableFrom": "event_status_history",
+          "columnsFrom": [
+            "project_id",
+            "event_id"
+          ],
+          "tableTo": "event",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "event_status_history_project_id_event_id_revision_pk": {
+          "name": "event_status_history_project_id_event_id_revision_pk",
+          "columns": [
+            "project_id",
+            "event_id",
+            "revision"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "history_transition": {
+          "name": "history_transition",
+          "value": "\"partner\".\"event_status_history\".\"revision\">0 AND \"partner\".\"event_status_history\".\"from_status\"<>\"partner\".\"event_status_history\".\"to_status\"\n    AND \"partner\".\"event_status_history\".\"to_status\" IN ('pending','processed','failed') AND btrim(\"partner\".\"event_status_history\".\"reason\")<>''"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.first_claim": {
+      "name": "first_claim",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "buyer_id": {
+          "name": "buyer_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "first_paid_only": {
+          "name": "first_paid_only",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "claim_payment_fk": {
+          "name": "claim_payment_fk",
+          "tableFrom": "first_claim",
+          "columnsFrom": [
+            "project_id",
+            "buyer_id",
+            "event_id",
+            "first_paid_only"
+          ],
+          "tableTo": "purchase",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "buyer_id",
+            "event_id",
+            "first_paid_only"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "first_claim_project_id_buyer_id_pk": {
+          "name": "first_claim_project_id_buyer_id_pk",
+          "columns": [
+            "project_id",
+            "buyer_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "first_claim_only": {
+          "name": "first_claim_only",
+          "value": "\"partner\".\"first_claim\".\"first_paid_only\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.identity": {
+      "name": "identity",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "identity_project_id_project_policy_project_id_fk": {
+          "name": "identity_project_id_project_policy_project_id_fk",
+          "tableFrom": "identity",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "identity_native_fk": {
+          "name": "identity_native_fk",
+          "tableFrom": "identity",
+          "columnsFrom": [
+            "project_id",
+            "participant_id",
+            "kind"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id",
+            "kind"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "identity_console_owner_fk": {
+          "name": "identity_console_owner_fk",
+          "tableFrom": "identity",
+          "columnsFrom": [
+            "project_id",
+            "user_id",
+            "participant_id"
+          ],
+          "tableTo": "owner",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "user_id",
+            "participant_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "identity_project_id_origin_kind_external_id_pk": {
+          "name": "identity_project_id_origin_kind_external_id_pk",
+          "columns": [
+            "project_id",
+            "origin",
+            "kind",
+            "external_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "identity_binding": {
+          "name": "identity_binding",
+          "columns": [
+            "project_id",
+            "participant_id",
+            "origin"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "identity_origin": {
+          "name": "identity_origin",
+          "value": "btrim(\"partner\".\"identity\".\"external_id\")<>'' AND \"partner\".\"identity\".\"kind\" IN ('individual','group') AND (\n    (\"partner\".\"identity\".\"origin\"='tenant' AND \"partner\".\"identity\".\"kind\"='group' AND \"partner\".\"identity\".\"user_id\" IS NULL) OR\n    (\"partner\".\"identity\".\"origin\"='console' AND \"partner\".\"identity\".\"kind\"='individual' AND \"partner\".\"identity\".\"user_id\" IS NOT NULL) OR\n    (\"partner\".\"identity\".\"origin\"='classic' AND \"partner\".\"identity\".\"user_id\" IS NULL))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.landing_grant": {
+      "name": "landing_grant",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient": {
+          "name": "recipient",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "destination_origin": {
+          "name": "destination_origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "email_proof_ref": {
+          "name": "email_proof_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "proof_ref": {
+          "name": "proof_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "valid_until": {
+          "name": "valid_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "landing_grant_project_id_project_policy_project_id_fk": {
+          "name": "landing_grant_project_id_project_policy_project_id_fk",
+          "tableFrom": "landing_grant",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "landing_program_fk": {
+          "name": "landing_program_fk",
+          "tableFrom": "landing_grant",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "landing_participant_fk": {
+          "name": "landing_participant_fk",
+          "tableFrom": "landing_grant",
+          "columnsFrom": [
+            "project_id",
+            "participant_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "landing_grant_project_id_program_id_participant_id_recipient_pk": {
+          "name": "landing_grant_project_id_program_id_participant_id_recipient_pk",
+          "columns": [
+            "project_id",
+            "program_id",
+            "participant_id",
+            "recipient"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "landing_proof": {
+          "name": "landing_proof",
+          "value": "btrim(\"partner\".\"landing_grant\".\"proof_ref\")<>'' AND btrim(\"partner\".\"landing_grant\".\"recipient\")<>'' AND isfinite(\"partner\".\"landing_grant\".\"valid_until\") AND\n    (\"partner\".\"landing_grant\".\"email_proof_ref\" IS NULL OR (btrim(\"partner\".\"landing_grant\".\"email_proof_ref\")<>'' AND \"partner\".\"landing_grant\".\"email_proof_ref\"<>\"partner\".\"landing_grant\".\"proof_ref\"))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.link": {
+      "name": "link",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product_slug": {
+          "name": "product_slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "normalized_slug": {
+          "name": "normalized_slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "type": "stored",
+            "as": "lower(slug)"
+          }
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "destination": {
+          "name": "destination",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "link_code_fk": {
+          "name": "link_code_fk",
+          "tableFrom": "link",
+          "columnsFrom": [
+            "project_id",
+            "code_id"
+          ],
+          "tableTo": "code",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "link_exact_old_product": {
+          "name": "link_exact_old_product",
+          "columns": [
+            "product_slug",
+            "normalized_slug"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.offer_admission": {
+      "name": "offer_admission",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "terms_id": {
+          "name": "terms_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enabled": {
+          "name": "enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "offer_admission_project_id_project_policy_project_id_fk": {
+          "name": "offer_admission_project_id_project_policy_project_id_fk",
+          "tableFrom": "offer_admission",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "offer_admission_terms_fk": {
+          "name": "offer_admission_terms_fk",
+          "tableFrom": "offer_admission",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "terms_id"
+          ],
+          "tableTo": "terms",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "offer_admission_project_id_program_id_terms_id_pk": {
+          "name": "offer_admission_project_id_program_id_terms_id_pk",
+          "columns": [
+            "project_id",
+            "program_id",
+            "terms_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "offer_admission_evidence": {
+          "name": "offer_admission_evidence",
+          "value": "btrim(\"partner\".\"offer_admission\".\"evidence\")<>''"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.order_evidence": {
+      "name": "order_evidence",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "order_id": {
+          "name": "order_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "snapshot": {
+          "name": "snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "closed_at": {
+          "name": "closed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "order_review_fk": {
+          "name": "order_review_fk",
+          "tableFrom": "order_evidence",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "version"
+          ],
+          "tableTo": "program_review",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "version"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "order_evidence_project_id_order_id_pk": {
+          "name": "order_evidence_project_id_order_id_pk",
+          "columns": [
+            "project_id",
+            "order_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "order_evidence_shape": {
+          "name": "order_evidence_shape",
+          "value": "(btrim(\"partner\".\"order_evidence\".\"evidence\")<>'' AND btrim(\"partner\".\"order_evidence\".\"external_id\")<>'' AND btrim(\"partner\".\"order_evidence\".\"order_id\")<>''\n    AND \"partner\".\"order_evidence\".\"snapshot\"#>>'{attribution,productId}'=\"partner\".\"order_evidence\".\"project_id\" AND \"partner\".\"order_evidence\".\"snapshot\"#>>'{attribution,programId}'=\"partner\".\"order_evidence\".\"program_id\"\n    AND (\"partner\".\"order_evidence\".\"snapshot\"->>'acceptedAt')::timestamptz<=\"partner\".\"order_evidence\".\"closed_at\") IS TRUE"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.owner": {
+      "name": "owner",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'individual'"
+        },
+        "verified_by": {
+          "name": "verified_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "verified_at": {
+          "name": "verified_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "owner_memberships": {
+          "name": "owner_memberships",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "owner_project_id_project_policy_project_id_fk": {
+          "name": "owner_project_id_project_policy_project_id_fk",
+          "tableFrom": "owner",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "owner_user_id_user_id_fk": {
+          "name": "owner_user_id_user_id_fk",
+          "tableFrom": "owner",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "owner_verified_by_user_id_fk": {
+          "name": "owner_verified_by_user_id_fk",
+          "tableFrom": "owner",
+          "columnsFrom": [
+            "verified_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "owner_person_fk": {
+          "name": "owner_person_fk",
+          "tableFrom": "owner",
+          "columnsFrom": [
+            "project_id",
+            "participant_id",
+            "kind"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id",
+            "kind"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "owner_project_id_user_id_pk": {
+          "name": "owner_project_id_user_id_pk",
+          "columns": [
+            "project_id",
+            "user_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "owner_participant": {
+          "name": "owner_participant",
+          "columns": [
+            "project_id",
+            "participant_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "owner_binding": {
+          "name": "owner_binding",
+          "columns": [
+            "project_id",
+            "user_id",
+            "participant_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "owner_person": {
+          "name": "owner_person",
+          "value": "\"partner\".\"owner\".\"kind\"='individual' AND (\"partner\".\"owner\".\"evidence\" IS NULL OR btrim(\"partner\".\"owner\".\"evidence\")<>'')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.program": {
+      "name": "program",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "template_id": {
+          "name": "template_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "end_date": {
+          "name": "end_date",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config": {
+          "name": "config",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "self_service": {
+          "name": "self_service",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "server_tracking": {
+          "name": "server_tracking",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "approved_economics": {
+          "name": "approved_economics",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "program_project_id_project_policy_project_id_fk": {
+          "name": "program_project_id_project_policy_project_id_fk",
+          "tableFrom": "program",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "program_approved_by_user_id_fk": {
+          "name": "program_approved_by_user_id_fk",
+          "tableFrom": "program",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "program_scope": {
+          "name": "program_scope",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "program_template_slot": {
+          "name": "program_template_slot",
+          "columns": [
+            "project_id",
+            "template_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "program_version": {
+          "name": "program_version",
+          "value": "\"partner\".\"program\".\"mode\" IN ('classic','frozen','offer') AND \"partner\".\"program\".\"version\">0 AND \"partner\".\"program\".\"revision\">0"
+        },
+        "program_review": {
+          "name": "program_review",
+          "value": "num_nonnulls(\"partner\".\"program\".\"approved_economics\",\"partner\".\"program\".\"approved_by\",\"partner\".\"program\".\"approved_at\") IN (0,3)\n    AND (\"partner\".\"program\".\"approved_economics\" IS NULL OR jsonb_typeof(\"partner\".\"program\".\"approved_economics\")='object')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.program_review": {
+      "name": "program_review",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "end_date": {
+          "name": "end_date",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "digest": {
+          "name": "digest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "economics": {
+          "name": "economics",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reward_config": {
+          "name": "reward_config",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effective_rules": {
+          "name": "effective_rules",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "confirmation": {
+          "name": "confirmation",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "program_review_approved_by_user_id_fk": {
+          "name": "program_review_approved_by_user_id_fk",
+          "tableFrom": "program_review",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "review_program_fk": {
+          "name": "review_program_fk",
+          "tableFrom": "program_review",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "program_review_project_id_program_id_version_pk": {
+          "name": "program_review_project_id_program_id_version_pk",
+          "columns": [
+            "project_id",
+            "program_id",
+            "version"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "review_valid": {
+          "name": "review_valid",
+          "value": "\"partner\".\"program_review\".\"version\">0 AND \"partner\".\"program_review\".\"digest\" ~ '^[0-9a-f]{64}$' AND\n    jsonb_typeof(\"partner\".\"program_review\".\"economics\")='object' AND jsonb_typeof(\"partner\".\"program_review\".\"reward_config\")='object' AND\n    jsonb_typeof(\"partner\".\"program_review\".\"effective_rules\")='array' AND jsonb_typeof(\"partner\".\"program_review\".\"confirmation\")='object'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.project_policy": {
+      "name": "project_policy",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "ingress": {
+          "name": "ingress",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "customer_kind": {
+          "name": "customer_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mixed_evidence": {
+          "name": "mixed_evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "custom_definition_ids": {
+          "name": "custom_definition_ids",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "landing_origins": {
+          "name": "landing_origins",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "project_policy_project_id_project_id_fk": {
+          "name": "project_policy_project_id_project_id_fk",
+          "tableFrom": "project_policy",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "policy_customer_kind": {
+          "name": "policy_customer_kind",
+          "value": "\"partner\".\"project_policy\".\"customer_kind\" IN ('individual','group')"
+        },
+        "policy_ingress": {
+          "name": "policy_ingress",
+          "value": "(\"partner\".\"project_policy\".\"ingress\"='partner' AND \"partner\".\"project_policy\".\"mixed_evidence\" IS NULL) OR\n    (\"partner\".\"project_policy\".\"ingress\"='mixed' AND \"partner\".\"project_policy\".\"mixed_evidence\" IS NOT NULL AND btrim(\"partner\".\"project_policy\".\"mixed_evidence\")<>'')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.purchase": {
+      "name": "purchase",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_namespace_id": {
+          "name": "source_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resource_type": {
+          "name": "resource_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_resource_id": {
+          "name": "external_resource_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "buyer_id": {
+          "name": "buyer_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "paid_minor": {
+          "name": "paid_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "first_paid_only": {
+          "name": "first_paid_only",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "purchase_project_id_project_policy_project_id_fk": {
+          "name": "purchase_project_id_project_policy_project_id_fk",
+          "tableFrom": "purchase",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "purchase_event_fk": {
+          "name": "purchase_event_fk",
+          "tableFrom": "purchase",
+          "columnsFrom": [
+            "project_id",
+            "event_id",
+            "mode",
+            "external_resource_id"
+          ],
+          "tableTo": "event",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id",
+            "mode",
+            "business_key"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "purchase_source_fk": {
+          "name": "purchase_source_fk",
+          "tableFrom": "purchase",
+          "columnsFrom": [
+            "project_id",
+            "source_namespace_id"
+          ],
+          "tableTo": "source_namespace",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "purchase_buyer_fk": {
+          "name": "purchase_buyer_fk",
+          "tableFrom": "purchase",
+          "columnsFrom": [
+            "project_id",
+            "buyer_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "purchase_program_fk": {
+          "name": "purchase_program_fk",
+          "tableFrom": "purchase",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "purchase_project_id": {
+          "name": "purchase_project_id",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "purchase_event": {
+          "name": "purchase_event",
+          "columns": [
+            "project_id",
+            "event_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "purchase_first_target": {
+          "name": "purchase_first_target",
+          "columns": [
+            "project_id",
+            "buyer_id",
+            "event_id",
+            "first_paid_only"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "purchase_shape": {
+          "name": "purchase_shape",
+          "value": "\"partner\".\"purchase\".\"resource_type\"=CASE WHEN \"partner\".\"purchase\".\"mode\"='offer' THEN 'invoice' ELSE 'order' END\n    AND btrim(\"partner\".\"purchase\".\"external_resource_id\")<>'' AND (\n    (\"partner\".\"purchase\".\"mode\"='classic' AND NOT \"partner\".\"purchase\".\"first_paid_only\") OR (\"partner\".\"purchase\".\"mode\" IN ('frozen','offer') AND \"partner\".\"purchase\".\"program_id\" IS NOT NULL\n      AND \"partner\".\"purchase\".\"buyer_id\" IS NOT NULL AND \"partner\".\"purchase\".\"paid_minor\" IS NOT NULL AND \"partner\".\"purchase\".\"paid_minor\">0\n      AND \"partner\".\"purchase\".\"currency\" IS NOT NULL AND \"partner\".\"purchase\".\"currency\" ~ '^[A-Z]{3}$'))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.purchase_domain": {
+      "name": "purchase_domain",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "engine": {
+          "name": "engine",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "purchase_domain_project_id_project_id_fk": {
+          "name": "purchase_domain_project_id_project_id_fk",
+          "tableFrom": "purchase_domain",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "purchase_domain_project_id_id_pk": {
+          "name": "purchase_domain_project_id_id_pk",
+          "columns": [
+            "project_id",
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "purchase_domain_verified": {
+          "name": "purchase_domain_verified",
+          "value": "\"partner\".\"purchase_domain\".\"engine\" IN ('native','partner') AND btrim(\"partner\".\"purchase_domain\".\"id\")<>'' AND btrim(\"partner\".\"purchase_domain\".\"evidence\")<>''"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.purchase_scope": {
+      "name": "purchase_scope",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "domain_id": {
+          "name": "domain_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "scope_domain_fk": {
+          "name": "scope_domain_fk",
+          "tableFrom": "purchase_scope",
+          "columnsFrom": [
+            "project_id",
+            "domain_id"
+          ],
+          "tableTo": "purchase_domain",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "scope_participant_fk": {
+          "name": "scope_participant_fk",
+          "tableFrom": "purchase_scope",
+          "columnsFrom": [
+            "project_id",
+            "participant_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "purchase_scope_project_id_participant_id_pk": {
+          "name": "purchase_scope_project_id_participant_id_pk",
+          "columns": [
+            "project_id",
+            "participant_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "partner.referral": {
+      "name": "referral",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "referrer_id": {
+          "name": "referrer_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "applied_code": {
+          "name": "applied_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "referral_customer": {
+          "name": "referral_customer",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "external_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "referral_project_id_project_policy_project_id_fk": {
+          "name": "referral_project_id_project_policy_project_id_fk",
+          "tableFrom": "referral",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "referral_program_fk": {
+          "name": "referral_program_fk",
+          "tableFrom": "referral",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "referral_referrer_fk": {
+          "name": "referral_referrer_fk",
+          "tableFrom": "referral",
+          "columnsFrom": [
+            "project_id",
+            "referrer_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "referral_code_fk": {
+          "name": "referral_code_fk",
+          "tableFrom": "referral",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "referrer_id",
+            "code_id",
+            "applied_code"
+          ],
+          "tableTo": "code",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "participant_id",
+            "id",
+            "code"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "referral_scope": {
+          "name": "referral_scope",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "referral_program_scope": {
+          "name": "referral_program_scope",
+          "columns": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "referral_code_scope": {
+          "name": "referral_code_scope",
+          "columns": [
+            "project_id",
+            "id",
+            "code_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "referral_pair": {
+          "name": "referral_pair",
+          "value": "(\"partner\".\"referral\".\"code_id\" IS NULL)=(\"partner\".\"referral\".\"applied_code\" IS NULL) AND (\"partner\".\"referral\".\"code_id\" IS NULL OR \"partner\".\"referral\".\"program_id\" IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.reservation": {
+      "name": "reservation",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "terms_id": {
+          "name": "terms_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "checkout_id": {
+          "name": "checkout_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "buyer_id": {
+          "name": "buyer_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code_id": {
+          "name": "code_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_namespace_id": {
+          "name": "source_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invoice_id": {
+          "name": "invoice_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "request": {
+          "name": "request",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "offer": {
+          "name": "offer",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "binding": {
+          "name": "binding",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closure": {
+          "name": "closure",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "reservation_usage": {
+          "name": "reservation_usage",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "buyer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "code_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"partner\".\"reservation\".\"phase\"<>'released'",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "reservation_project_id_project_policy_project_id_fk": {
+          "name": "reservation_project_id_project_policy_project_id_fk",
+          "tableFrom": "reservation",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "reservation_terms_fk": {
+          "name": "reservation_terms_fk",
+          "tableFrom": "reservation",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "terms_id"
+          ],
+          "tableTo": "offer_admission",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "terms_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "reservation_code_fk": {
+          "name": "reservation_code_fk",
+          "tableFrom": "reservation",
+          "columnsFrom": [
+            "project_id",
+            "code_id"
+          ],
+          "tableTo": "code",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "reservation_buyer_fk": {
+          "name": "reservation_buyer_fk",
+          "tableFrom": "reservation",
+          "columnsFrom": [
+            "project_id",
+            "buyer_id"
+          ],
+          "tableTo": "participant",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "reservation_source_fk": {
+          "name": "reservation_source_fk",
+          "tableFrom": "reservation",
+          "columnsFrom": [
+            "project_id",
+            "source_namespace_id"
+          ],
+          "tableTo": "source_namespace",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "reservation_scope": {
+          "name": "reservation_scope",
+          "columns": [
+            "project_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "reservation_checkout": {
+          "name": "reservation_checkout",
+          "columns": [
+            "project_id",
+            "checkout_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "reservation_invoice": {
+          "name": "reservation_invoice",
+          "columns": [
+            "project_id",
+            "invoice_id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "reservation_shape": {
+          "name": "reservation_shape",
+          "value": "(\"partner\".\"reservation\".\"phase\" IN ('reserved','bound','consumed','released')\n    AND (\"partner\".\"reservation\".\"phase\"='released')=(\"partner\".\"reservation\".\"closure\" IS NOT NULL)\n    AND (\"partner\".\"reservation\".\"invoice_id\" IS NULL)=(\"partner\".\"reservation\".\"binding\" IS NULL)\n    AND (\"partner\".\"reservation\".\"phase\"<>'reserved' OR \"partner\".\"reservation\".\"invoice_id\" IS NULL) AND (\"partner\".\"reservation\".\"phase\"<>'bound' OR \"partner\".\"reservation\".\"invoice_id\" IS NOT NULL)\n    AND \"partner\".\"reservation\".\"request\"->>'checkoutId'=\"partner\".\"reservation\".\"checkout_id\" AND \"partner\".\"reservation\".\"request\"->>'productId'=\"partner\".\"reservation\".\"project_id\"\n    AND \"partner\".\"reservation\".\"request\"->>'programId'=\"partner\".\"reservation\".\"program_id\" AND \"partner\".\"reservation\".\"request\"->>'codeId'=\"partner\".\"reservation\".\"code_id\" AND \"partner\".\"reservation\".\"request\"->>'termsId'=\"partner\".\"reservation\".\"terms_id\"\n    AND \"partner\".\"reservation\".\"offer\"->>'codeId'=\"partner\".\"reservation\".\"code_id\" AND \"partner\".\"reservation\".\"offer\"->>'termsId'=\"partner\".\"reservation\".\"terms_id\"\n    AND (\"partner\".\"reservation\".\"binding\" IS NULL OR (\"partner\".\"reservation\".\"binding\"->>'invoiceId'=\"partner\".\"reservation\".\"invoice_id\" AND \"partner\".\"reservation\".\"binding\"->>'reservationId'=\"partner\".\"reservation\".\"id\"))) IS TRUE"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.resource_alias": {
+      "name": "resource_alias",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_namespace_id": {
+          "name": "source_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resource_type": {
+          "name": "resource_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_resource_id": {
+          "name": "external_resource_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "root_type": {
+          "name": "root_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "root_id": {
+          "name": "root_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "resource_alias_project_id_project_policy_project_id_fk": {
+          "name": "resource_alias_project_id_project_policy_project_id_fk",
+          "tableFrom": "resource_alias",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "alias_root_fk": {
+          "name": "alias_root_fk",
+          "tableFrom": "resource_alias",
+          "columnsFrom": [
+            "project_id",
+            "source_namespace_id",
+            "root_type",
+            "root_id"
+          ],
+          "tableTo": "resource_owner",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "source_namespace_id",
+            "resource_type",
+            "external_resource_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "resource_alias_pk": {
+          "name": "resource_alias_pk",
+          "columns": [
+            "project_id",
+            "source_namespace_id",
+            "resource_type",
+            "external_resource_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "alias_proof": {
+          "name": "alias_proof",
+          "value": "btrim(\"partner\".\"resource_alias\".\"evidence\")<>'' AND btrim(\"partner\".\"resource_alias\".\"external_resource_id\")<>'' AND \"partner\".\"resource_alias\".\"resource_type\" IN ('invoice','order')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.resource_owner": {
+      "name": "resource_owner",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_namespace_id": {
+          "name": "source_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resource_type": {
+          "name": "resource_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_resource_id": {
+          "name": "external_resource_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "engine": {
+          "name": "engine",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "purchase_id": {
+          "name": "purchase_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_adjustment_id": {
+          "name": "pending_adjustment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reservation_id": {
+          "name": "reservation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "application_id": {
+          "name": "application_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "native_purchase_id": {
+          "name": "native_purchase_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "type": "stored",
+            "as": "CASE WHEN engine='native' THEN purchase_id END"
+          }
+        },
+        "partner_purchase_id": {
+          "name": "partner_purchase_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "type": "stored",
+            "as": "CASE WHEN engine='partner' THEN purchase_id END"
+          }
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "resource_owner_project_id_project_policy_project_id_fk": {
+          "name": "resource_owner_project_id_project_policy_project_id_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "tableTo": "project_policy",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "resource_reservation_fk": {
+          "name": "resource_reservation_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id",
+            "reservation_id"
+          ],
+          "tableTo": "reservation",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "resource_application_fk": {
+          "name": "resource_application_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id",
+            "application_id"
+          ],
+          "tableTo": "application",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "resource_source_fk": {
+          "name": "resource_source_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id",
+            "source_namespace_id"
+          ],
+          "tableTo": "source_namespace",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "resource_native_fk": {
+          "name": "resource_native_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id",
+            "native_purchase_id"
+          ],
+          "tableTo": "purchase",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "resource_partner_fk": {
+          "name": "resource_partner_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id",
+            "partner_purchase_id"
+          ],
+          "tableTo": "purchase",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "resource_pending_fk": {
+          "name": "resource_pending_fk",
+          "tableFrom": "resource_owner",
+          "columnsFrom": [
+            "project_id",
+            "pending_adjustment_id"
+          ],
+          "tableTo": "purchase_adjustment",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "resource_owner_pk": {
+          "name": "resource_owner_pk",
+          "columns": [
+            "project_id",
+            "source_namespace_id",
+            "resource_type",
+            "external_resource_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "resource_engine": {
+          "name": "resource_engine",
+          "value": "\"partner\".\"resource_owner\".\"engine\" IN ('native','partner')\n    AND num_nonnulls(\"partner\".\"resource_owner\".\"purchase_id\",\"partner\".\"resource_owner\".\"pending_adjustment_id\",\"partner\".\"resource_owner\".\"reservation_id\",\"partner\".\"resource_owner\".\"application_id\")=1\n    AND (\"partner\".\"resource_owner\".\"pending_adjustment_id\" IS NULL OR \"partner\".\"resource_owner\".\"engine\"='native')\n    AND (num_nonnulls(\"partner\".\"resource_owner\".\"reservation_id\",\"partner\".\"resource_owner\".\"application_id\")=0 OR (\"partner\".\"resource_owner\".\"engine\"='partner' AND \"partner\".\"resource_owner\".\"resource_type\"='invoice'))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.rule": {
+      "name": "rule",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config": {
+          "name": "config",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "priority": {
+          "name": "priority",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_active": {
+          "name": "is_active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "rule_program_fk": {
+          "name": "rule_program_fk",
+          "tableFrom": "rule",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "rule_scope": {
+          "name": "rule_scope",
+          "columns": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "rule_origin": {
+          "name": "rule_origin",
+          "value": "\"partner\".\"rule\".\"origin\" IN ('template','custom','unresolved')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.terms": {
+      "name": "terms",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effective_rules": {
+          "name": "effective_rules",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "economics": {
+          "name": "economics",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "end_date": {
+          "name": "end_date",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_edition": {
+          "name": "source_edition",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_by": {
+          "name": "published_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "terms_publication": {
+          "name": "terms_publication",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "program_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "terms_published_by_user_id_fk": {
+          "name": "terms_published_by_user_id_fk",
+          "tableFrom": "terms",
+          "columnsFrom": [
+            "published_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "terms_program_fk": {
+          "name": "terms_program_fk",
+          "tableFrom": "terms",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "terms_scope": {
+          "name": "terms_scope",
+          "columns": [
+            "project_id",
+            "program_id",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "terms_published": {
+          "name": "terms_published",
+          "value": "\"partner\".\"terms\".\"mode\" IN ('classic','frozen','offer') AND \"partner\".\"terms\".\"version\">0\n    AND length(btrim(\"partner\".\"terms\".\"body\")) BETWEEN 200 AND 30000 AND btrim(\"partner\".\"terms\".\"fingerprint\")<>''\n    AND jsonb_typeof(\"partner\".\"terms\".\"effective_rules\")='array' AND jsonb_typeof(\"partner\".\"terms\".\"economics\")='object'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.adjustment": {
+      "name": "adjustment",
+      "schema": "partner",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_namespace_id": {
+          "name": "source_namespace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resource_type": {
+          "name": "resource_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "order_id": {
+          "name": "order_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "customer_external_id": {
+          "name": "customer_external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_operation_id": {
+          "name": "external_operation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_minor": {
+          "name": "amount_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence_id": {
+          "name": "evidence_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reverses_external_operation_id": {
+          "name": "reverses_external_operation_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_sequence": {
+          "name": "receipt_sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "purchase_id": {
+          "name": "purchase_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "application_sequence": {
+          "name": "application_sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "policy": {
+          "name": "policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rounding_policy": {
+          "name": "rounding_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "original_paid_minor": {
+          "name": "original_paid_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "remaining_paid_minor": {
+          "name": "remaining_paid_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "date_trunc('milliseconds',clock_timestamp())"
+        },
+        "applied_at": {
+          "name": "applied_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "adjustment_source_fk": {
+          "name": "adjustment_source_fk",
+          "tableFrom": "adjustment",
+          "columnsFrom": [
+            "project_id",
+            "source_namespace_id"
+          ],
+          "tableTo": "source_namespace",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "adjustment_program_fk": {
+          "name": "adjustment_program_fk",
+          "tableFrom": "adjustment",
+          "columnsFrom": [
+            "project_id",
+            "program_id"
+          ],
+          "tableTo": "program",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "adjustment_purchase_fk": {
+          "name": "adjustment_purchase_fk",
+          "tableFrom": "adjustment",
+          "columnsFrom": [
+            "project_id",
+            "purchase_id"
+          ],
+          "tableTo": "purchase",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "adjustment_agreement_fk": {
+          "name": "adjustment_agreement_fk",
+          "tableFrom": "adjustment",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "version"
+          ],
+          "tableTo": "adjustment_admission",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "version"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "adjustment_fact": {
+          "name": "adjustment_fact",
+          "columns": [
+            "project_id",
+            "source_namespace_id",
+            "external_operation_id"
+          ],
+          "nullsNotDistinct": false
+        },
+        "adjustment_sequence": {
+          "name": "adjustment_sequence",
+          "columns": [
+            "project_id",
+            "purchase_id",
+            "application_sequence"
+          ],
+          "nullsNotDistinct": false
+        },
+        "adjustment_currency": {
+          "name": "adjustment_currency",
+          "columns": [
+            "project_id",
+            "id",
+            "currency"
+          ],
+          "nullsNotDistinct": false
+        },
+        "adjustment_resource": {
+          "name": "adjustment_resource",
+          "columns": [
+            "project_id",
+            "source_namespace_id",
+            "resource_type",
+            "order_id",
+            "receipt_sequence"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "adjustment_request": {
+          "name": "adjustment_request",
+          "value": "\"partner\".\"adjustment\".\"resource_type\" IN ('order','invoice') AND \"partner\".\"adjustment\".\"amount_minor\">0 AND isfinite(\"partner\".\"adjustment\".\"occurred_at\")\n    AND \"partner\".\"adjustment\".\"currency\" IN ('USD','GBP','EUR','RUB') AND \"partner\".\"adjustment\".\"order_id\" ~ '[^[:space:]]' AND \"partner\".\"adjustment\".\"customer_external_id\" ~ '[^[:space:]]'\n    AND \"partner\".\"adjustment\".\"evidence_id\" ~ '[^[:space:]]' AND \"partner\".\"adjustment\".\"external_operation_id\" ~ '[^[:space:]]'\n    AND ((\"partner\".\"adjustment\".\"kind\"='restoration' AND \"partner\".\"adjustment\".\"reverses_external_operation_id\" ~ '[^[:space:]]'\n      AND \"partner\".\"adjustment\".\"reverses_external_operation_id\"<>\"partner\".\"adjustment\".\"external_operation_id\") OR\n      (\"partner\".\"adjustment\".\"kind\" IN ('refund','dispute_loss','cancellation') AND \"partner\".\"adjustment\".\"reverses_external_operation_id\" IS NULL)) IS TRUE"
+        },
+        "adjustment_result": {
+          "name": "adjustment_result",
+          "value": "((\"partner\".\"adjustment\".\"state\" IN ('pending','review') AND \"partner\".\"adjustment\".\"reason\" ~ '[^[:space:]]' AND\n    num_nonnulls(\"partner\".\"adjustment\".\"policy\",\"partner\".\"adjustment\".\"rounding_policy\",\"partner\".\"adjustment\".\"application_sequence\",\"partner\".\"adjustment\".\"original_paid_minor\",\"partner\".\"adjustment\".\"remaining_paid_minor\",\"partner\".\"adjustment\".\"version\",\"partner\".\"adjustment\".\"applied_at\")=0)\n    OR (\"partner\".\"adjustment\".\"state\"='applied' AND \"partner\".\"adjustment\".\"reason\" IS NULL AND \"partner\".\"adjustment\".\"purchase_id\" IS NOT NULL AND \"partner\".\"adjustment\".\"version\">0 AND \"partner\".\"adjustment\".\"applied_at\" IS NOT NULL\n      AND \"partner\".\"adjustment\".\"policy\"='proportional' AND \"partner\".\"adjustment\".\"rounding_policy\"='half_up' AND \"partner\".\"adjustment\".\"application_sequence\">0 AND \"partner\".\"adjustment\".\"original_paid_minor\">0\n      AND \"partner\".\"adjustment\".\"remaining_paid_minor\" BETWEEN 0 AND \"partner\".\"adjustment\".\"original_paid_minor\")) IS TRUE"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.adjustment_admission": {
+      "name": "adjustment_admission",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "policy": {
+          "name": "policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "allow_setoff": {
+          "name": "allow_setoff",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "adjustment_review_fk": {
+          "name": "adjustment_review_fk",
+          "tableFrom": "adjustment_admission",
+          "columnsFrom": [
+            "project_id",
+            "program_id",
+            "version"
+          ],
+          "tableTo": "program_review",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "program_id",
+            "version"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "adjustment_admission_project_id_program_id_version_pk": {
+          "name": "adjustment_admission_project_id_program_id_version_pk",
+          "columns": [
+            "project_id",
+            "program_id",
+            "version"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "adjustment_policy": {
+          "name": "adjustment_policy",
+          "value": "\"partner\".\"adjustment_admission\".\"policy\"='proportional' AND \"partner\".\"adjustment_admission\".\"evidence\" ~ '[^[:space:]]'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.commission_decision": {
+      "name": "commission_decision",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "commission_id": {
+          "name": "commission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sequence": {
+          "name": "sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "date_trunc('milliseconds',clock_timestamp())"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "commission_decision_actor_id_user_id_fk": {
+          "name": "commission_decision_actor_id_user_id_fk",
+          "tableFrom": "commission_decision",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "commission_decision_project_id_commission_id_sequence_pk": {
+          "name": "commission_decision_project_id_commission_id_sequence_pk",
+          "columns": [
+            "project_id",
+            "commission_id",
+            "sequence"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "decision_shape": {
+          "name": "decision_shape",
+          "value": "\"partner\".\"commission_decision\".\"sequence\">0 AND \"partner\".\"commission_decision\".\"status\" IN ('pending_disbursal','approved','rejected','disbursed')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.commission_delta": {
+      "name": "commission_delta",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "commission_id": {
+          "name": "commission_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "adjustment_id": {
+          "name": "adjustment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "original_minor": {
+          "name": "original_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "previous_target_minor": {
+          "name": "previous_target_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target_minor": {
+          "name": "target_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "delta_minor": {
+          "name": "delta_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "delta_adjustment_fk": {
+          "name": "delta_adjustment_fk",
+          "tableFrom": "commission_delta",
+          "columnsFrom": [
+            "project_id",
+            "adjustment_id",
+            "currency"
+          ],
+          "tableTo": "adjustment",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "id",
+            "currency"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "commission_delta_project_id_commission_id_adjustment_id_pk": {
+          "name": "commission_delta_project_id_commission_id_adjustment_id_pk",
+          "columns": [
+            "project_id",
+            "commission_id",
+            "adjustment_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "delta_target": {
+          "name": "delta_target",
+          "value": "\"partner\".\"commission_delta\".\"original_minor\">0 AND \"partner\".\"commission_delta\".\"previous_target_minor\" BETWEEN 0 AND \"partner\".\"commission_delta\".\"original_minor\"\n    AND \"partner\".\"commission_delta\".\"target_minor\" BETWEEN 0 AND \"partner\".\"commission_delta\".\"original_minor\" AND \"partner\".\"commission_delta\".\"delta_minor\"=\"partner\".\"commission_delta\".\"target_minor\"-\"partner\".\"commission_delta\".\"previous_target_minor\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.payout": {
+      "name": "payout",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "requested_by": {
+          "name": "requested_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient": {
+          "name": "recipient",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_minor": {
+          "name": "amount_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'requested'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "date_trunc('milliseconds',clock_timestamp())"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "date_trunc('milliseconds',clock_timestamp())"
+        },
+        "assigned_to": {
+          "name": "assigned_to",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "execution_method": {
+          "name": "execution_method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "execution_namespace": {
+          "name": "execution_namespace",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confirmed_by": {
+          "name": "confirmed_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confirmation_key": {
+          "name": "confirmation_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "external_reference": {
+          "name": "external_reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "payment_and_no_refund_verified": {
+          "name": "payment_and_no_refund_verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejected_by": {
+          "name": "rejected_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "transfer_not_executed_verified": {
+          "name": "transfer_not_executed_verified",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "import_evidence": {
+          "name": "import_evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "payout_execution": {
+          "name": "payout_execution",
+          "columns": [
+            {
+              "expression": "execution_namespace",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "external_reference",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "\"partner\".\"payout\".\"status\"='completed'",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "payout_requested_by_user_id_fk": {
+          "name": "payout_requested_by_user_id_fk",
+          "tableFrom": "payout",
+          "columnsFrom": [
+            "requested_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "payout_assigned_to_user_id_fk": {
+          "name": "payout_assigned_to_user_id_fk",
+          "tableFrom": "payout",
+          "columnsFrom": [
+            "assigned_to"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "payout_confirmed_by_user_id_fk": {
+          "name": "payout_confirmed_by_user_id_fk",
+          "tableFrom": "payout",
+          "columnsFrom": [
+            "confirmed_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "payout_rejected_by_user_id_fk": {
+          "name": "payout_rejected_by_user_id_fk",
+          "tableFrom": "payout",
+          "columnsFrom": [
+            "rejected_by"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "payout_owner_fk": {
+          "name": "payout_owner_fk",
+          "tableFrom": "payout",
+          "columnsFrom": [
+            "project_id",
+            "requested_by",
+            "participant_id"
+          ],
+          "tableTo": "owner",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "user_id",
+            "participant_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "payout_request": {
+          "name": "payout_request",
+          "columns": [
+            "project_id",
+            "participant_id",
+            "idempotency_key"
+          ],
+          "nullsNotDistinct": false
+        },
+        "payout_account": {
+          "name": "payout_account",
+          "columns": [
+            "project_id",
+            "participant_id",
+            "currency",
+            "id"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "payout_request_shape": {
+          "name": "payout_request_shape",
+          "value": "\"partner\".\"payout\".\"amount_minor\">0 AND \"partner\".\"payout\".\"currency\" IN ('USD','GBP','EUR','RUB') AND\n    length(\"partner\".\"payout\".\"idempotency_key\") BETWEEN 1 AND 200 AND \"partner\".\"payout\".\"idempotency_key\" ~ '[^[:space:]]' AND \"partner\".\"payout\".\"updated_at\">=\"partner\".\"payout\".\"created_at\"\n    AND (\"partner\".\"payout\".\"import_evidence\" IS NULL OR \"partner\".\"payout\".\"import_evidence\" ~ '[^[:space:]]')"
+        },
+        "payout_assignment": {
+          "name": "payout_assignment",
+          "value": "((\"partner\".\"payout\".\"status\" IN ('requested','rejected') AND num_nonnulls(\"partner\".\"payout\".\"assigned_to\",\"partner\".\"payout\".\"execution_method\",\"partner\".\"payout\".\"provider\",\"partner\".\"payout\".\"execution_namespace\")=0)\n    OR (\"partner\".\"payout\".\"status\" IN ('processing','completed','rejected') AND \"partner\".\"payout\".\"assigned_to\" IS NOT NULL AND \"partner\".\"payout\".\"execution_method\"='manual'\n      AND \"partner\".\"payout\".\"provider\"='manual' AND \"partner\".\"payout\".\"execution_namespace\" ~ '[^[:space:]]' AND btrim(\"partner\".\"payout\".\"execution_namespace\")=\"partner\".\"payout\".\"execution_namespace\")) IS TRUE"
+        },
+        "payout_confirmation": {
+          "name": "payout_confirmation",
+          "value": "(CASE WHEN \"partner\".\"payout\".\"status\"='completed' THEN \"partner\".\"payout\".\"confirmed_by\"=\"partner\".\"payout\".\"assigned_to\"\n    AND \"partner\".\"payout\".\"payment_and_no_refund_verified\" AND \"partner\".\"payout\".\"completed_at\">=\"partner\".\"payout\".\"created_at\" AND \"partner\".\"payout\".\"completed_at\"<=\"partner\".\"payout\".\"updated_at\"\n    AND length(\"partner\".\"payout\".\"external_reference\") BETWEEN 1 AND 200 AND \"partner\".\"payout\".\"external_reference\" ~ '[^[:space:]]'\n    AND \"partner\".\"payout\".\"external_reference\"=btrim(\"partner\".\"payout\".\"external_reference\") AND length(\"partner\".\"payout\".\"confirmation_key\") BETWEEN 1 AND 200\n    AND \"partner\".\"payout\".\"confirmation_key\" ~ '[^[:space:]]' ELSE num_nonnulls(\"partner\".\"payout\".\"confirmed_by\",\"partner\".\"payout\".\"confirmation_key\",\"partner\".\"payout\".\"completed_at\",\n      \"partner\".\"payout\".\"external_reference\",\"partner\".\"payout\".\"payment_and_no_refund_verified\")=0 END) IS TRUE"
+        },
+        "payout_rejection": {
+          "name": "payout_rejection",
+          "value": "(CASE WHEN \"partner\".\"payout\".\"status\"='rejected' THEN \"partner\".\"payout\".\"rejected_by\" IS NOT NULL\n    AND length(\"partner\".\"payout\".\"reason\") BETWEEN 1 AND 500 AND \"partner\".\"payout\".\"reason\" ~ '[^[:space:]]' AND \"partner\".\"payout\".\"reason\"=btrim(\"partner\".\"payout\".\"reason\")\n    AND \"partner\".\"payout\".\"transfer_not_executed_verified\" IS NOT NULL AND (\"partner\".\"payout\".\"assigned_to\" IS NULL OR\n      (\"partner\".\"payout\".\"transfer_not_executed_verified\" AND \"partner\".\"payout\".\"rejected_by\"=\"partner\".\"payout\".\"assigned_to\"))\n    ELSE num_nonnulls(\"partner\".\"payout\".\"rejected_by\",\"partner\".\"payout\".\"reason\",\"partner\".\"payout\".\"transfer_not_executed_verified\")=0 END) IS TRUE"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.payout_action": {
+      "name": "payout_action",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payout_id": {
+          "name": "payout_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sequence": {
+          "name": "sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "payout_action_actor_id_user_id_fk": {
+          "name": "payout_action_actor_id_user_id_fk",
+          "tableFrom": "payout_action",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "tableTo": "user",
+          "columnsTo": [
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        },
+        "action_payout_fk": {
+          "name": "action_payout_fk",
+          "tableFrom": "payout_action",
+          "columnsFrom": [
+            "project_id",
+            "participant_id",
+            "currency",
+            "payout_id"
+          ],
+          "tableTo": "payout",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "participant_id",
+            "currency",
+            "id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payout_action_project_id_payout_id_sequence_pk": {
+          "name": "payout_action_project_id_payout_id_sequence_pk",
+          "columns": [
+            "project_id",
+            "payout_id",
+            "sequence"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "payout_transition": {
+          "name": "payout_transition",
+          "columns": [
+            "project_id",
+            "payout_id",
+            "status"
+          ],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "action_shape": {
+          "name": "action_shape",
+          "value": "jsonb_typeof(\"partner\".\"payout_action\".\"evidence\")='object' AND ((\"partner\".\"payout_action\".\"status\"='requested' AND \"partner\".\"payout_action\".\"sequence\"=1)\n    OR (\"partner\".\"payout_action\".\"status\"='processing' AND \"partner\".\"payout_action\".\"sequence\"=2) OR (\"partner\".\"payout_action\".\"status\"='rejected' AND \"partner\".\"payout_action\".\"sequence\" IN (2,3))\n    OR (\"partner\".\"payout_action\".\"status\"='completed' AND \"partner\".\"payout_action\".\"sequence\"=3))"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "partner.payout_recipient": {
+      "name": "payout_recipient",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient": {
+          "name": "recipient",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "recipient_owner_fk": {
+          "name": "recipient_owner_fk",
+          "tableFrom": "payout_recipient",
+          "columnsFrom": [
+            "project_id",
+            "participant_id"
+          ],
+          "tableTo": "owner",
+          "schemaTo": "partner",
+          "columnsTo": [
+            "project_id",
+            "participant_id"
+          ],
+          "onUpdate": "no action",
+          "onDelete": "restrict"
+        }
+      },
+      "compositePrimaryKeys": {
+        "payout_recipient_project_id_participant_id_pk": {
+          "name": "payout_recipient_project_id_participant_id_pk",
+          "columns": [
+            "project_id",
+            "participant_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "partner": "partner"
+  },
+  "views": {
+    "partner.commission_net": {
+      "name": "commission_net",
+      "schema": "partner",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "program_id": {
+          "name": "program_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rule_id": {
+          "name": "rule_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "original_minor": {
+          "name": "original_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "adjusted_minor": {
+          "name": "adjusted_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "net_minor": {
+          "name": "net_minor",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "disbursed_at": {
+          "name": "disbursed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payout_managed": {
+          "name": "payout_managed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "materialized": false,
+      "isExisting": true
+    }
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

@@ -1,19 +1,12 @@
 import * as React from "react";
-import { MagicLinkEmail } from "./templates/MagicLinkEmail.js";
 import { InvitationEmail } from "./templates/InvitationEmail.js";
-import {
-  VerificationEmail,
-  ResetPasswordEmail,
-} from "./templates/AccountEmail.js";
+import { MagicLinkEmail } from "./templates/MagicLinkEmail.js";
+import { PasswordResetEmail } from "./templates/PasswordResetEmail.js";
+import { EmailVerificationEmail } from "./templates/EmailVerificationEmail.js";
 import { renderEmail } from "./utils/render.js";
 
-/**
- * Generates HTML for a magic link email
- * @param magicLink - The magic link URL for authentication
- * @returns HTML string ready to be sent via email
- */
-export async function renderMagicLinkEmail(magicLink: string): Promise<string> {
-  return await renderEmail(React.createElement(MagicLinkEmail, { magicLink }));
+export function renderMagicLinkEmail(link: string): Promise<string> {
+  return renderEmail(React.createElement(MagicLinkEmail, { link }));
 }
 
 /**
@@ -22,6 +15,7 @@ export async function renderMagicLinkEmail(magicLink: string): Promise<string> {
  * @returns HTML string ready to be sent via email
  */
 export async function renderInvitationEmail(params: {
+  workspaceName: string;
   role: string;
   inviterName?: string;
   inviterEmail?: string;
@@ -30,18 +24,29 @@ export async function renderInvitationEmail(params: {
   return await renderEmail(React.createElement(InvitationEmail, params));
 }
 
-export async function renderVerificationEmail(url: string): Promise<string> {
-  return await renderEmail(React.createElement(VerificationEmail, { url }));
+/**
+ * Generates HTML for a password reset email
+ * @param resetLink - The auth app page that sets a new password
+ * @returns HTML string ready to be sent via email
+ */
+export async function renderPasswordResetEmail(
+  resetLink: string,
+): Promise<string> {
+  return await renderEmail(
+    React.createElement(PasswordResetEmail, { resetLink }),
+  );
 }
 
-export async function renderResetPasswordEmail(url: string): Promise<string> {
-  return await renderEmail(React.createElement(ResetPasswordEmail, { url }));
+/**
+ * Generates HTML for an email verification email, for example after a change
+ * of email address
+ * @param verificationLink - The auth app page that confirms the address
+ * @returns HTML string ready to be sent via email
+ */
+export async function renderEmailVerificationEmail(
+  verificationLink: string,
+): Promise<string> {
+  return await renderEmail(
+    React.createElement(EmailVerificationEmail, { verificationLink }),
+  );
 }
-
-// Export the template components for advanced use cases
-export { MagicLinkEmail } from "./templates/MagicLinkEmail.js";
-export { InvitationEmail } from "./templates/InvitationEmail.js";
-export {
-  VerificationEmail,
-  ResetPasswordEmail,
-} from "./templates/AccountEmail.js";

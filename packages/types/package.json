@@ -16,19 +16,22 @@
     "dist/**"
   ],
   "scripts": {
-    "build": "tsup",
-    "dev": "tsup --watch",
+    "build": "bunchee",
+    "dev": "bunchee --watch",
     "lint": "eslint .",
     "clean": "rm -rf .turbo && rm -rf node_modules && rm -rf dist",
-    "type:check": "tsc --noEmit"
+    "type:check": "tsc --noEmit",
+    "test:run": "vitest run --maxWorkers=25%"
   },
   "devDependencies": {
     "@refref/eslint-config": "workspace:*",
     "@refref/typescript-config": "workspace:*",
-    "tsup": "^9.0.0",
-    "typescript": "^5.9.3"
+    "bunchee": "^7.0.0",
+    "@typescript/native": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "4.1.12"
   },
   "dependencies": {
-    "zod": "^4.6.7"
+    "zod": "4.6.7"
   }
 }

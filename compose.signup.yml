@@ -1,0 +1,6 @@
+# Disposable TLS test runner only; a normal private build rejects these values.
+services:
+  backend:
+    environment:
+      REFREF_SIGNUP_FIXTURE: "true"
+      DISABLE_SIGN_UP: "false"

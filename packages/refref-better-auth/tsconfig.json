@@ -1,7 +1,7 @@
 {
   "extends": "@refref/typescript-config/base.json",
   "compilerOptions": {
-    "types": ["node", "bun-types/sqlite"],
+    "types": ["node"],
     "outDir": "dist",
     "rootDir": "src"
   },

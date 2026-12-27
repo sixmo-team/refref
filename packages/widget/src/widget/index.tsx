@@ -1,140 +1,48 @@
-import styles from "@refref/ui/globals.css?inline";
 import { createRoot } from "react-dom/client";
 import { WidgetContainer } from "./components/widget-container";
-import { initRefRef } from "@/lib/refref";
+import { attachWidgetShadow } from "./shadow";
+import { initRefRef, ownsWidget } from "@/lib/refref";
 import { widgetStore } from "@/lib/store";
 
-// Track if widget is already mounted to prevent duplicates
-let widgetMounted = false;
-let shadowHost: HTMLDivElement | null = null;
-
-function initializeWidget() {
-  if (document.readyState !== "loading") {
-    setupWidget();
-  } else {
-    document.addEventListener("DOMContentLoaded", setupWidget);
-  }
-}
-
-/**
- * Sets up the widget initialization listener.
- * Does not create shadow DOM - waits for store initialization.
- */
-function setupWidget() {
-  try {
-    // Initialize RefRef API proxy and process any queued commands
-    initRefRef();
-
-    // Check if already initialized (for dev mode where store is pre-initialized)
-    if (widgetStore.getState().initialized && !widgetMounted) {
-      mountWidget();
-      return;
-    }
-
-    // Subscribe to initialization state changes
-    const unsubscribe = widgetStore.subscribe((state) => {
-      if (state.initialized && !widgetMounted) {
-        mountWidget();
-        unsubscribe();
-      }
-    });
-  } catch {
-    console.warn("Widget setup failed");
-  }
-}
-
-/**
- * Creates the shadow DOM and mounts the widget.
- * Only called after store is initialized with proper config.
- */
+// Each init owns its own target, panel state and trigger listeners. Remove
+// the previous host as soon as init begins, even if the new request fails.
 function mountWidget() {
-  try {
-    // Prevent duplicate mounting
-    if (widgetMounted) {
-      console.warn("Widget already mounted, skipping duplicate mount");
-      return;
-    }
-    widgetMounted = true;
-
-    // Get the actual config from the initialized store
-    const config = widgetStore.getState().config;
-
-    // Create shadow host element
-    shadowHost = document.createElement("div");
-    const shadow = shadowHost.attachShadow({ mode: "open" });
-
-    // Create main stylesheet with :root replaced by :host
-    // Reset inherited properties at shadow boundary, then apply widget styles
-    // @link https://github.com/tailwindlabs/tailwindcss/discussions/1935
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(
-      `:host { all: initial; }\n` + styles.replaceAll(":root", ":host"),
-    );
-
-    // Apply CSS variable overrides from actual config
-    if (config.cssVariables && Object.keys(config.cssVariables).length > 0) {
-      const varsSheet = new CSSStyleSheet();
-      const cssVars = Object.entries(config.cssVariables)
-        .map(([key, value]) => `  ${key}: ${value};`)
-        .join("\n");
-      varsSheet.replaceSync(`:host {\n${cssVars}\n}`);
-      shadow.adoptedStyleSheets = [sheet, varsSheet];
-    } else {
-      shadow.adoptedStyleSheets = [sheet];
-    }
-
-    // Create widget root container inside shadow DOM
-    // Base classes here (not on :host) so dark mode variables apply correctly
-    const shadowRoot = document.createElement("div");
-    shadowRoot.id = "widget-root";
-    shadowRoot.className = "bg-background text-foreground";
-
-    // Detect and apply dark mode from parent page
-    const updateDarkMode = () => {
-      //! ignore for now
-      return;
-      const htmlHasDark = document.documentElement.classList.contains("dark");
-      const bodyHasDark = document.body.classList.contains("dark");
-      const systemPrefersDark = window.matchMedia?.(
-        "(prefers-color-scheme: dark)",
-      ).matches;
-
-      const shouldBeDark = htmlHasDark || bodyHasDark || systemPrefersDark;
-      shadowRoot.classList.toggle("dark", shouldBeDark);
-    };
-
-    // Initial dark mode detection
-    updateDarkMode();
-
-    // Watch for dark mode changes on parent page
-    const observer = new MutationObserver(updateDarkMode);
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    observer.observe(document.body, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    // Watch for system preference changes
-    const darkModeMediaQuery = window.matchMedia(
-      "(prefers-color-scheme: dark)",
-    );
-    darkModeMediaQuery.addEventListener("change", updateDarkMode);
-
-    const component = <WidgetContainer />;
-
-    shadow.appendChild(shadowRoot);
-    createRoot(shadowRoot).render(component);
-
-    document.body.appendChild(shadowHost);
-
-  } catch {
-    console.warn("Widget mounting failed");
-  }
+  const { mount } = widgetStore.getState();
+  const target = typeof mount === "string" ? document.querySelector(mount) : mount;
+  if (typeof mount === "string" && !target) console.warn("RefRef: no element matches mount.");
+  const host = document.createElement("div");
+  const root = createRoot(attachWidgetShadow(host));
+  (target ?? document.body).appendChild(host);
+  root.render(<WidgetContainer />);
+  return () => {
+    root.unmount();
+    host.remove();
+  };
 }
 
-initializeWidget();
+function setupWidget() {
+  let unmount: (() => void) | undefined;
+  function sync(initialized: boolean) {
+    if (!initialized) {
+      unmount?.();
+      unmount = undefined;
+      return;
+    }
+    try {
+      unmount = mountWidget();
+    } catch {
+      console.warn("Widget mounting failed");
+    }
+  }
+  initRefRef();
+  widgetStore.subscribe((state, previous) => {
+    if (state.initialized !== previous.initialized) sync(state.initialized);
+  });
+  sync(widgetStore.getState().initialized);
+}
+
+if (ownsWidget) {
+  if (document.readyState === "loading")
+    document.addEventListener("DOMContentLoaded", setupWidget, { once: true });
+  else setupWidget();
+}

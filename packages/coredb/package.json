@@ -1,5 +1,6 @@
 {
   "name": "@refref/coredb",
+  "files": ["dist", "drizzle", "partner-drizzle", "scripts/migrate.mjs"],
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,37 +15,38 @@
       "types": "./dist/schema.d.ts",
       "import": "./dist/schema.js"
     },
-    "./security": {
-      "types": "./dist/security.d.ts",
-      "import": "./dist/security.js"
+    "./effect": {
+      "types": "./dist/effect.d.ts",
+      "import": "./dist/effect.js"
     }
   },
   "scripts": {
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
-    "db:push": "drizzle-kit push",
+    "db:generate:partner": "drizzle-kit generate --config=drizzle.partner.config.ts",
+    "db:migrate": "node scripts/migrate.mjs --local",
     "db:studio": "drizzle-kit studio",
-    "db:seed": "tsx src/seed.ts seed",
-    "db:deleteseed": "tsx src/seed.ts delete",
-    "migrate:org-api-keys": "tsx scripts/migrate-to-org-api-keys.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "build": "tsc",
-    "type:check": "tsc --noEmit"
+    "build": "tsc -p tsconfig.build.json",
+    "type:check": "tsc --noEmit",
+    "test": "vitest run --project unit",
+    "test:run": "vitest run --project unit",
+    "test:db": "vitest run --project db"
   },
   "dependencies": {
-    "@paralleldrive/cuid2": "^2.3.1",
+    "@refref/api-contracts": "workspace:*",
     "@refref/id": "workspace:*",
     "@refref/types": "workspace:*",
-    "drizzle-orm": "0.45.4",
-    "postgres": "^3.4.9",
-    "zod": "^4.6.7"
+    "drizzle-orm": "^0.45.2",
+    "effect": "4.0.0-rc.117",
+    "postgres": "^3.4.9"
   },
   "devDependencies": {
     "@refref/typescript-config": "workspace:*",
-    "@types/node": "^24.19.2",
-    "drizzle-kit": "^0.31.11",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "@types/node": "^24.13.3",
+    "@typescript/native": "catalog:",
+    "drizzle-kit": "^0.31.10",
+    "typescript": "catalog:",
+    "vitest": "4.1.12"
   }
 }

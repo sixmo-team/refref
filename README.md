@@ -1,367 +1,331 @@
-<!-- Markdown with HTML -->
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://refref.ai/github-readme-header-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="https://refref.ai/github-readme-header-light.png">
-  <img alt="RefRef" src="https://refref.ai/github-readme-header-light.png">
-</picture>
-</div>
+# RefRef
 
-<p align="center">
-  <a href='http://makeapullrequest.com'>
-    <img alt='PRs Welcome' src='https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=shields'/>
-  </a>
-  <a href="https://opensource.org/license/agpl-v3/">
-    <img src="https://img.shields.io/github/license/refrefhq/refref?logo=opensourceinitiative&logoColor=white&label=License&color=8A2BE2" alt="license">
-  </a>
-  <br>
-  <a href="https://refref.ai/community">
-    <img src="https://img.shields.io/badge/discord-7289da.svg?style=flat-square&logo=discord" alt="discord" style="height: 20px;">
-  </a>
-</p>
+RefRef runs referral and loyalty programs for your product. Your backend sends RefRef its signups and purchases. RefRef decides which referral each one belongs to, earns the Rewards that your Program defines, and tells your product about them.
 
-<p align="center">
-  <a href="https://refref.ai">Website</a> - <a href="https://refref.ai/docs">Docs</a> - <a href="https://refref.ai/community">Community</a> - <a href="https://github.com/refrefhq/refref/issues/new?assignees=&labels=bug&template=bug_report.md">Bug reports</a>
-</p>
+This integration branch starts from the self-hosted **core edition**. For source changes, use [local development](#local-development-with-pnpm) in the current repository. Verified exports and disposable infrastructure are for the private stack and release checks. Do not install the original lock, reuse a live database or treat this branch as a released distribution.
 
-## Table of Contents
+[Website](https://refref.ai) · [Documentation](https://refref.ai/docs) · [Concepts](docs/concepts.md)
 
-- [🔮 Overview](#-overview)
-- [🚀 Getting Started](#-getting-started)
-- [✨ Features](#-features)
-- [🔰 Tech Stack](#-tech-stack)
-- [🤗 Contributing](#-contributing)
-- [🎗 License](#-license)
+## What the core edition contains
 
-> [!CAUTION]
-> RefRef is still in alpha, expect bugs and breaking changes.
+- **Workspaces and Projects.** Console users with the roles owner, admin, and member, invitations, Workspace API keys, and a Live and a Sandbox Project for each product.
+- **Referral capture.** A redirect service for share links and vanity links, a landing script that keeps the referral handle of a browser, and identification of that handle when the account is created.
+- **Facts.** Events (`signup`, `purchase`, and your own `custom_*` types), refunds and other purchase adjustments, Subscriptions, and paid-history evidence, all through an idempotent `/v1` API.
+- **Attribution.** One decision for each Event, one referral for each referee, an attribution window, and no self-referral.
+- **Programs.** `referral` Programs (your customers refer) and `loyalty` Programs (a customer earns for its own activity), with enrollment, referral codes, and a lifecycle from draft to ended.
+- **Rewards.** Benefit rules with immutable terms versions, cash, credit, discount, and custom Rewards, allowances and caps, adjustments after a refund, voids, and a ledger.
+- **Fulfillment.** Your product grants a Reward (`operator`), or a person does (`manual`), and RefRef records it.
+- **Webhooks.** Signed outbound events with retries, and fulfillment by webhook.
+- **The Referral Widget.** An embeddable Widget with the share link, the referrals, and the Rewards of a participant.
+- **A demo store** that shows the whole integration from the side of a product.
 
-## 🔮 Overview
+## Core edition and RefRef Cloud
 
-Build powerful referral programs for your products with RefRef's open source referral management platform.
+The table compares upstream Core with its hosted product, **not** feature gates for this fork. This fork has its own mail transports and separate Better Auth SDKs. RefRef Cloud is not the mail relay.
 
-## 🚀 Getting Started
+| Area                  | Only in RefRef Cloud                                                        |
+| --------------------- | --------------------------------------------------------------------------- |
+| Provider integrations | Ready-made integrations with billing, commerce, and sign-in providers       |
+| Reward delivery       | Automatic delivery of Rewards through a provider, and payouts with tax data |
+| Partner programs      | Programs for partners, with applications and a partner portal               |
+| Operations            | Managed hosting, email delivery, custom link domains, and support           |
 
-### Isolated development deployment
+In the core edition, your backend sends the facts through the `/v1` API, and your product or a person delivers each Reward.
 
-This checkout is a locally hardened fork of `sixmo-team/refref`, not an unchanged upstream release. Keep it as the sibling `/home/main_user/dev/refref` project with its own `refref-dev` Compose lifecycle. It does not mount, migrate or authenticate against the three existing projects.
+## Architecture
 
-Requirements: Docker with Compose/Buildx and host Node.js for the control script. Package installation, compilation and tests use a digest-pinned Node.js 24 container. Do not install global proxies or run an unrestricted monorepo build on the shared server.
-
-```bash
-cd /home/main_user/dev/refref
-node scripts/dev.mjs init
-node scripts/dev.mjs build
-node scripts/dev.mjs up
-node scripts/dev.mjs bootstrap
-node scripts/dev.mjs status
+```mermaid
+flowchart LR
+  subgraph product["Your product (demo: apps/acme, port 3003)"]
+    page["Pages<br/>landing script and Widget"]
+    backend["Backend"]
+  end
+  subgraph refref["RefRef"]
+    refer["apps/refer :3002<br/>share link redirects"]
+    api["apps/api :3001<br/>/v1 API"]
+    core["apps/core :3004<br/>Better Auth, Console API,<br/>referral worker"]
+    assets["apps/assets :3005<br/>browser bundles"]
+    engine["packages/referral<br/>the engine"]
+    db[("PostgreSQL<br/>packages/coredb")]
+  end
+  subgraph operator["Operator"]
+    console["apps/webapp :3000<br/>Console"]
+    auth["apps/auth :3006<br/>sign-in"]
+  end
+  visitor(["Visitor"]) -- "opens a share link" --> refer
+  refer -- "redirect with a handoff" --> page
+  page -- "loads" --> assets
+  page -- "capture, Widget" --> api
+  backend -- "signups, purchases (API key)" --> api
+  core -- "webhooks" --> backend
+  console --> core
+  auth --> core
+  api --> engine
+  refer --> engine
+  core --> engine
+  engine --> db
 ```
 
-`init` creates private `.local/dev.env`, `.local/test.env` and `.local/credentials.txt`, preserving existing secrets. Do not commit, copy into images or publish these files. The bootstrap command creates one verified local operator; repeated calls do not reset its password.
+The API and core call the same services of [`packages/referral`](packages/referral), so each rule lives in one place. The API stores a fact and answers at once. The referral worker in core then decides attribution, earns Rewards, applies adjustments, and sends webhooks.
 
-Open **http://127.0.0.1:4310/auth/sign-in**. Read the generated email/password from `.local/credentials.txt` on the server; they are deliberately not printed in build/startup output. Public signup, OAuth and external email delivery are disabled/unconfigured in this deployment.
+## Private stack and isolated demo
 
-For a remote workstation, replace `SERVER` with your SSH host:
+Use the Node version from `.node-version` and the package manager pinned in `package.json`. For the private stack and demo, run the supply verifier **outside the checkout** against the exact export, signed `/admission` bundle, platform and offline store. A missing, stale or incomplete admission stops preparation. Do not use a network install, Corepack fallback or an unverified runtime.
 
-```bash
-ssh -N -L 4310:127.0.0.1:4310 main_user@SERVER
-```
+Private and demo profiles have separate credentials and Compose projects. Run `node scripts/dev.mjs init` for private files under `../.local` (including `credentials.txt`); never expose this directory to a build or commit it. [PostgreSQL](packages/coredb/README.md) and [Core](apps/core/README.md) describe migrations, role separation and the mail file. Never use demo setup on a private installation.
 
-Then use the same loopback URL locally. Do not publish the port or change the origin without reviewing TLS, trusted origins, compiled public URLs and network policy.
-
-| Local route  | Service                                               |
-| ------------ | ----------------------------------------------------- |
-| `/`          | Web application and Better Auth                       |
-| `/tracking/` | Tracking API; for example `/tracking/v1/track/signup` |
-| `/r/`        | Referral redirects                                    |
-| `/assets/`   | Locally built attribution/widget scripts              |
-| `/healthz`   | Gateway readiness                                     |
+After admission, `node scripts/dev.mjs init-demo` creates `../.local/demo.env` (0600). Keep the original file with that disposable project. Supply `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` for preloaded approved images and `REFREF_DEMO_MAIL_FILE` for an isolated receiver. Use a clean environment with no inherited Compose options or overriding credentials:
 
 ```bash
-node scripts/dev.mjs logs
-node scripts/dev.mjs down
-node scripts/dev.mjs up
+docker compose --env-file ../.local/demo.env -p refref-demo -f docker-compose.yml --profile demo up --no-build --pull never
 ```
 
-`down` stops only this Compose project and **preserves its database volume**. Migration and operator bootstrap are separate restricted one-shot jobs, not privileges given to the running web/API services.
+The demo uses loopback HTTP ports, not a published PostgreSQL port:
 
-### Configured containment
+| Service          | URL                   | What it is                                    |
+| ---------------- | --------------------- | --------------------------------------------- |
+| Console          | http://localhost:3000 | The app of the operator                       |
+| API              | http://localhost:3001 | The `/v1` API (`/openapi` has its definition) |
+| Redirect service | http://localhost:3002 | Share links                                   |
+| Demo store       | http://localhost:3003 | ACME, a store that uses RefRef                |
+| Core             | http://localhost:3004 | Better Auth, the Console API, and the worker  |
+| Assets           | http://localhost:3005 | The landing script and the Widget bundle      |
+| Auth app         | http://localhost:3006 | Sign-in and sign-up                           |
 
-| Running service        | RAM limit, no swap | CPU limit |
-| ---------------------- | -----------------: | --------: |
-| Web application        |            640 MiB |      0.75 |
-| Tracking API           |            192 MiB |      0.50 |
-| Referral service       |            128 MiB |      0.25 |
-| PostgreSQL             |            256 MiB |      0.50 |
-| Gateway                |             64 MiB |      0.25 |
-| **Steady-state total** |      **1,280 MiB** |  **2.25** |
+These ports must be free. Do not expose the demo to a shared network.
 
-Migration/bootstrap each use another 256 MiB / 0.5 CPU and run sequentially. Limits are ceilings, not measured consumption or reserved capacity.
+### See a referral and a Reward
 
-- Runtime containers are non-root, read-only, capability-dropped and `no-new-privileges`; no Docker socket or host directory is mounted. Writable temporary directories are bounded tmpfs mounts.
-- Each service has a PID limit (96; gateway 32), no core dumps, bounded file descriptors and rotated local logs (10 MiB × 3).
-- Only the gateway publishes `127.0.0.1:4310`. Application/database traffic uses a dedicated internal, isolated bridge; no existing project network or volume is attached. The gateway has a separate ingress bridge.
-- The gateway bounds request bodies to 256 KiB and concurrent connections to 20 per IP. Dynamic/authenticated/API routes retain 10 requests/second with a 40-request burst. Next static files and published `/assets/` bundles use a separate 10/second, 120-request-burst zone (one additional 1 MiB zone), so cold loading cannot consume the sign-in/API budget. Organization API keys are independently limited to 120 requests/minute.
-- PostgreSQL has separate admin, migration and DML-only application roles, constrained pools/connections, query/lock/idle-transaction timeouts, small buffers and temporary-file/WAL limits.
-- A database guard stops **only this PostgreSQL** when its data directory reaches the configured 1 GiB ceiling or filesystem free space drops below 8 GiB. Its 15-second sampling is a **soft guard, not a filesystem quota**; transient overshoot remains possible.
-- PostHog and the external ingestion proxy are removed. Next/Turbo/Better Auth telemetry is disabled; fonts/scripts are local. Authentication cookies use the `refref.*` namespace instead of another application's default Better Auth cookies.
-- Referral links carry only an opaque `refcode`; application diagnostics redact raw SQL/errors and request query values. Invalid or foreign invitations remain errors. Native auth-mail responses acknowledge requests, not confirmed delivery; configuration/provider failures are handled with redacted diagnostics.
+The demo setup creates a Console user, the ACME Project with a Live API key and a client secret, and a referral Program that pays its referrer 20% of each sale.
 
-Builds require at least 3 GiB available host RAM and 8 GiB free space; startup requires 2 GiB available RAM. The dedicated serial BuildKit controller is limited to 2 GiB / 1 CPU / 384 PIDs and is stopped after success, failure or interruption. The builder V8 old-space allowance is 1,024 MiB; the current dependency graph exhausted the 2 GiB cgroup with 1,408 MiB. Repeated full-root builds with 1,024 MiB completed, including fresh webapp compilation, TypeScript and tracing; they still reached the cgroup ceiling, so this is not a memory-headroom or capacity guarantee. The installer helper and runtime heaps/limits are unchanged. Next's native Webpack memory optimization and full type checking remain enabled. Package lifecycle scripts are disabled; compilation/deployment have no network and consume the frozen package store retained in an immutable builder layer, not a disposable cache mount.
+1. Open the demo store at http://localhost:3003 and sign up as a first user. This user is the referrer.
+2. On the dashboard, open the Referral Widget and copy the share link.
+3. Open the share link in a private window. The redirect service records the click and opens the signup page of the store. Select **Use my referral link** before signing up as a second user. This user is the referee.
+4. Buy a plan as the second user.
+5. Sign in at http://localhost:3000 with `demo@refref.invalid` (or `REFREF_DEMO_EMAIL`) and the `REFREF_DEMO_PASSWORD` in the private demo file. Compare the referral and Reward in the Console with the first user’s Widget.
 
-**Build limitation:** this host disallows the unprivileged user namespaces needed by rootless BuildKit. Only the dedicated, digest-pinned build controller is privileged while building; no runtime service is privileged and no host security setting is weakened. This is not a sandbox for arbitrary hostile source code. The 4 GiB BuildKit cache GC target is not a hard disk quota; images, cache and the shared Docker daemon still need disk/headroom monitoring.
-
-Per-container ceilings and a higher RefRef OOM score reduce interference; they cannot guarantee that unrelated services, Docker/kernel failures or a full shared filesystem will never affect the host.
-
-### Independent RefRef authentication mail (opt-in only)
-
-Authentication mail now uses RefRef's own `@aws-sdk/client-sesv2` transport directly at `https://postbox.cloud.yandex.net`, region `ru-central1`. Verification, password reset, optional magic-link and organization invitation emails use their native Better Auth callbacks and purpose-specific templates. No AI/backend mailer, credentials, database or identity is shared.
-
-Set server-only `REFREF_POSTBOX_FROM` to RefRef's approved, Postbox-verified sender. Supply **both** `REFREF_POSTBOX_ACCESS_KEY_ID` and `REFREF_POSTBOX_SECRET_ACCESS_KEY` (optional `REFREF_POSTBOX_SESSION_TOKEN`), or leave all three absent and deliberately provision the official Node credential chain for this workload. Partial explicit credentials fail closed; there is no default sender or debug delivery. Never put secrets in `NEXT_PUBLIC_*`, images, source control or another service's configuration. The `.env.example` files contain blank names only, not credentials.
-
-The default hardened deployment remains unchanged: signup stays disabled and web/API have no outbound connectivity. `docker-compose.mail.yml` is an explicit, separate operator opt-in layered over `docker-compose.yml`; the control script does **not** load it automatically. It requires Docker Compose support for `!reset`, attaches only webapp/API to `mail-egress`, restores their normal DNS resolution and preserves the internal database network, non-root users, read-only filesystems and all resource/security limits. It publishes no ports and does not connect to the backend. This is a service-level egress boundary, **not** a destination firewall: apply host/network policy permitting required DNS and HTTPS to Postbox before production use. If using workload credential-chain credentials instead of explicit keys, separately provide that workload's authorized credential source; the overlay does not mount host credential files or borrow another application's environment.
-
-Partner entry uses `/participant-portal/join/[programId]` and native `/auth/sign-up?redirectTo=<encoded internal entry>` or `/auth/sign-in?redirectTo=…`. The same-origin return is preserved through verification/resend and native password reset; it carries programme context only, never AI credentials or an authorization grant. `/auth/email-verification` provides native email-link resend (not OTP). General merchant login and `/accept-invitation/[id]` remain separate supported destinations. Email verification can establish the native RefRef session, but it never accepts programme rules or creates membership.
-
-Delivery is **not** confirmed by an HTTP 200, a captured SDK command or a provider message ID alone. Public link callbacks and native background dispatch separate request completion from delivery; failures produce redacted diagnostics. UI messages describe requests, not receipt. Production activation needs separately authorized RefRef sender/domain, send permissions/credentials, public HTTPS origin/trusted-origin review, explicit egress and signup decisions, and received verification/reset/invitation email evidence. No such activation or external delivery is performed by this source change.
-
-The complete verification/reset/magic-link rendering-and-transport Promise is submitted to one shared native-shaped Better Auth background handler, including the SDK's direct anonymous-resend path. A slow/failing mail provider must not distinguish a known unverified recipient from an absent one through request completion or failure. This removes provider-completion dependence, not every possible timing difference. Tasks are best-effort within the existing long-lived Node process; there is no durable queue or shutdown-survival guarantee. A serverless host would need its platform `waitUntil` lifecycle integration. Native origin/session/token/expiry/rate-limit checks and protected invitation validation remain intact.
-
-### Observed verification — 2026-10-19
-
-These are observations on this server, not capacity promises. Runtime numbers are Docker working-set samples, not reserved RAM or total host memory.
-
-| Scenario                                | Observed result                                                                                      |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Five services idle after startup        | 186.3 MiB combined                                                                                   |
-| Entire interactive verification         | 229.3 MiB combined sampled peak                                                                      |
-| Real signup/purchase workload           | 80 requests, two workers, 22.20 seconds; 80 HTTP 200                                                 |
-| Workload latency                        | p50 37.06 ms; p95 130.77 ms; maximum 303.98 ms                                                       |
-| Workload resource samples               | 214.8 MiB combined peak; 0.402 combined CPU cores; seven complete samples                            |
-| Unauthenticated burst                   | 60 requests/two workers: 40 HTTP 401, 20 HTTP 429                                                    |
-| Runtime after workload                  | All five healthy; zero restarts and no OOMKilled containers                                          |
-| Final successful build                  | 2,038.8 MiB sampled peak, 92.9% average of one CPU core, 126 sampled PIDs; builder stopped afterward |
-| PostgreSQL data directory after cleanup | 47.9 MiB                                                                                             |
-
-An earlier build with a 1,408 MiB V8 heap exhausted its own 2 GiB cgroup and was killed; the existing frontend/backend still returned HTTP 200. Lowering the heap and retaining the required offline package store in the builder layer produced successful complete builds without increasing the controller budget. Larger future builds can still fail inside that ceiling; move them to a separate builder/CI rather than silently removing host protections.
-
-Actual checks covered browser sign-in/product creation/program activation, local script delivery, widget JWT enrollment, an opaque referral redirect preserving duplicate query values/fragments, signup, purchase and an identical purchase retry producing one ledger event/reward. Cross-product access was rejected; analytics accepted exactly 365 inclusive dates and rejected 366. Anonymous RPC returns 401 and an authenticated session without a selected organization returns 403.
-
-The deployed application role successfully performed DML but an actual DDL attempt was denied. Web/API/referral containers could not reach a public IP or the host application; no host project directory/socket was visible. Captured browser HTTP requests stayed on the loopback origin. PII/key/password canaries were absent from actual runtime logs. Existing frontend/backend endpoints returned HTTP 200 before and after the bounded workload.
-
-Verification keys were revoked and synthetic products, events and rewards removed afterward. The private operator account and persistent database volume remain; no real-user data was connected.
-
-After removing 19 obsolete image tags created during this deployment and all owned probe directories, the shared filesystem had approximately 47 GiB available and the host reported 7,344 MiB available RAM (no swap). The existing connector remained healthy. These point-in-time headroom figures are not reservations for RefRef.
-
-### Bounded development checks
+To do the same steps with a script, run the demo check while the stack runs (Node 24, no install):
 
 ```bash
-# Frozen installation; --update is only for an intentional dependency update.
-node scripts/dev.mjs prepare
-node scripts/dev.mjs audit --prod
-node scripts/dev.mjs audit
-
-# Resets only the disposable refref-test database and applies versioned SQL.
-node scripts/dev.mjs testdb
-node scripts/dev.mjs run corepack pnpm --filter @refref/webapp exec vitest run --root /workspace --config /workspace/vitest.security.config.ts
-node scripts/dev.mjs run corepack pnpm --filter @refref/better-auth test
-node scripts/dev.mjs run corepack pnpm --filter @refref/attribution-script test
-
-# Release the disposable test database/network after checks.
-docker compose --env-file .local/test.env -f compose.test.yml down
+node --env-file=../.local/demo.env scripts/demo-check.mjs
 ```
 
-The `run` helper has a 1,536 MiB / 1 CPU / 256 PID ceiling, receives only the disposable test credentials and masks the real `.local` directory. It intentionally mounts only this checkout and its own build cache. Do not point tests at the deployed database or use the upstream port-killing E2E cleanup script on this shared server.
+It signs up a referrer and a referee in the demo store, opens the share link, sends a purchase, and reads the referral and the earned Reward from the `/v1` API.
+
+### Accounts and shutdown
 
-On 25 October 2026, fresh **full and production** locked-closure audits both reported **zero advisories** after native `fast-uri` corrections and compatible tooling fixes. The installed compiler/Ajv first reproduced encoded-scheme promotion to live `javascript:`, then rejected it with 3.1.9/4.2.3 in their existing major branches; no custom URI filter was added. Earlier `braces`, `vue-template-compiler` and `sprintf-js` tooling findings are historical, not silently ignored. An audit is neither a malware nor a future-vulnerability guarantee. Sibling Backend/Mobile findings and their distinct remediation status remain in the coordinated report.
+When signup is enabled, verify an account using the configured mail receiver. Do not search logs for links or use public mail services in a demo. Stop with the same project and inputs, replacing `up --no-build --pull never` with `down`. Preserve the volumes and all credentials together. Only destroy volumes for an intentionally discarded demo.
 
-### Future integration with the marketing applications
+### Private operator commands
 
-Develop the RefRef fork independently, like a separate source-owned service. Later, include pinned built images in the main deployment if one-command lifecycle management is useful; that does not require merging source trees, databases or credentials.
-
-Integrate through explicit backend-to-backend APIs and organization-scoped service keys. Legacy organization-wide keys retain their existing scope; the financial resolve/purchase contract below requires dedicated product/program-scoped permissions and metadata. Keep credentials out of the mobile/web client, define tenant/external-user mappings and any narrower backend authorization deliberately, and expose only the required gateway route. There is no automatic shared SSO or direct database access. The server is AGPL-3.0; review the license before distributing or externally offering an integrated derivative.
-
-## ✨ Features
-
-- **Referral Attribution**: JS snippet for tracking referrals, enabling accurate attribution of referrals to referrers
-
-- **Customizable Rewards**: Flexible reward system for different referral programs
-
-- **Referrer Portal**: UI components for referrers to refer and track rewards
-
-- **Partner Portal**: Dedicated interface for affiliates
-
-- **Personalized Pages**: Automatic personalization of referral landing pages
-
-- **Nudges**: Automated reminders to boost referral engagement
-
-- **Fraud Monitoring**: Detect and prevent fraudulent referral activity
-
-- **Manual Reward Approval**: Review and approve rewards manually
-
-- **Automatic Reward Approval**: Set rules for automatic reward validation
-
-- **Manual Reward Dispersal**: Control when rewards are sent out
-
-- **Automatic Reward Dispersal**: Schedule automated reward payments
-
-- **Engagement Analytics**: Track referral program performance metrics
-
-- **Testing Environment**: Sandbox for testing referral programs
-
-## 🔰 Tech Stack
-
-- 💻 [Typescript](https://www.typescriptlang.org/)
-- 🚀 [React](https://react.dev/)
-- ☘️ [Next.js](https://nextjs.org/)
-- 🎨 [TailwindCSS](https://tailwindcss.com/)
-- 🧑🏼‍🎨 [Shadcn](https://ui.shadcn.com/)
-- 🔒 [Better-Auth](https://better-auth.com/)
-- 🧘‍♂️ [Zod](https://zod.dev/)
-- 🐞 [Vitest](https://vitest.dev/)
-- 🗄️ [PostgreSQL](https://www.postgresql.org/)
-- 📚 [Fumadocs](https://github.com/fuma-nama/fumadocs)
-- 💽 [Drizzle](https://drizzle.dev/)
-- 🌀 [Turborepo](https://turbo.build/)
-
-## 🤗 Contributing
-
-Contributions are welcome! Please read the [Contributing Guide][contributing] to get started.
-
-- **💡 [Contributing Guide][contributing]**: Learn about our contribution process and coding standards.
-- **🐛 [Report an Issue][issues]**: Found a bug? Let us know!
-- **💬 [Start a Discussion][discussions]**: Have ideas or suggestions? We'd love to hear from you.
-
-# 🎗 License
-
-Released under [AGPLv3][license].
-
-<!-- REFERENCE LINKS -->
-
-[contributing]: https://github.com/refrefhq/refref/blob/main/CONTRIBUTING.md
-[license]: https://github.com/refrefhq/refref/blob/main/LICENSE
-[discussions]: https://discuss.refref.ai
-[issues]: https://github.com/refrefhq/refref/issues
-[pulls]: https://github.com/refrefhq/refref/pulls "submit a pull request"
-
-## First-referral-payment tracking (activation gated)
-
-The native Single-Sided and Double-Sided templates own their descriptors, validation, form capabilities, mapping and rule specifications in separate modules behind the existing typed static registry. They share native controls, money primitives and one `@refref/coredb` reward engine; there is no plugin loader or rule DSL. Affiliate remains unavailable. RUB is added alongside USD/EUR/GBP; existing reward decimal/currency fields are not migrated or converted. Identical saves retain rule IDs.
-
-`firstPaidOnly` is a programme condition, not a global RefRef restriction. False-policy programmes can reward distinct repeated purchases, including after another programme claimed the participant's first purchase. The current AI-marketer integration remains first-paid-only; its new percentage commissions require `payable_amount`, the actual confirmed payment after discount. Other programmes and already accepted historical bases are preserved.
-
-Discount and commission are independent. A buyer-only programme has an explicit financial currency and `commission: {basis: null, rules: []}`, not a synthetic zero reward. C1 resolution now supplies currency independently of cash rules. A complete empty purchase ACK is valid only for an empty frozen rule set; missing expected cash results still fail. Disabling a side omits it from saved settings.
-
-Reward-only saves retain existing custom widget design and unrelated custom rules. Legacy V1 keeps its original percentage-base behavior: absent or explicit-zero input gives zero at the API boundary and the configured flat fallback at the web boundary. V2 exact minor-unit calculations are separate. Rejected legacy processing marks only a still-pending V1 event failed. V1 unknown customer fields remain ignored rather than mutating profiles; V2 customer updates remain atomic with the protected purchase.
-
-V1 reward transport is explicit in the shared engine. API discount rewards retain no coupon metadata; web discounts retain the original 30-calendar-day validity and, for percentage discounts only, minimum purchase 50. Legacy configured `validityDays`/`minPurchaseAmount` are not silently reinterpreted by this cutover; changing that historical coupon policy needs a separate explicit migration. V2 checkout discounts independently honor their configured minimum and validity through the approved snapshot contract.
-
-Signed V1 cash calculations retain the former PostgreSQL decimal behavior, including negative legacy earnings and half-up rounding away from zero at a tie. Signed legacy balances are displayed rather than clamped into a fake zero. A negative balance cannot fund a positive withdrawal; approval cannot underfund requested/processing reservations or completed payouts. These are compatibility corrections, not a new refund/debt workflow. V2 purchase amounts, commission calculations and payout requests retain their nonnegative/positive boundaries.
-
-Legacy rule currencies use a supported explicitly configured currency, otherwise the former USD default; purchase metadata cannot introduce an invalid currency into a reward. This fallback is only legacy compatibility: malformed V2 currencies are rejected by the strict financial contract, not guessed.
-
-Protected gateway operations are `POST /tracking/v1/referrals/resolve` and the existing `POST /tracking/v1/track/purchase`. The maintained contract is served at `/tracking/openapi` from `apps/api/openapi.yaml` (OpenAPI 3.0.3). Resolve is a read-only business lookup. V1 purchase keeps `orderAmount` in major units for unrelated legacy programs; V2 uses explicit `orderAmountMinor`, customer name/email and the full accepted snapshot. V2 atomically records participant/profile, exact code attribution, first-purchase claim, event and complete frozen commission results. Its ACK includes actual native `codeId`, `customerExternalId`, linked IDs and rule/config results; processed is not approved or paid out. Customer profile changes do not change purchase replay identity. No-code purchases and renewals are not an all-sales report in Activity.
-
-Create a dedicated integration key in organization settings with an explicitly authorized product/program. Its native permissions are `referrals: ["resolve", "purchase"]` and metadata `referralScope: {productId,programId}` in addition to verified organization ownership. It cannot access other operations. No widget token or browser session authorizes a confirmed sale. The extended SDK source is not a newly published artifact: inspect/build/package a version before adopting it in another repository; the backend may use its independently validated bounded client.
-
-API key names follow the installed Better Auth SDK's 32-character limit. The existing two-year expiry option is supported through native `keyExpiration.maxExpiresIn: 730`; the existing never-expire option remains explicit. Native SDK parameter errors remain client errors through tRPC, and settings notifications display failures without an uncaught mutation rejection. The one-time key screen distinguishes the submitted dedicated scope from an organization-wide key; it does not infer permissions from later form edits.
-
-### Business and ownership approval
-
-First-paid, Double-Sided and opted-in server-tracking programs require explicit activation approval. Ordinary Single-Sided V1 programs retain their original automatic activation after setup; existing approval/inactive/archived states are not bypassed. Configure actual rates, currencies, commission basis and any dates/minimums; none is supplied as an approved business default. Calculation version 1 uses exact nonnegative decimal/rational arithmetic and rounds half-up once at the final minor boundary. Fixed native amounts have at most two decimals; percentages at most six. Review examples before approval: `1 minor × 50% = 1`, `3 × 50% = 2`, `101 × 2.5% = 3`. Changed saved terms invalidate financial approval. The backend separately proves lifetime first-payment eligibility, including purchases without codes; a RefRef participant is not proof of paid or never-paid.
-
-Activation acknowledgement is bound to the exact saved financial fingerprint, saved start/end period and proposed dates. The native approval RPC requires `reviewedPeriod`; under the programme row lock it rejects a concurrently changed saved period with `CONFLICT` before writing anything. Leaving a proposed date blank still retains its saved value. Re-reading changed terms/dates clears the checkbox rather than reusing a prior boolean approval.
-
-Converting a programme also validates every active referrer/purchase/cash rule against the existing frozen financial schema and the selected first-paid/currency/basis policy, under the programme lock. Incompatible custom rules fail save/approval transactionally instead of producing an active programme that cannot resolve. Compatible custom rules/history and ordinary V1 programmes remain intact.
-
-A verified RefRef session proves the referrer's own login identity without bank details or an AI-marketer account. For an explicitly enabled active programme, the person joins independently after accepting its exact published rules. Administrative ownership verification remains available for assisted enrollment and existing external participants; it requires bounded independent identity evidence, not matching email or possession of a participant ID. Neither path grants organization membership or permits reassignment of verified ownership.
-
-New financial code resolutions also recheck the owner's current verified, non-banned personal account. Later code deactivation or owner restriction does not retroactively discard an already accepted purchase snapshot or duplicate its existing reward on replay.
-
-RefRef-only referrers do not complete product onboarding. `/participant-portal/join/[programId]` retains the selected programme through native registration/login/email verification and opens the protected join form. In **Payouts**, an authorized administrator can still select the product and enroll a verified RefRef account or verify an existing participant. Both paths use the same product/owner transaction and globally unique code constraints. New participant identity derives from the RefRef account ID; existing linked participants keep their external IDs/history. Retries reuse the same first code, including its disabled state, rather than silently creating another.
-
-Enrollment does not copy the global RefRef name/email into the product or merge identities by email. Product-specific customer profiles supplied through trusted purchase tracking remain separate. Recipient name/details are explicitly provided by the owner for a payout request; they are not account-ownership proof or bank verification. An account ID is an identifier, not permission to read that person's global profile.
-
-### Partner rules, codes and reports
-
-In a configured active programme, open **Партнёры**, review the actual approved economic conditions, enter the complete organizer/rules text, explicitly confirm review and publish an immutable version. Then enable admission separately. The legal draft under `docs/superpowers/specs` is not automatically published or a substitute for real organizer data and reviewed lawful recipient/payment conditions. Publication freezes the actual effective commission rules, discount and period; a financial or published-rules change needs a current version and explicit partner acceptance. An admission toggle never approves rewards or transfers money.
-
-The first code is a non-persisted editable suggestion until join succeeds. New code input accepts 3–32 ASCII letters/digits, trims surrounding whitespace and normalizes case; `health` and prohibited texts are rejected. Availability is checked for the current user/programme/input and again on insert. A collision preserves the chosen text and reports it; no random substitute is created. Additional codes are explicit. Text/history are not overwritten; deactivate codes no longer being distributed. Existing direct/vanity/widget facilities are retained but no buyer promo links or click/install attribution are added to the AI mobile flow.
-
-The own portal reports each code's confirmed purchases, actual paid amount and pending/approved/rejected/disbursed commissions, grouped by currency over a bounded `[from,to)` period. Multiple cash rules cannot multiply the paid amount. This report exposes no customer identity and does not pretend that participant-level manual payouts have been allocated to individual codes. Closing admission blocks new partners; existing owners retain access to their code/history management and any required updated-rules acceptance.
-
-The mobile account Card and native information route require the **current billing scope's** `referralEligibility === 'already_paid'`; trial, unknown history and bank return are not payment proof. Configure the mobile build's `EXPO_PUBLIC_REFREF_APP_ORIGIN` (HTTPS origin only) and `EXPO_PUBLIC_REFREF_PROGRAM_ID` for the same approved programme as the backend integration. The ordinary system-browser destination contains only that programme context, never AI identity, tokens or SSO. Sender/egress/signup/programme activation and public deployment remain explicit operator steps, not defaults enabled by this feature.
-
-Forward Drizzle migrations `0005`–`0007` introduce immutable rules/acceptance/effective-commission snapshots and separate recipient details from immutable ownership. They were verified only on an owned disposable PostgreSQL database; this implementation does not migrate a running environment.
-
-### Own earnings and manual payouts
-
-`/participant-portal` is the session-authenticated own-participant portal, outside the organization-onboarding gate. `/payouts` is the administrator interface with an explicit authorized product selection. The available balance is approved cash earnings minus completed payouts and requested/processing reservations, separately per product/participant/currency. Pending/rejected/discount and legacy disbursed earnings are not withdrawable. Partial withdrawal does not mark a whole reward disbursed.
-
-Legacy `pending_disbursal` cash still requires the existing administrator **Approve Reward** action before it becomes withdrawable; verified ownership does not remove that action. Four-currency balances use two native grouped queries, without a balance cache. Successful own payout requests invalidate native administrative list keys for their originating product as well as own summary/history, so returning to a fresh cached list shows the new request without a reload.
-
-Ownership-linked cash uses the payout workflow, but approved legacy noncash discounts retain their existing **Mark as Disbursed** action. Completing such a discount does not consume, reserve or disburse the participant's approved cash balance.
-
-Programs, Activity, Rewards and Payouts use an explicit authorized product; record reads verify the current user/organization and the record's actual product. Only the unchanged, no-input analytics program list retains its legacy first-product behavior. Native Better Auth membership gates privileged cached content. Financial query ownership is released on scope departure, and a denied related read remains hidden until all required reads positively recover; an unrelated success or transient error cannot revive cached private data.
-
-Editor/setup/table keys contain stable identity and product/program scope, not a transient membership-loading/role flag. Loading the native active member must not discard an unsaved reward or partner-rules draft; native positive-admin and denied-read barriers still hide privileged data when authority is uncertain. The partner-rules draft lives inside its user/organization/program key and is discarded on any of those scope changes. A remounted rules editor requires a fresh administrative publication confirmation.
-
-The browser QueryClient is also owned by the verified session user and active organization, including an anonymous/logout boundary. Changing that identity remounts the query-provider subtree before any old rows render; late requests remain attached to the departed client. One scoped browser client is retained for initial Suspense retries. Ordinary same-session refresh and membership loading do not rotate that client or discard dirty forms. This covers legacy identity-free list/search keys as well as the explicitly scoped financial reads.
-
-Configure `PAYOUT_MANUAL_EXECUTION_NAMESPACE` on the webapp before claiming a payout. This is the verified executing-account namespace for external-reference uniqueness, not a fabricated bank account or a client-selectable provider. One operator claims a request; one full manual execution may be confirmed with the exact amount/currency/reference/time. Confirmation only records a transfer already executed outside RefRef: it never sends money. Before transfer, verify actual originating payment and absence of a refund/dispute in the backend/bank. Unknown transfer outcomes stay processing without expiry, retransmission or reserve release. No refund adjustment, outbox, delivery worker, automatic retry or online payout-provider framework is added.
-
-Native Turbo `globalPassThroughEnv` forwards `PAYOUT_MANUAL_EXECUTION_NAMESPACE` to strict-mode tasks without embedding its runtime value in the build cache. A configured host environment value must not silently disappear when starting the webapp through Turbo.
-
-Migration `0004_first_payment_and_payout` extends the native Drizzle history with scoped financial FKs, immutable snapshots/claims/ownership and the native payout table. Ambiguous legacy financial links cause an explicit migration failure requiring reviewed remediation, never deletion or fabricated attribution. Financial history is retained; rollback must not erase accepted facts.
-
-That unapplied cutover also narrowly canonicalizes the actual old template producer's V1 `percentage` unit to `fixed`, preserving the former engines' flat economic meaning, not converting it to a percentage or rewriting rewards. Purchase participant serialization uses native `FOR NO KEY UPDATE`, retaining first-purchase exclusion while allowing reciprocal-referrer foreign-key checks.
-
-The optional `docker-compose.referrals.yml` links only the existing gateway to an operator-created **internal** external network named `refref-billing`, alias `refref-gateway`. The backend uses `http://refref-gateway:8080/tracking`. Databases, roles, mounts and stacks remain independent; existing resource, read-only/non-root and loopback-port restrictions remain. Including the override is opt-in, not a requirement for ordinary checkout or RefRef startup.
-
-### Acceptance without resetting existing services
-
-Run checks sequentially through the bounded `scripts/dev.mjs run` helper. **Do not run `testdb` while retaining an existing test stack: that command resets the disposable stack.** Instead, start/preserve `compose.test.yml`, create a new uniquely named database in `refref-test-db`, select that database in both `DATABASE_URL` and `TEST_DATABASE_URL`, and apply `pnpm --filter @refref/coredb db:migrate`. Never point these checks at the deployed database or print/copy `.local` secrets.
-
-When the native suite uses a DML-only runtime role, set optional `TEST_DDL_DATABASE_URL` to the **same host and dedicated test database** with its test migrator credentials. Only the reciprocal-purchase test's temporary synchronization function/trigger use that connection; business operations still use `TEST_DATABASE_URL`. Do not grant runtime schema creation or table ownership merely to run this fixture, and never use deployed migrator credentials.
-
-`node --test scripts/gateway.integration.test.mjs` exercises the actual NGINX quota boundary with controlled upstream data. It requires Docker and a locally cached pinned NGINX image; `TEST_NGINX_IMAGE` may select an already-built gateway image. It verifies cold static loading, a usable following protected request and retained protected-route throttling, not authentication by the controlled upstream.
-
-`NEXT_PUBLIC_*` values, including the Better Auth client origin, must be supplied when building the webapp. A different runtime-only value cannot replace a compiled public URL; rebuild for the intended verification/deployment origin.
-
-The initial 24–25 October 2026 audit ran 139 native finance/security/redirect tests, API22, SDK21, ID28, attribution23 and five actual tooling checks. The subsequent gate-hardening run passed **150 webapp tests/9 files**, **refer10/2 files**, **utils44**, widget6, actual Chromium shared-UI3, all **20 root type tasks**, all **14 production build tasks**, separately named SDK `typecheck`, and whole-source **zero-warning ESLint**. Native migrations and money/user/product boundaries use owned disposable PostgreSQL and restricted runtime roles. Use `--maxWorkers=1` for RefRef Vitest; these results are not a blanket claim that every ACME or deployed integration gate passed.
-
-The earlier same-origin production UI/HTTP/PostgreSQL smoke created and approved an actual RUB programme through the native wizard, enrolled a RefRef-only account through Payouts, displayed its owned code without product/AI-account onboarding, rejected foreign owner/product reads and refused pending withdrawals. Three synthetic first-paid buyers produced 3 × RUB 179.10 net-paid commissions; native Approve Reward made RUB 537.30 available. Double submission created one RUB 50 request; the reserve reduced availability to RUB 487.30 and blocked an over-reservation. A **synthetic manual confirmation record** moved RUB 50 from reserved to completed without moving money. Dedicated-key non-C1 access returned 403; cold sign-in and recoverable key-form errors were also observed. Bank transport and human proof were explicit test fixtures: no real charge, transfer, identity verification, commercial programme activation or user-stack deployment occurred.
-
-Freshly packed SDK public imports now pass external **Node22.23.2 and Node24.22.0**, TypeScript5.9.3, **`skipLibCheck:false`** and valid npm peer graphs. Both ESM and CommonJS execute real BetterAuth memory signup, HTTP V1/C1 and cookie/schema paths; upstream `bun-types/sqlite` supplies the real SQLite declaration without unnecessary Bun globals or ambient shims. Original unbuild/artifact formats are retained; the package was not published. Both pure-JS consumer graphs were installed with host npm: the separate Alpine npm optional-peer resolution failure is not claimed as a passing Node24 install. Previously unimplemented ACME page helpers now have native implementations and pass full E2E TypeScript; browser journey results are recorded separately.
-
-The actual ACME development-server/Chromium journey now passes **all five existing cases**, including signup/logout/login, invalid credentials, duplicate signup and the native page-object purchase path. The helper rejects unavailable price29.991 before selecting the real29.99 demo plan. This verifies the formerly unimplemented helpers against the real UI, not bank settlement or a RefRef purchase-event acknowledgement. Framework-generated declaration changes were restored to their protected original bytes afterward.
-
-Detailed coordinated evidence, independent source-review attribution and A01–A28 boundaries are recorded in the sibling `ai-backend-marketing-agent/docs/superpowers/reports/2026-10-21-referral-first-payment.md`. Root compiler/build/lint gates are now green without downgrading ESLint errors or deleting behavioral checks. Android/iOS device interaction, live bank, deployed OpenBao/network and representative historical-money migration remain distinct unverified gates; JavaScript exports do not prove them. Disposable smoke scaffolds and credentials are not production files or permanent acceptance commands.
-
-### Partner self-service verification — 2026-10-31
-
-This source-only increment starts at RefRef `a03308f4de8426fc55213039e7c61980e169f207`, backend `c2b3109ab686fdf22160250de82eb2acd657ee2e`, and mobile `13064b68f8b51be24d7617512cd403c408d3637f`, including their already-dirty working trees. The original file/status baseline was captured before implementation; no original file was deleted. Existing unrelated edits and generated-declaration originals were preserved. No staging, commits, deployment, production migration or activation was performed.
-
-- RefRef: complete webapp suite **205/205, 14 files**, including real PostgreSQL finance/security/self-service, native authentication, client-scope and actual React form regressions; package suites **112** (API22, SDK21, attribution23, widget6, utils40); **20/20** root type tasks, separately named SDK `typecheck`, and whole-source zero-warning ESLint. Forward migrations `0005`–`0007` ran on the owned disposable database only.
-- The final bounded **`pnpm build`** completed **14/14** tasks, **10 cached**, with fresh Next16.4.2 webapp compile, TypeScript, 31 pages and standalone tracing. Hard limit **2 GiB / 1 CPU / no swap**, V8 old-space1024; measured peak2GiB, `oom=0`, `oom_kill=0`. Earlier 1024 runs also passed14/14. These are root-workspace build observations, not certification of Docker/BuildKit overhead or future workloads.
-- Packaged Node24 smokes used only the standalone tree, static files and real public SDK assets, with **640 MiB / heap384**, non-root/read-only controls and the disposable database. Independent native sessions recovered only their own one/two codes; both forged-owner directions returned **HTTP403**. Existing RUB90-minor approved/reserved funds remained reserved and unavailable; no transfer was made. At390px the document stayed390px wide. The final auth artifact also completed actual browser signup with `emailVerified=false`, refused unverified login with403, retained the selected programme, and acknowledged known/absent resend requests while mail was deliberately unconfigured; this was not a delivery test.
-- The preceding UI/HTTP/database journey exercised protected programme return, independent verified RefRef identities, required exact-rules consent, explicit code collision, multiple codes and activation, synthetic confirmed900-minor purchase/replay producing one purchase and90-minor commission, native **Approve Reward**, and one withdrawal with a frozen owner-provided recipient. Immutable rule publication/retry and cross-owner denial were exercised, not inferred from compilation.
-- Backend: full suite **1681 passed / 227 skipped**, types and ESLint passed. Mobile: **657/82 files**, types and ESLint passed; final Android/iOS Hermes and Web exports passed. Existing Chromium billing **51/51** and final390px dark recruitment/CTA Chromium+Firefox **6/6** passed. Web and JavaScript exports are **not** Android/iOS device or bank evidence.
-- Review corrections include effective custom-rule consent snapshots, fresh verified-person guards, preserved invitation return, removal of global-profile copying into a product, removal of cash restrictions that the engine does not enforce, preservation of the scoped unpublished rules draft through revalidation/read failure, and provider-independent public reset/resend completion. Each corrected behavioral path has a failing-before/passing-after regression; existing buyer restrictions, first-paid policy, payment confirmation and manual payout accounting remain intact. Final independent mail/security and scoped-draft reviews found no demonstrated remaining material defect within their stated source scope; they did not rerun checks.
-- Official compatible renderer **2.2.0** (html-to-text10/deepmerge-ts) and Vite **6.4.5** replaced vulnerable runtime closures. The actual **production audit has0 advisories**. The full unfiltered audit still reports **4 dev-tooling advisories (1 low,3 moderate)** through bunchee/ESLint/react-email tooling; none is suppressed or disguised by a package alias, fake version or untested major override. Global formatting still flags77 unrelated backend files and unchanged mobile `tests/e2e/creatives.spec.ts`; task-owned files are formatted.
-
-The SESv2 Node dependency is present in the final auth route trace. The configured email-workspace opt-out is not claimed as an independently measured memory optimization; this build bundles its code. Native auth callbacks and real template rendering were exercised locally, not real external delivery. Received Postbox messages, live bank settlement/transfers, Android/iOS device execution, approved real legal/organizer data and public production activation remain separate prerequisites.
-
-Technical references: [Better Auth native email/verification callbacks](https://www.better-auth.com/docs/authentication/email-password), [Next build memory](https://nextjs.org/docs/app/guides/memory-usage), [native server-package opt-outs](https://nextjs.org/docs/app/api-reference/config/next-config-js/serverExternalPackages), [React Native0.86 Linking on Android/iOS](https://reactnative.dev/docs/0.86/linking), and [Yandex Postbox AWS SDK delivery](https://yandex.cloud/ru/docs/postbox/operations/send-email). Version-pinned installed Better Auth1.7.11, SESv2 3.1109.0 and renderer2.2.0 source/types supplement these public instructions.
-
-### Independent cumulative audit — 2026-11-01
-
-The earlier dated results above are historical. The [full independent report](docs/superpowers/reports/2026-11-01-full-referral-audit.md) compares all 15 thematic/3 merge commits, the real pre-work bases and the initially dirty trees in all three repositories. Original files and staged objects/modes/paths/flags are preserved; no staging, deployment, existing-database migration or EAS operation was performed.
-
-Seven reproduced defects were corrected: fresh referrer-owner eligibility; exact reviewed programme period/approval CAS; successive-checkout recovery; historical inline-file MIME including import order; exact commission-amount ACK; incompatible npm OpenTelemetry peer selection; missing public SDK cache outputs. `apps/assets/turbo.json` now declares only the two bundles actually generated by that package, retaining the root dependency graph and other packages' static source inputs. Actual cache-only runs failed before and restored both exact SHA-256 bundles afterward.
-
-Current RefRef proof: forced root build14/14 with0 cached, root types20/20, separately named SDK typecheck, zero-warning ESLint,247 root tests plus118 package tests and3 real shared-UI Chromium checks. A subsequent fresh webapp build/types/lint/215 tests passed after removing the ineffective email-workspace opt-out; SES externalization remains. Two bounded fresh builds reached the2GiB ceiling without OOM: these are successful observations, not guaranteed headroom.
-
-Actual standalone BetterAuth/tRPC/PostgreSQL verified independent self-service/foreign403/stale-period rejection. Synthetic confirmed900minor purchases produced225minor commission each; native approval, one concurrent100minor reservation, frozen recipient and one synthetic manual completion left125minor available and refused over-withdrawal. No bank transfer occurred. Backend full1909 tests passed with five optional cases then exercised separately on owned PostgreSQL/Redis/full SaaS services; strict clean npm/Docker peer validation also passed.
-
-Current full registry audit is **not zero**: RefRef retains low deepmerge/moderate legacy-minimatch tooling findings; its production-classified closure has0 advisories. Other installers' distinct findings/counts,65 unchanged unrelated backend format violations, native-device/cloud-delivery/bank/legal limits and primary references are explicit in the report. No advisory ignore, fake version, unsupported crypto patch or compatibility-suppressing peer flag was introduced.
+Use `node scripts/dev.mjs <command>` (or `pnpm dev:local <command>` after admission) in the signed export on the private worker, never on a production engine. `init` creates the installation ID and the original credentials in `../.local`. Supply `tls.crt` and `tls.key` there as separate 0600 files, covering all approved hostnames. The worker UID is 1000, matching the private runtime. Use a private parent directory per installation.
+
+- `build` writes a candidate OCI set under `../.local`. It does not publish, tag, approve or activate images. Supply the set for independent provenance, SBOM, advisory and content review; load only approved manifests on the dedicated engine.
+- `up` selects the complete reviewed set and starts the database, migrator, backend, assets and then the loopback gateway. A running set cannot be replaced in place. `bootstrap` creates or verifies the single initial owner; use the protected credentials file, never logs. `status` shows the report version and service states. `logs` returns at most 100 records of timestamps, severity, method and HTTP status, never raw messages.
+- `down` removes only this project's services, networks and transient secret mounts. It accepts the **original signed export** after its admission expires, for shutdown only. Keep the matching report, image selection and installation, data volume, owner record and original credentials. After interrupted startup use `down` before retrying. Do not repair a partial database by deleting its marker or credentials.
+
+The VM owns the isolated filter/sensor lease, and `/run/refref-private/<installation>/` (root-owned, no untrusted writers). `buildkit.sock` + `builder.json` bind the lease, installation, report SHA-256, verifier, BuildKit and buildctl digests, storage and enforced resource limits. `engine.sock` + `images.json` bind the lease, same installation and report, the four output manifest digests, review decisions and optional service origins. Never copy a candidate manifest into this control directory as an approval. A missing verified worker, incomplete release or unobserved network policy blocks startup.
+
+Set `teamMemberLimit` and `pendingInviteLimit` independently in `images.json`
+(positive safe integers, each defaults to 100). Local and demo equivalents:
+`REFREF_TEAM_MEMBER_LIMIT` and `REFREF_PENDING_INVITE_LIMIT`.
+
+### Optional private links
+
+Omit `images.json.network` for standalone operation. To authorize private
+links, the operator specifies `network.actor` (1–100 ASCII letters, digits
+or `._-`) and at least one of:
+
+- `billingBridge: {id, members}`: full internal bridge ID and 1–16 distinct
+  approved billing container IDs. Only the gateway joins that bridge.
+  Filter port 8080 on the billing interface. It forwards keyed JSON POSTs
+  for `/tracking/v1/referrals/resolve` and `/tracking/v1/track/purchase`
+  without rewriting the path. This grants no API key or domain rights.
+- `webhookDestinations: [{origin, address}]`: 1–16 canonical HTTPS origins
+  with DNS names and a single pinned public IP per host. The VM must restrict
+  DNS and TLS egress to the approved names, addresses and ports. No public
+  resolver is needed.
+
+Both VM network authorities must bind the same `network` object and
+`manifestSha256` (SHA-256 of the exact `images.json` bytes) to this
+installation and lease. Do not attach live networks to tests or enable
+billing before the API, isolation and settlement checks pass.
+
+## Local development with pnpm
+
+Work directly on `port/refref-core` in this repository. No second checkout, `/admission` mount, private runner or Docker daemon is required to edit or check sources. With Node 24 and the full local Git history of the fork and upstream, these checks need no package install or database:
+
+```bash
+node scripts/port-map.mjs --phase plan
+node docs/superpowers/tests/selfhost-contracts.mjs
+node --test scripts/transfer-{preflight,inputs,recovery,verify}.test.mjs
+```
+
+The first command checks the planned inventory, not release readiness. The second runs historical controls against the original B/F/U objects, not the current implementation. The transfer checks also read those pinned objects from Git; a Git-free runner uses its verified export instead.
+
+For workspace development use the pinned pnpm version and `pnpm install --ignore-scripts` in this directory. Review any lockfile changes. Do not reuse dependencies from the pre-port fork or run unreviewed install scripts. `pnpm dev` runs directly from the workspace; `pnpm dev:local` is the separate private-stack operator CLI. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
+
+For local application services, use a new durable PG16 cluster on loopback. Run `initdb` and `pg_ctl` unprivileged in a fresh private directory. Listen on `127.0.0.1` with SCRAM and fsync enabled. Use a new database owned by a non-superuser migrator and a separate application role with schema usage and DML, not schema ownership. Set `umask 077`. Do not reuse a database, run the demo setup or mount a Docker socket.
+
+1. Start with no inherited production settings or global `PORT`, `DATABASE_URL`, `PG*` or provider credentials. `node scripts/dev.mjs check-ports` must succeed before migrations. Stop on a conflict; never free a port by killing its owner.
+2. In the migration process **only**, set `DATABASE_URL` from the new local migration role and run `pnpm db:migrate`. Return to the application role. Use `psql` with that role and a private password file to inspect `\dt public.*`. `db:generate` and `db:studio` are separate coredb maintenance commands; neither is needed for startup. Do not apply unregistered partner SQL.
+3. Create `apps/{core,api,refer}/.env` individually, mode `0600`, with the application URL of this database and `HOST=127.0.0.1`. Core and API use the same new `BETTER_AUTH_SECRET`, `ENABLE_PASSWORD_AUTH=true`, `DISABLE_SIGN_UP=false` and the same public origins. Configure only the test SMTP/TLS receiver for Core. Do not put credentials in the repository root, an SPA, a `VITE_*` setting or a CLI option. Keep credentials stable across watch restarts.
+4. Use HTTP on localhost: Console `3000`, API `3001`, Refer `3002`, Core `3004`, Assets `3005`, Auth `3006`. Serve Assets on loopback. Keep the demo, website and private data out of this project.
+
+```bash
+export HOST=127.0.0.1
+export VITE_REFREF_API_ENDPOINT=http://localhost:3001
+pnpm exec turbo run build --filter='@refref/widget^...' --force
+pnpm -F @refref/assets build
+pnpm dev --filter=@refref/webapp --filter=@refref/auth-app --filter=@refref/api --filter=@refref/core --filter=@refref/refer --filter=@refref/assets
+```
+
+Open Console and verify your own account through the isolated receiver. Check API `/openapi` and the static bundles on Assets. The Assets watcher copies built files; rebuild changed bundles separately with `pnpm -F @refref/widget -F @refref/attribution-script build`. Inspect built JS for credentials before using it. For preview stop the SPA watchers; if you stopped the whole group, first restart the four services using the same filters without the SPAs.
+
+```bash
+pnpm -F @refref/webapp -F @refref/auth-app build
+# Run in two separate terminals, on the same SPA origins:
+pnpm -F @refref/webapp preview
+pnpm -F @refref/auth-app preview
+```
+
+Use `pnpm test:run` for units and `pnpm -F @refref/api test:watch` while editing the API. Database tests run only in the disposable runner, browser journeys in the isolated test profile. Stop your own processes and use `pg_ctl` on your own data directory only.
+
+### Local Cloud-denied regression
+
+With a populated offline pnpm store, run `node scripts/loopback.mjs` as a non-root
+user in a disposable Linux network namespace containing **only** `lo` (up),
+without any `.env`, provider credentials, DB URLs or a Docker socket.
+Set `REFREF_BROWSER` to Chromium and `REFREF_PG_BIN` to the PostgreSQL 16
+bin directory with `btree_gist` installed. The command refuses a host network,
+probes IPv4 and IPv6 denial, installs from the frozen lock offline, builds the
+services and clients, and runs packed SDK and widget consumers. It starts a
+new durable cluster on port 55432, migrates it twice, verifies signup in
+Chromium through a non-forwarding STARTTLS relay, rejects verification replay from another
+browser, checks invitation acceptance after password recovery, switches
+Sandbox/Live and installs both program types. It checks worker credit,
+replay, manual fulfillment and an ACME referral between separate browser contexts.
+The buyer pays a simulated invoice and retries it. The API and the referrer's
+widget must agree on one USD 6.00 credit. Its data is disposable. This is not a
+private deployment approval. The same run joins two published programs by
+keyboard at 375 px and switches projects in two tabs with a delayed response.
+
+Auth cookies use the `refref` prefix. When upgrading an instance that used
+the Better Auth default, sign in again; old cookie names are not accepted.
+
+### Local parity observations
+
+`node scripts/local-parity.mjs check` verifies `test-bindings.tsv` against
+the parity register and the contents of every linked test file. Its first
+line is the reviewed fingerprint. Row numbers include the register header;
+`.` means the row's target suite and `*N` requires N distinct test titles
+at that location. After moving a test, review its assertion
+and line references before updating the stamp with `fingerprint`.
+
+In a clean checkout run `node scripts/local-parity.mjs start DIR` with a
+new directory outside version control. Collect Vitest JSON with
+`--includeTaskLocation` (`*.vitest.json`), Playwright JSON (`*.playwright.json`)
+and Node results (`--test-reporter=./scripts/local-parity.mjs`, `*.node.jsonl`)
+there. For the isolated build use `node scripts/loopback.mjs --jsonl >
+DIR/loopback.node.jsonl`. In the same kind of **loopback-only network
+namespace**, with the built apps, PostgreSQL 16, OpenSSL and nginx with
+the stream module, run `node --test --test-reporter=./scripts/local-parity.mjs
+--test-reporter-destination=DIR/gateway.node.jsonl scripts/gateway-probes.test.mjs`.
+`REFREF_NGINX_ROOT` can point at an extracted nginx installation with
+`usr/sbin/nginx`, `usr/lib/nginx` and `etc/nginx`. This starts and stops only
+fresh temporary clusters, never an operator's database. Local probes do not
+prove Docker network isolation. Run `node scripts/local-parity.mjs report DIR`
+on the same commit. `observations.json` records actual test locations, titles,
+results and unresolved requirements. `controls.tsv` groups them by feature,
+with line numbers in `parity.tsv` for the matrix entry and every outstanding
+case. A missing local test is fatal, including when both trees missed it.
+Only a test explicitly marked `@vm` in the binding table can remain pending
+as `operator`. It still requires a real stand for release. `observed` means every linked declaration
+was seen without a failed or skipped variant, not that every business assertion
+was independently certified. Missing, unbound and external checks are not
+passes. This report never authorizes deployment or replaces release evidence.
+For the merge, start a fresh run, then use `report MERGE_DIR PORT_DIR`.
+The second parent must be the previously tested port with the identical
+Git tree. Both runs must contain the same test titles, locations and
+multiplicities; `unseen` lists missing declarations, including VM-only tests.
+
+### Private verification only
+
+`node --test scripts/runtime.integration.test.mjs` operates only in a dedicated
+disposable VM. Keep `images.json` on the normal private profile. The provisioner
+must separately authorize the fresh engine with root-owned `test-engine.json`
+next to `images.json` (neither group nor world writable). Include exactly
+`disposable: true`, `installation`, `lease`, `imagesSha256` (the hash of the
+unchanged `images.json` bytes), and `socket` (the decimal `device:inode` of
+`engine.sock`). Never issue this marker on a persistent installation.
+
+Keep the admitted export read-only in a dedicated directory with a private writable parent. Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` from that export on the isolated worker. Preparation creates `../prepared` from the exact signed inventory and refuses to replace an existing directory. Change into that working copy for the private verification commands. Always invoke operator commands from the original export.
+
+`node scripts/dev.mjs audit` prints the admitted version count and reviewed advisory exceptions. `audit --prod` shows only packages reachable from non-dev and optional workspace dependencies (including peer-specific snapshots). Both verify the **entire** signed graph and toolchain first. The protected verifier must support the matching `--all` and `--prod` options. Neither command installs, updates or sends a package inventory.
+
+In the admitted, networkless test VM, `node scripts/dev.mjs testdb` validates a freshly migrated PG16 test database through the coredb schema suite. `node scripts/dev.mjs run pnpm -F @refref/api test:db test/request-limits.db.test.ts` starts another fresh database and executes the arguments in its isolated runner. Each command tears down only its own instances. Nothing is shared with the development or private database. The administrator provides `REFREF_DB_TEST_VM=isolated`, `REFREF_DB_TEST_SOCKET=/run/refref-test/<engine>.sock`, and the protected sibling `<engine>.sock.images.json` naming the SHA-256 of the current signed report (`report`) and approved runner manifest (`runner`). Do not point these commands at a normal Docker daemon.
+
+| Command             | Result                                                     |
+| ------------------- | ---------------------------------------------------------- |
+| `pnpm build`        | Builds every package and app                               |
+| `pnpm type:check`   | Type check (TypeScript 7)                                  |
+| `pnpm lint`         | ESLint with type-aware rules                               |
+| `pnpm format:check` | Prettier on `**/*.{ts,tsx,md}`                             |
+| `pnpm test:run`     | Unit tests                                                 |
+| `pnpm test:db`      | Database tests on PostgreSQL (see [Testing](#testing))     |
+| `pnpm db:migrate`   | Applies the migrations of `packages/coredb`                |
+| `pnpm demo:setup`   | Prepares the demo user, Project, Program, and credentials  |
+| `pnpm demo:check`   | Runs `scripts/demo-check.mjs` against the running services |
+
+## Repository map
+
+| Path                                                         | Responsibility                                                                  |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| [`packages/referral`](packages/referral)                     | The engine: intake, capture, attribution, earning, fulfillment, webhooks        |
+| [`packages/coredb`](packages/coredb)                         | The Drizzle schema of PostgreSQL, its migrations, and its database guards       |
+| [`packages/api-contracts`](packages/api-contracts)           | The HTTP contracts of the `/v1` API and the Console API, and the error envelope |
+| [`packages/types`](packages/types)                           | Shared schemas and every closed value set                                       |
+| [`packages/auth`](packages/auth)                             | The Better Auth configuration: users, Workspaces, invitations, API keys         |
+| [`packages/widget`](packages/widget)                         | The embeddable Referral Widget                                                  |
+| [`packages/attribution-script`](packages/attribution-script) | The landing script: exchanges a referral handoff for the handle of the browser  |
+| [`packages/refref-better-auth`](packages/refref-better-auth) | A Better Auth plugin that sends signups to RefRef (MIT)                         |
+| [`packages/ui`](packages/ui)                                 | Shared React components of the Console, the auth app, and the Widget            |
+| [`packages/email-templates`](packages/email-templates)       | The emails of authentication                                                    |
+| [`packages/utils`](packages/utils), [`id`](packages/id)      | Fastify plugins and error senders; prefixed IDs                                 |
+| [`apps/api`](apps/api)                                       | The product API: intake, identity, management routes, and the Widget routes     |
+| [`apps/core`](apps/core)                                     | Better Auth, the Console API (`/apps/v1`), and the referral worker              |
+| [`apps/refer`](apps/refer)                                   | The redirect service of referral codes and vanity links                         |
+| [`apps/assets`](apps/assets)                                 | Builds and serves the browser bundles                                           |
+| [`apps/webapp`](apps/webapp)                                 | The Console, a Vite single-page app                                             |
+| [`apps/auth`](apps/auth)                                     | The auth app: sign-in, sign-up, password reset, invitations                     |
+| [`apps/acme`](apps/acme)                                     | The demo store, a Next.js app that integrates RefRef                            |
+| [`scripts/demo-check.mjs`](scripts/demo-check.mjs)           | The scripted demo of a referral and a Reward                                    |
+| [`docs/concepts.md`](docs/concepts.md)                       | The domain model                                                                |
+
+## How a referral is decided
+
+[`docs/concepts.md`](docs/concepts.md) explains each record. The code path of one referral is short:
+
+1. **Click.** [`apps/refer/src/routes/r.ts`](apps/refer/src/routes/r.ts) finds the referral code and calls `createTouch` in [`capture.ts`](packages/referral/src/capture.ts). The touch is the evidence of the click. The visitor goes to the landing page with a signed handoff.
+2. **Handle.** The landing script posts the handoff to `POST /v1/capture` (`captureHandle`), and keeps the handle that it gets in a first-party cookie. The handle is the record of one browser before RefRef knows the person.
+3. **Identification.** When the account is created, the backend sends the signup with the handle. `identifyHandle` in [`identify.ts`](packages/referral/src/identify.ts) records that the handle belongs to that participant.
+4. **Intake.** [`events.ts`](packages/referral/src/events.ts) stores each Event once, by its key and a hash of its facts, and queues it.
+5. **Attribution.** The attribution pass in [`processing.ts`](packages/referral/src/processing.ts) gives each Event one decision. For the first qualifying Event of a referee, [`attribution.ts`](packages/referral/src/attribution.ts) selects the touch: a referral code on the Event, else the latest click inside the attribution window, from an enrolled referrer, and never a self-referral. The selection becomes the `referral`, and it stays.
+6. **Reward.** The Reward pass in [`earning.ts`](packages/referral/src/earning.ts) evaluates each benefit rule of the Program with the terms version that was in effect when the Event occurred ([`qualification.ts`](packages/referral/src/qualification.ts), [`calculations.ts`](packages/referral/src/calculations.ts)). It checks the allowance and the cap, then writes the evaluation and the `earnedReward`.
+7. **After the Reward.** [`fulfillment.ts`](packages/referral/src/fulfillment.ts) keeps the delivery record, [`adjustments.ts`](packages/referral/src/adjustments.ts) applies refunds, [`rewards.ts`](packages/referral/src/rewards.ts) and [`referral-void.ts`](packages/referral/src/referral-void.ts) apply voids, and [`webhooks.ts`](packages/referral/src/webhooks.ts) sends the signed events.
+
+The database enforces the invariants below the services: the guards of [`packages/coredb/drizzle/0001_guards.sql`](packages/coredb/drizzle/0001_guards.sql) keep facts append-only and keep each row inside its Project. The [engine README](packages/referral/README.md) lists the guarantees and the lock order.
+
+## Testing
+
+```bash
+pnpm type:check
+pnpm lint
+pnpm test:run
+```
+
+Use only the [disposable PostgreSQL 16 test stack](packages/coredb/README.md#test-databases) for database tests. The runner receives a separate test role and checks the target before creating or deleting any test databases. Do not override `TEST_DATABASE_URL` with an application URL.
+
+## License
+
+The repository is licensed under the [GNU Affero General Public License v3.0](LICENSE). The [Core](packages/refref-better-auth/LICENSE) and [classic](packages/classic-better-auth/package.json) Better Auth SDKs declare MIT. Preserve the licenses of any other code you distribute.

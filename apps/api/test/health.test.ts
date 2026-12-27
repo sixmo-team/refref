@@ -31,7 +31,7 @@ describe("Health Endpoints", () => {
       expect(response.ok()).toBe(true);
       expect(response.status()).toBe(200);
 
-      const body = await response.json();
+      const body: unknown = await response.json();
 
       expect(body).toMatchObject({
         ok: true,
@@ -58,7 +58,7 @@ describe("Health Endpoints", () => {
       expect(response.ok()).toBe(true);
       expect(response.status()).toBe(200);
 
-      const body = await response.json();
+      const body: unknown = await response.json();
 
       expect(body).toMatchObject({
         ok: true,

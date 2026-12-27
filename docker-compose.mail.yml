@@ -1,25 +1,9 @@
-# Explicit operator opt-in only; never loaded by scripts/dev.mjs or default Compose.
-# Requires Compose supporting !reset. No published ports, backend links or DB egress.
 services:
-  webapp:
+  backend:
     environment:
-      REFREF_POSTBOX_FROM: ${REFREF_POSTBOX_FROM:?configure RefRef own verified sender separately}
-      REFREF_POSTBOX_ACCESS_KEY_ID: ${REFREF_POSTBOX_ACCESS_KEY_ID:-}
-      REFREF_POSTBOX_SECRET_ACCESS_KEY: ${REFREF_POSTBOX_SECRET_ACCESS_KEY:-}
-      REFREF_POSTBOX_SESSION_TOKEN: ${REFREF_POSTBOX_SESSION_TOKEN:-}
-    dns: !reset []
-    networks:
-      private: {}
-      mail-egress: {}
-  api:
-    environment:
-      REFREF_POSTBOX_FROM: ${REFREF_POSTBOX_FROM:?configure RefRef own verified sender separately}
-      REFREF_POSTBOX_ACCESS_KEY_ID: ${REFREF_POSTBOX_ACCESS_KEY_ID:-}
-      REFREF_POSTBOX_SECRET_ACCESS_KEY: ${REFREF_POSTBOX_SECRET_ACCESS_KEY:-}
-      REFREF_POSTBOX_SESSION_TOKEN: ${REFREF_POSTBOX_SESSION_TOKEN:-}
-    dns: !reset []
-    networks:
-      private: {}
-      mail-egress: {}
-networks:
-  mail-egress: {}
+      REFREF_MAIL_FILE: /run/secrets/refref-mail.json
+    secrets:
+      - { source: refref_mail, target: refref-mail.json }
+secrets:
+  refref_mail:
+    file: ${REFREF_MAIL_FILE:?one admitted 0400 Core mail profile required}

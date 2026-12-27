@@ -1,5 +1,18 @@
 ---
-title: RefRef API
-description: RefRef API documentation
-index: true
+title: API reference
+description: Choose one server contract and keep credentials out of the browser.
 ---
+
+## Native
+Use [native](/docs/api/native) for Project participants, identification and facts. Read the stable account ID from the authenticated session (session.user.id), never the session ID. Use that account ID as externalId for signup and each subsequent purchase. Persist the original signup event key and payload before sending them. A retry is not a second signup. Use a browser handle only on signup. For recordPurchase, supply the verified invoice facts in minor units from the server ledger, never from the browser.
+
+## Classic and partner
+Use [direct](/docs/api/direct) at the classic origin for legacy tracking. For `recordClassicSignup`, pass the merchant's selected `programId` as well as `productId` to scope the signup. On direct, a code alone leaves the event unscoped. Store the original UTC timestamp with the request for retries. Classic purchases use major currency units.
+
+Use [partner](/docs/api/partner) on the tracking ingress with `/tracking` exactly once. A partner signup can resolve a program from a code. A refcode identifies a recommendation, not an authorized reader. A frozen minor-unit order and a classic major-unit purchase are separate request shapes. Never retry a rejected request against a different profile.
+
+## Read the contract
+Open an operation under the selected profile to see its required header, request and response schemas. A widget token is issued by your backend for the selected program and participant; it is not a Workspace key. Keep all server keys out of browser scripts and URLs. If your operator has not supplied reviewed schemas, confirm the release's contract before integrating.
+
+## Server example
+Set the exact profile origin in the merchant server environment. Call recordSignup or recordClassicSignup with a scoped key from your server secret store. Compare the returned eventId with the recorded event and participant. These examples do not verify payment notifications or issue funds.

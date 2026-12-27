@@ -1,79 +1,88 @@
 import { createAuthClient } from "better-auth/react";
 import {
-  adminClient,
-  magicLinkClient,
+  inferAdditionalFields,
   organizationClient,
 } from "better-auth/client/plugins";
 import { apiKeyClient } from "@better-auth/api-key/client";
-import { env } from "@/env";
-import { getAuthReturnPath } from "@refref/auth/return";
-import { withPasswordResetReturn } from "@/lib/auth-return";
+import { config } from "./config";
+import { z } from "zod";
+import { collectDirectory } from "./active-workspace";
 
 /**
- * BetterAuth client setup with organization plugin for React components
+ * The connection of the Better Auth client of the Console to core: at
+ * `/api/auth/*` of `VITE_CORE_URL`, with the session cookie of core.
  */
-export const authClient = createAuthClient({
-  // Base URL should match the server's baseURL
-  baseURL: env.NEXT_PUBLIC_APP_URL,
+const authClientOptions = {
+  baseURL: config.coreURL,
   fetchOptions: {
-    onRequest: (context) => {
-      if (
-        typeof window === "undefined" ||
-        new URL(context.url, window.location.origin).pathname !==
-          "/api/auth/request-password-reset"
-      )
-        return;
-      const destination = getAuthReturnPath(
-        new URLSearchParams(window.location.search).get("redirectTo"),
-      );
-      if (!destination || typeof context.body !== "string") return;
-      const body: unknown = JSON.parse(context.body);
-      if (!body || typeof body !== "object" || Array.isArray(body)) return;
-      context.body = JSON.stringify(
-        withPasswordResetReturn(
-          body as Record<string, unknown>,
-          destination,
-          env.NEXT_PUBLIC_APP_URL,
-        ),
-      );
-    },
+    credentials: "include",
+    // Better Auth keeps the `fetch` of the moment it creates the client. This
+    // reads `fetch` at each call, as the Console client does, so that a test
+    // that replaces `fetch` later gets the requests.
+    customFetchImpl: (input, init) => fetch(input, init),
   },
+} satisfies Parameters<typeof createAuthClient>[0];
 
-  // Add the organization client plugin
+/**
+ * The Better Auth client of core. The session user carries the last-used
+ * Workspace, which a client cannot set.
+ */
+const client = createAuthClient({
+  ...authClientOptions,
   plugins: [
-    adminClient(),
-    apiKeyClient(),
     organizationClient(),
-    magicLinkClient(),
+    apiKeyClient(),
+    inferAdditionalFields({
+      user: {
+        lastActiveOrganizationId: {
+          type: "string",
+          required: false,
+          input: false,
+        },
+      },
+    }),
   ],
 });
 
-// Export commonly used auth client methods
-export const {
-  // Session management
-  useSession,
-  getSession,
+const id = z.string().min(1).max(128);
+const workspace = z.object({ id, name: z.string(), slug: z.string().nullish().transform(s => s ?? ""),
+  logo: z.string().nullable(), createdAt: z.coerce.date() });
+const invitation = z.object({ id, organizationId: id, email: z.string(), role: z.string().nullable(),
+  status: z.string(), inviterId: id, createdAt: z.coerce.date(), expiresAt: z.coerce.date() });
 
-  // Authentication methods
-  signIn,
-  signUp,
-  signOut,
+type Options = { fetchOptions?: { signal?: AbortSignal; throw?: boolean } };
+async function directory<T extends { id: string }>(
+  resource: "workspaces" | "invitations", item: z.ZodType<T>, options: Options, organizationId?: string,
+) {
+  const url = new URL(`/api/auth/refref/${resource}`, config.coreURL);
+  if (organizationId) url.searchParams.set("organizationId", organizationId);
+  const page = z.object({ userId: id, items: z.array(item).max(100), nextCursor: id.optional() });
+  try {
+    const result = await collectDirectory<T>(async after => {
+      if (after) url.searchParams.set("after", after);
+      const response = await fetch(url, { credentials: "include", redirect: "error", cache: "no-store",
+        signal: options.fetchOptions?.signal });
+      if (!response.ok) throw new Error("Directory unavailable");
+      const parsed = page.parse(await response.json());
+      return { userId: parsed.userId, items: parsed.items, nextCursor: parsed.nextCursor };
+    });
+    return options.fetchOptions?.throw ? result.data : result;
+  } catch (error) {
+    if (options.fetchOptions?.signal?.aborted || options.fetchOptions?.throw) throw error;
+    return { data: null, error: { message: "Directory unavailable" } };
+  }
+}
 
-  // Organization-related hooks and methods
-  useListOrganizations,
-  useActiveOrganization,
-  useActiveMember,
+export const listWorkspaceInvitations = (organizationId: string, options: Options) =>
+  directory("invitations", invitation.refine(row => row.organizationId === organizationId), options, organizationId);
 
-  // Organization management methods
-  organization,
-} = authClient;
-
-// Export specific organization methods for convenience
-export const {
-  inviteMember,
-  cancelInvitation,
-  updateMemberRole,
-  removeMember,
-  listInvitations,
-  acceptInvitation,
-} = authClient.organization;
+// Keep BA's session, permissions and mutations. Replace only the read with no cursor.
+const organizations = new Proxy(client.organization, {
+  get(target, key, receiver) {
+    if (key === "list") return (options: Options = {}) => directory("workspaces", workspace, options);
+    return Reflect.get(target, key, receiver) as unknown;
+  },
+});
+export const authClient = new Proxy(client, {
+  get: (target, key, receiver) => key === "organization" ? organizations : Reflect.get(target, key, receiver) as unknown,
+});

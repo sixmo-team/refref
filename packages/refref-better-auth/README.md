@@ -1,132 +1,124 @@
-# @refref/better-auth
+# @refrefhq/better-auth
 
-Server-side signup attribution for Better Auth. This checkout contains local hardening changes; no package has been published. Consume the built package from this fork when integrating it, not an assumed equivalent registry release. The sibling backend/mobile applications are not connected automatically.
+The RefRef plugin for [Better Auth](https://www.better-auth.com). It sends the signup of each new account to RefRef and connects it to the browser's referral click at the moment of account creation. It needs no client secret, signs nothing, and stores nothing in your database. Add the [landing script](https://refref.ai/docs/platform/installation/attribution-script) to the pages where a referral link lands; it keeps the browser's referral handle in the `refref_handle` cookie.
 
-Verified with Better Auth 1.7.11 and Node.js 24. See the [root deployment instructions](../../README.md) for the isolated development stack and bounded build/test commands.
+The setup guide is [refref.ai/docs/platform/better-auth](https://refref.ai/docs/platform/better-auth).
 
-## Strict TypeScript consumers
+This is the **native** protocol. For an installed classic site using a product, `refref-refcode`, `refref_refcode`, or a `/tracking` gateway, use `@refref/better-auth` instead. Do not install two automatic signup hooks or send a manual signup for the same creation. Neither client switches protocols or uses a hosted default. Set `REFREF_API_URL` to your own native API base (for example `https://api.example.org`), not to a browser-provided URL. Base paths are preserved. No URL credentials, query, fragment or redirects are allowed. HTTPS is required by default, including when `NODE_ENV` is unset. HTTP is allowed only on loopback or a private IPv4 address with `NODE_ENV=development` or `NODE_ENV=test`.
 
-Better Auth's public plugin type references both Node and Bun SQLite adapters, even when the application uses another database. Install genuine declarations, not local `declare module` substitutes:
+## Install
 
 ```bash
-npm install --save-dev @types/node@24.19.2 bun-types@1.3.14
+npm install @refrefhq/better-auth
 ```
 
-Select only the required Bun SQLite declaration alongside the Node declarations:
+`better-auth` `^1.7.32` is a peer dependency. Node.js `^20.19.0 || >=22.12.0` is required.
 
-```json
-{
-  "compilerOptions": {
-    "types": ["node", "bun-types/sqlite"],
-    "skipLibCheck": false
-  }
-}
-```
+For strict TypeScript consumers, Better Auth's public types also reference `bun:sqlite` on Node. Install the optional type peers with `npm install -D @types/node@24.13.3 bun-types@1.3.8` (use `@types/node@22.20.5` on Node 22). Set `compilerOptions.types` to `["node", "bun-types/sqlite"]` alongside any other required types. No Bun runtime or `skipLibCheck` is required.
 
-Node 22 consumers use `@types/node@22.20.5` instead. This loads the upstream SQLite module declaration, not unrelated Bun global overrides or a Bun runtime. JavaScript consumers do not need these optional type peers. The bundler's `node16` syntax target is not a promise of Node 16/20 runtime support.
+## Use
 
-## Configuration
+```ts
+import { betterAuth } from "better-auth";
+import { refrefAnalytics } from "@refrefhq/better-auth";
 
-Add this plugin to your existing Better Auth plugin list; keep the existing database, providers and other authentication options:
-
-```typescript
-import { refrefAnalytics } from "@refref/better-auth";
-
-const analytics = refrefAnalytics({
-  apiKey: process.env.REFREF_API_KEY!,
-  productId: process.env.REFREF_PRODUCT_ID!,
-  apiUrl: process.env.REFREF_API_URL!,
-  programId: process.env.REFREF_PROGRAM_ID,
+export const auth = betterAuth({
+  // ...your configuration
+  plugins: [
+    refrefAnalytics({
+      apiUrl: process.env.REFREF_API_URL!,
+      apiKey: process.env.REFREF_API_KEY!,
+      projectId: process.env.REFREF_PROJECT_ID!,
+      resolveSignup: async ({ user }) => ({
+        participant: { kind: "individual", externalId: user.id },
+        actor: { kind: "individual", externalId: user.id },
+      }),
+    }),
+  ],
 });
 ```
 
-Required server environment:
+`apiUrl` is required. Keep the API key on your server. The resolver names the participant of the signup by its kind and the tenant's external ID: the user, or a group such as the user's workspace. The plugin does not assume that the user is the participant. Return the same participant for every call about one user. The actor is optional and is always an individual. The plugin adds the Project, `occurredAt` (the creation time of the account or the organization, unless the resolver gives one), and `identify`. A signup needs no `sourceEventId`: RefRef derives one key for each participant, so a repeated signup converges ([API](https://refref.ai/docs/api)).
 
-```dotenv
-REFREF_API_KEY=your_product_authorized_service_key
-REFREF_PRODUCT_ID=your_product_id
-REFREF_API_URL=http://127.0.0.1:4310/tracking
+## Milestones
+
+| `milestone`                 | At the creation of the account                         | Later                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account-created` (default) | One signup with `identify: { handle }`                 | Nothing                                                                                                                                         |
+| `email-verified`            | `POST /v1/identify` `{ handle, reference }`; no signup | At the first verified state of the email, the signup, with `occurredAt` = the account creation ([below](#accounts-that-another-person-created)) |
+| `group-created`             | Nothing                                                | At `/organization/create` of the organization plugin, the signup of the group with the creator's handle; members never identify                 |
+
+- In `email-verified` mode, an account that is verified when it is created signs up at once, in one call: a social account with a verified email, a magic link, or an email code. A later verification of the same user, for example after an email change, sends the same signup again, and RefRef keeps the first.
+- In `group-created` mode, the resolver gets `organization` (`id`, `name`, `slug`) and the creator as `user` (`id`). It names the group participant. The mode does not check the creator's email. To count only groups of verified creators, set `emailAndPassword.requireEmailVerification`, so that an email and password user signs in, and can create an organization, only after the verification.
+
+## Accounts that another person created
+
+Anyone can create an account with an email that is not theirs. The owner of the email can later take the account over: Better Auth then removes the access that was created before the proof (a magic link or an email sign-in code), or the owner resets the password.
+
+- In `email-verified` mode, the creation identifies the creating browser to a reference, not to the participant. Its key is an HMAC, with the Better Auth secret, of the user ID, the email, and the password hash of the credential account. Only the creator's own verification resolves it: `/verify-email` or `/email-otp/verify-email`, before the signup, while the password is the one of the creation, within 30 days. When another proof verifies the email (`/magic-link/verify`, `/sign-in/email-otp`, or `/email-otp/reset-password`), the plugin sends the signup with the handle of the browser that gives the proof, and the creating browser counts for nobody. A password reset before the verification also stops the creating browser from counting. So the creator loses the click when it signs in with a magic link or resets its password before it verifies.
+- In `account-created` mode, the creation is the signup, and it identifies the creating browser to the participant at once. If the owner of the email takes the account over later, the participant keeps the referral of the browser that created the account. Use `email-verified` for a Project that pays referrer Rewards.
+
+## Which requests identify
+
+- The plugin uses the `user.create.after` database hook, so every creation method identifies: email and password, social sign-up, magic link, email code, or another plugin.
+- Only a creation request with a `refref_handle` cookie that holds a handle ID identifies. A request without it, such as a creation that your backend makes, identifies nothing. A request of a signed-in user, such as an admin who creates an account for another person, identifies nothing.
+- A user of the Better Auth anonymous plugin (`isAnonymous`) identifies nothing and sends no signup: an anonymous session is not an account creation. A request with an anonymous session still counts as a visitor, so the real account that the person later creates identifies the browser's handle.
+- Sign-in, the creator's verification, account linking, and joining an organization never identify. In `email-verified` mode, a proof that takes over an account that another person created identifies the browser that gives it ([above](#accounts-that-another-person-created)).
+
+## Magic link and email code on another device
+
+A person can ask for a magic link or an email code in one browser and complete it on another device. Then the creation request does not have the starting browser's cookie, so the plugin uses a reference:
+
+1. When `/sign-in/magic-link` or `/email-otp/send-verification-otp` (type `sign-in`) makes a challenge for an email that has no account, the plugin identifies the browser's handle to `reference: { key }`. The key is an HMAC-SHA256, with the Better Auth secret, of the stored magic-link token, or of the email code and its identifier. It never leaves your server, and it shows RefRef no token, code, or email.
+2. When `/magic-link/verify` or `/sign-in/email-otp` consumes the challenge and creates the account, the plugin resolves the reference to the participant first. Then it sends the signup with the handle of the browser that completes the flow. So the starting browser's click counts on any device, and a completion in the starting browser identifies the same handle again.
+
+The reference expires 24 hours after the first call (the RefRef default); the challenge expires earlier. Limits:
+
+- A handle is identified once. A new request for a link or code makes a new challenge, and the handle stays with the first one: the click counts only when the person completes the first link or code. An earlier magic link stays valid until it expires; an earlier code does not.
+- The plugin sees a consumed challenge only through the delete hook of a verification row in the database. With `secondaryStorage` and without `verification.storeInDatabase`, the plugin uses no reference; a completion in the starting browser still identifies at creation.
+- With `emailOTP({ resendStrategy: "reuse" })`, Better Auth gives the code of the first request to every browser that asks for one while it is valid, so the code does not belong to one browser. The plugin then uses no reference for email codes; magic links keep theirs, and a code that completes in the browser that asked for it still identifies that browser at creation.
+- `group-created` mode uses no reference.
+
+## Server-set cookie
+
+Safari keeps a cookie that a script writes for 7 days only. `POST <basePath>/refref/handle` (`auth.api.refreshRefRefHandle`) sets `refref_handle` again from the server, with the value that the request carries: `Path=/`, `Max-Age` 90 days, `SameSite=Lax`, `Secure` when the Better Auth base URL uses HTTPS, not `HttpOnly` (the landing script must read it), and `Domain`. The `Domain` is the `cookieDomain` option, or else the registrable domain of the Better Auth base URL (`app.example.co.uk` gives `example.co.uk`), which is the domain that the landing script uses by default. When the landing script sets `data-cookie-domain`, give `cookieDomain` the same value. The response is `{ handle }`, or `{ handle: null }` when the request has no handle ID; then the endpoint sets no cookie. It never creates or changes a handle. Call it after capture, on the host of the auth server:
+
+```js
+await window.RefRefAttribution.capture();
+await fetch("/api/auth/refref/handle", { method: "POST" });
 ```
 
-The URL is explicit: there is **no external hosted default**. The loopback example works from the development server itself; a different container needs an explicitly approved route to the gateway, not a shared database. Keep service keys on the backend, never in browser/mobile bundles.
+## Failures and retries
 
-| Option | Behavior |
-| --- | --- |
-| `apiKey`, `productId`, `apiUrl` | Required. The API checks that the product/program belongs to the key's organization. Keys are organization-wide, not single-product credentials. |
-| `programId` | Optional explicit program selection. |
-| `cookieName` | Defaults to `refref-refcode`, matching the attribution script. |
-| `disableSignupTracking` | Disables automatic user-creation tracking. |
-| `customSignupTrack` | Trusted asynchronous replacement for the default HTTP delivery. Do not log its user data; bound your own I/O. |
+- Sign-up never fails because of RefRef. The calls of one moment run in order, after Better Auth commits the user. With `advanced.backgroundTasks.handler`, they run in the background; otherwise the request waits for them.
+- Each call is tried up to three times when it gets no response, a timeout (3 seconds), a 429, or a 5xx status, after 100 ms and 400 ms. Every call is safe to repeat: a handle is identified once, a reference resolves once, and a repeated signup converges.
+- An identification that RefRef refuses with 404 or 409 (a cookie value that is not a handle of the Project, a handle that is already identified, or an expired reference) identifies nothing and is no error. On a signup, RefRef answers with `identified: false` instead.
+- A signup never waits for a later identification. So when the resolve of a reference fails after its retries, the plugin does not send the signup of that moment: `onError` gets the `identify` delivery and then the `signup` delivery, with the same error. Send them again in that order, so the signup sees the starting browser's click.
+- `onError(error, delivery)` gets every other failure. The default logs only the failed operation, not the exception or delivery. Keep callbacks equally private. `error` is a `RefRefAPIError` with `status` and `code` for a refused call. Keep `delivery` to send it again later with `RefRefAPIClient.deliver(delivery)`. When the resolver throws, `delivery` is undefined. This plugin is not a durable outbox.
 
-The plugin uses the native database `user.create.after` hook, not a synthetic HTTP path. Both `auth.handler(request)` and direct server `auth.api.signUpEmail({ headers, body })` calls retain attribution. A normal sign-in does not create another signup event. Effective endpoint headers take precedence over the original request headers.
+`RefRefAPIClient` also sends a canonical purchase with `trackPurchase` (`type: "purchase"`, exact integer minor units) and an identification with `identify` ([`POST /v1/identify`](https://refref.ai/docs/api)). It validates each body before it sends it.
 
-## Referral cookie
+## Tenant-defined events
 
-The referral URL parameter is `refcode`; the cookie is `refref-refcode`. Its value is an opaque code, not a name, email, participant identifier or authentication credential.
+Use `trackCustomEvent` for a configured `custom_*` type. The native endpoint is `POST /v1/track/events`; there is no singular `/track/event` route. Give each fact a stable `sourceEventId` and reuse its original occurrence time if redelivering it.
 
-The supplied attribution script handles this for browser integrations. A minimal equivalent first-party cookie example:
-
-```typescript
-const refcode = new URL(window.location.href).searchParams.get("refcode");
-if (refcode) {
-  const secure = window.location.protocol === "https:" ? "; Secure" : "";
-  document.cookie = `refref-refcode=${encodeURIComponent(refcode)}; Path=/; Max-Age=2592000; SameSite=Lax${secure}`;
-}
-```
-
-Native cookie parsing preserves encoded values. `extractRefcodeFromRequest(request, cookieName?)` and `extractRefcodeFromContext(context, cookieName?)` are also exported; the latter supports request-based and headers-only endpoint contexts.
-
-## Manual event delivery
-
-Use the separately exported client. Better Auth does **not** expose an injected `auth.api.refrefClient`:
-
-```typescript
-import { RefRefAPIClient } from "@refref/better-auth";
+```ts
+import { RefRefAPIClient } from "@refrefhq/better-auth";
 
 const client = new RefRefAPIClient(
-  process.env.REFREF_API_KEY!,
-  process.env.REFREF_API_URL!,
+  process.env.REFREF_API_KEY!, process.env.REFREF_API_URL!,
 );
-
-const result = await client.trackPurchase({
-  timestamp: new Date().toISOString(),
-  productId: process.env.REFREF_PRODUCT_ID!,
-  programId: process.env.REFREF_PROGRAM_ID,
-  payload: {
-    userId: "external-user-id",
-    orderId: "stable-order-id",
-    orderAmount: 99.99,
-    currency: "USD",
-  },
-});
-
-if (!result.success) {
-  // A bounded diagnostic, never the raw transport error or response body.
-  throw new Error(result.message);
+export function joined(userId: string, membershipId: string, occurredAt: string) {
+  return client.trackCustomEvent({
+    projectId: process.env.REFREF_PROJECT_ID!,
+    type: "custom_joined",
+    sourceEventId: `joined:${membershipId}`,
+    participant: { kind: "individual", externalId: userId },
+    occurredAt,
+  });
 }
 ```
-
-The supported methods are `trackSignup` and `trackPurchase`. There is no generic custom-event endpoint. Exported types include `RefRefPluginOptions`, `SignupTrackingData`, `SignupTrackingPayload`, `PurchaseTrackingPayload`, `TrackingResponse` and `TrackingEventData`.
-
-## Delivery and privacy boundaries
-
-- HTTP(S) API bases only; URL credentials, queries and fragments are rejected. Redirects are not followed with service credentials.
-- Each default HTTP delivery has a five-second deadline. Non-success response bodies are cancelled, not logged; successful data is schema-validated and restricted to event/participant/referral identifiers.
-- Account creation is not rolled back when attribution fails. The plugin emits only a generic failure diagnostic; it does not log names, emails, referral codes or raw errors. Delivery is best-effort and has no automatic retry.
-- The host application's own logging, telemetry and custom callbacks remain its responsibility. Disable Better Auth telemetry in the host configuration when required.
-
-## Verification
-
-After preparing the disposable test environment described in the root README:
-
-```bash
-node scripts/dev.mjs run corepack pnpm --filter @refref/better-auth test
-node scripts/dev.mjs run corepack pnpm --filter @refref/better-auth typecheck
-node scripts/dev.mjs run corepack pnpm --filter @refref/better-auth build
-```
-
-Tests exercise native Better Auth account-creation/sign-in transitions and a real loopback HTTP server, including headers-only attribution, disabled/failing delivery, URL rejection, response validation and PII-free diagnostics.
 
 ## License
 
-This package declares MIT licensing in its package metadata. The RefRef server repository is AGPL-3.0; do not treat the package metadata as changing the server's license.
+MIT

@@ -2,26 +2,30 @@
   "name": "refref",
   "private": true,
   "scripts": {
-    "build": "turbo run build --concurrency=1",
-    "dev": "turbo run dev --concurrency=20",
-    "portless:list": "portless list",
-    "portless:proxy": "portless proxy start",
-    "lint": "eslint . --max-warnings 0",
+    "build": "turbo run build",
+    "dev": "node scripts/dev.mjs check-ports && turbo run dev --concurrency=20",
+    "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
-    "type:check": "turbo run type:check --concurrency=1",
-    "test": "turbo run test --concurrency=1",
-    "test:run": "turbo run test:run --concurrency=1",
-    "dev:local": "node scripts/dev.mjs"
+    "format:check": "prettier --check \"**/*.{ts,tsx,md}\"",
+    "type:check": "turbo run type:check",
+    "test:run": "turbo run test:run",
+    "test:db": "turbo run test:db --concurrency=1",
+    "db:migrate": "pnpm --filter @refref/coredb db:migrate",
+    "demo:setup": "pnpm --filter @refref/core demo:setup",
+    "dev:local": "node scripts/dev.mjs",
+    "demo:check": "node scripts/demo-check.mjs"
   },
   "devDependencies": {
+    "@babel/core": "^8.0.1",
     "@refref/eslint-config": "workspace:*",
     "eslint": "^9.39.5",
-    "prettier": "^3.9.10",
-    "turbo": "^2.11.9",
-    "typescript": "5.7.3"
+    "prettier": "^3.9.6",
+    "turbo": "^2.10.9",
+    "typescript": "catalog:"
   },
-  "packageManager": "pnpm@10.34.7",
+  "packageManager": "pnpm@11.20.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=24 <25",
+    "pnpm": ">=11.20.0 <12"
   }
 }

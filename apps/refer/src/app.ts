@@ -1,41 +1,41 @@
-import Fastify, { FastifyInstance, LogController } from "fastify";
-import type { Writable } from "node:stream";
+import Fastify, { FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
-import { coredbPlugin, safeLogSerializers } from "@refref/utils";
-import { createDb } from "@refref/coredb";
+import {
+  coredbPlugin,
+  errorServerOptions,
+  errorsPlugin,
+  loggerOptions,
+} from "@refref/utils";
+import { schema, type DBType } from "@refref/coredb";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
 import healthRoutes from "./routes/health.js";
 import referralRedirectRoutes from "./routes/r.js";
+import partnerRedirects from "./routes/partner.js";
+import type { ReferEnv } from "./env.js";
 
-export async function buildApp(logStream?: Writable): Promise<FastifyInstance> {
-  // Validate required environment variables
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) {
-    throw new Error("DATABASE_URL environment variable is required");
-  }
+export async function buildApp(options: {
+  env: ReferEnv;
+  db?: DBType;
+}): Promise<FastifyInstance> {
+  const { env } = options;
 
   // Initialize database connection
-  const db = createDb(databaseUrl);
+  const client = options.db ? undefined : postgres(env.DATABASE_URL);
+  const db = options.db ?? drizzle(client!, { schema });
 
   const app = Fastify({
-    logController: new LogController({ disableRequestLogging: true }),
-    logger: {
-      level: process.env.LOG_LEVEL || "info",
-      stream: logStream,
-      serializers: safeLogSerializers,
-      transport:
-        !logStream && process.env.NODE_ENV !== "production"
-          ? {
-              target: "pino-pretty",
-              options: {
-                translateTime: "HH:MM:ss Z",
-                ignore: "pid,hostname",
-                colorize: true,
-              },
-            }
-          : undefined,
-    },
+    ...errorServerOptions,
+    trustProxy: env.TRUST_PROXY,
+    logger: loggerOptions(env.LOG_LEVEL),
   });
+
+  app.addHook("onClose", async () => {
+    await client?.end({ timeout: 5 });
+  });
+
+  await app.register(errorsPlugin);
 
   // Register CORS plugin with permissive settings for public endpoints
   await app.register(cors, {
@@ -46,7 +46,8 @@ export async function buildApp(logStream?: Writable): Promise<FastifyInstance> {
   // Global rate limit (applies to all routes unless overridden)
   await app.register(rateLimit, {
     global: true,
-    max: 100, // Default: 100 requests per timeWindow
+    // High enough that normal traffic is not blocked.
+    max: 10_000,
     timeWindow: "1 minute",
     skipOnError: true, // Don't count failed requests against the limit
     errorResponseBuilder: () => {
@@ -64,8 +65,13 @@ export async function buildApp(logStream?: Writable): Promise<FastifyInstance> {
   // Register health check routes
   await app.register(healthRoutes);
 
-  // Register referral redirect routes (/:id)
-  await app.register(referralRedirectRoutes);
+  // Register referral redirect routes (/:code and /:projectSlug/:slug)
+  if (env.PARTNER_ORIGIN && env.REFERRAL_HOST_URL) {
+    await app.register(partnerRedirects, { host: new URL(env.PARTNER_ORIGIN).host });
+    await app.register(referralRedirectRoutes, { host: new URL(env.REFERRAL_HOST_URL).host });
+  } else {
+    await app.register(referralRedirectRoutes);
+  }
 
   return app;
 }

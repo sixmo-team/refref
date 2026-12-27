@@ -1,8 +1,13 @@
 {
+  "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
     "build": {
-      "outputs": ["public/attribution.v1.js", "public/widget.v1.js"]
+      "outputs": ["public/*.js", "public/classic/**", "public/app/**", "public/_headers"]
+    },
+    "build:release": {
+      "dependsOn": ["^build"],
+      "outputs": ["public/*.js", "public/classic/**", "public/app/**", "public/_headers"]
     }
   }
 }

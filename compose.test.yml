@@ -1,37 +1,104 @@
-name: refref-test
+x-restricted: &restricted
+  pull_policy: never
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  ulimits:
+    core: 0
+    nofile: { soft: 2048, hard: 2048 }
+  logging:
+    driver: local
+    options: { max-size: 5m, max-file: "2" }
+
 services:
   database:
-    image: postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea
-    container_name: refref-test-db
+    <<: *restricted
+    image: postgres:16-alpine@sha256:${REFREF_POSTGRES_SHA256:?admitted PG16 digest required}
     user: postgres
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    mem_limit: 256m
-    memswap_limit: 256m
-    cpus: 0.5
-    pids_limit: 96
+    network_mode: none
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1
+    pids_limit: 128
     environment:
       POSTGRES_DB: refref_test
-      POSTGRES_USER: refref_test
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?generate .local/test.env}
-    command: [postgres, -c, shared_buffers=16MB, -c, max_connections=20, -c, work_mem=1MB, -c, statement_timeout=10000]
+      POSTGRES_USER: refref_test_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/refref_test_admin
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+      REFREF_TEST_MARKER: ${REFREF_TEST_MARKER:?fresh test UUID required}
+    secrets: [refref_test_admin, refref_test]
+    command: [postgres, -c, listen_addresses=127.0.0.1, -c, fsync=off, -c, full_page_writes=off,
+      -c, shared_buffers=32MB, -c, max_connections=80, -c, work_mem=2MB,
+      -c, maintenance_work_mem=16MB, -c, temp_file_limit=32768,
+      -c, max_wal_size=128MB, -c, min_wal_size=32MB,
+      -c, max_replication_slots=0, -c, max_wal_senders=0,
+      -c, log_statement=none, -c, log_min_error_statement=panic,
+      -c, log_min_messages=fatal, -c, log_error_verbosity=terse]
+    volumes:
+      - ./infra/postgres-init.sh:/docker-entrypoint-initdb.d/99-refref.sh:ro
     tmpfs:
-      - /var/lib/postgresql/data:rw,nosuid,nodev,size=160m,uid=70,gid=70,mode=0700
+      - /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=512m,uid=70,gid=70,mode=0700
       - /var/run/postgresql:rw,nosuid,nodev,noexec,size=4m,uid=70,gid=70,mode=0770
-      - /tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U refref_test -d refref_test']
+      test: [CMD, /bin/sh, /docker-entrypoint-initdb.d/99-refref.sh, --health]
       interval: 1s
       timeout: 3s
-      retries: 30
-    logging:
-      driver: local
-      options: {max-size: 5m, max-file: '2'}
-    networks: [isolated]
-networks:
-  isolated:
-    name: refref-test
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      retries: 45
+
+  runner:
+    <<: *restricted
+    image: local/refref-runner@sha256:${REFREF_RUNNER_SHA256:?admitted runner image digest required}
+    user: "1000:1000"
+    network_mode: service:database
+    working_dir: /repo
+    init: true
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: 1
+    pids_limit: 256
+    depends_on:
+      database: { condition: service_healthy }
+    secrets: [refref_test]
+    volumes:
+      - type: bind
+        source: /run/refref-transfer/inputs
+        target: /inputs
+        read_only: true
+        bind: { create_host_path: false }
+    environment:
+      REFREF_TEST_MARKER: ${REFREF_TEST_MARKER:?fresh test UUID required}
+      HOME: /tmp
+      CI: "true"
+      DO_NOT_TRACK: "1"
+      TURBO_TELEMETRY_DISABLED: "1"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        /admission/tools/node /repo/scripts/transfer-inputs.mjs --verify
+        password=$$(cat /run/secrets/refref_test)
+        export TEST_DATABASE_URL="postgres://refref_test:$${password}@127.0.0.1:5432/refref_test"
+        exec "$$@"
+      - runner
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777
+      - /repo/node_modules/.vite:rw,nosuid,nodev,noexec,size=32m,uid=1000,gid=1000,mode=0700
+      - /repo/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=32m,uid=1000,gid=1000,mode=0700
+      - /repo/apps/api/node_modules/.vite:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/apps/api/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/apps/core/node_modules/.vite:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/apps/core/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/packages/auth/node_modules/.vite:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/packages/auth/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/packages/coredb/node_modules/.vite:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/packages/coredb/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/packages/referral/node_modules/.vite:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+      - /repo/packages/referral/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+
+secrets:
+  refref_test_admin:
+    file: ${REFREF_SECRET_DIR:?test secret mounts required}/refref_test_admin
+  refref_test:
+    file: ${REFREF_SECRET_DIR:?test secret mounts required}/refref_test

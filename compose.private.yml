@@ -1,0 +1,226 @@
+x-restricted: &restricted
+  pull_policy: never
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 256m
+  memswap_limit: 256m
+  cpus: 0.5
+  pids_limit: 96
+  ulimits:
+    core: 0
+    nofile: { soft: 1024, hard: 1024 }
+  logging:
+    driver: local
+    options: { max-size: 5m, max-file: "2" }
+  networks: [db]
+
+services:
+  database:
+    <<: *restricted
+    image: postgres:16-alpine@sha256:${REFREF_POSTGRES_SHA256:?admitted PG16 digest required}
+    user: postgres
+    entrypoint: [/bin/sh, /postgres-guard.sh]
+    stop_signal: SIGTERM
+    stop_grace_period: 25s
+    environment:
+      POSTGRES_DB: refref
+      POSTGRES_USER: refref_admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/refref_admin
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+      REFREF_INSTALLATION_ID: ${REFREF_INSTALLATION_ID:?private installation UUID required}
+    secrets: [refref_admin, refref_migrator, refref_app]
+    command: [postgres, -c, fsync=on, -c, full_page_writes=on,
+      -c, shared_buffers=32MB, -c, max_connections=24, -c, work_mem=2MB,
+      -c, maintenance_work_mem=16MB, -c, temp_file_limit=32768,
+      -c, max_wal_size=128MB, -c, min_wal_size=32MB,
+      -c, max_replication_slots=0, -c, max_wal_senders=0,
+      -c, log_statement=none, -c, log_min_error_statement=panic,
+      -c, log_min_messages=fatal, -c, log_error_verbosity=terse]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./infra/postgres-guard.sh:/postgres-guard.sh:ro
+      - ./infra/postgres-init.sh:/docker-entrypoint-initdb.d/99-refref.sh:ro
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,nodev,size=4m,uid=70,gid=70,mode=0770
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    healthcheck:
+      test: [CMD, /bin/sh, /docker-entrypoint-initdb.d/99-refref.sh, --health]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  migrate:
+    <<: *restricted
+    image: local/refref-migrate@sha256:${REFREF_MIGRATE_SHA256:?admitted migration image digest required}
+    user: "1000:1000"
+    environment:
+      REFREF_INSTALLATION_ID: ${REFREF_INSTALLATION_ID:?private installation UUID required}
+    secrets: [refref_migrator]
+    working_dir: /repo/packages/coredb
+    command: [node, scripts/migrate.mjs]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    depends_on:
+      database: { condition: service_healthy }
+
+  backend:
+    <<: *restricted
+    profiles: [private]
+    image: local/refref-backend@sha256:${REFREF_BACKEND_SHA256:?admitted backend digest required}
+    user: "1000:1000"
+    working_dir: /repo/apps/core
+    command: [node, scripts/private.mjs]
+    stop_grace_period: 35s
+    init: true
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 128
+    cpus: 1
+    networks: [db, services]
+    environment: &private-env
+      NODE_ENV: production
+      REFREF_INSTALLATION_ID: ${REFREF_INSTALLATION_ID:?private installation UUID required}
+      REFREF_LOCAL_DIAGNOSTICS: ${REFREF_LOCAL_DIAGNOSTICS:-false}
+      REFREF_TEAM_MEMBER_LIMIT: ${REFREF_TEAM_MEMBER_LIMIT:-100}
+      REFREF_PENDING_INVITE_LIMIT: ${REFREF_PENDING_INVITE_LIMIT:-100}
+      CONSOLE_INVITE_PROJECT_ID: ${CONSOLE_INVITE_PROJECT_ID:-}
+      CONSOLE_INVITE_PROGRAM_ID: ${CONSOLE_INVITE_PROGRAM_ID:-}
+      PAYOUT_MANUAL_EXECUTION_NAMESPACE: ${PAYOUT_MANUAL_EXECUTION_NAMESPACE:-}
+      CORE_URL: ${REFREF_CORE_ORIGIN:-https://core.refref.test:4310}
+      API_URL: ${REFREF_API_ORIGIN:-https://api.refref.test:4310}
+      ASSETS_URL: ${REFREF_ASSETS_ORIGIN:-https://assets.refref.test:4310}
+      CLASSIC_API_ORIGIN: ${CLASSIC_API_ORIGIN:-}
+      CLASSIC_REFER_ORIGIN: ${CLASSIC_REFER_ORIGIN:-}
+      CLASSIC_ASSETS_ORIGIN: ${CLASSIC_ASSETS_ORIGIN:-}
+      AUTH_COOKIE_SAME_SITE: ${AUTH_COOKIE_SAME_SITE:-lax}
+      APP_URL: ${REFREF_APP_ORIGIN:-https://app.refref.test:4310}
+      AUTH_APP_URL: ${REFREF_AUTH_ORIGIN:-https://auth.refref.test:4310}
+      REFERRAL_HOST_URL: ${REFREF_REFER_ORIGIN:-https://refer.refref.test:4310}
+      PARTNER_ORIGIN: ${REFREF_PARTNER_ORIGIN:-https://partner.refref.test:4310}
+      DOCS_ORIGIN: ${REFREF_SITE_ORIGIN:-}
+      TRUSTED_ORIGINS: ${REFREF_APP_ORIGIN:-https://app.refref.test:4310},${REFREF_AUTH_ORIGIN:-https://auth.refref.test:4310}
+      ENABLE_PASSWORD_AUTH: "true"
+      ENABLE_MAGIC_LINK_AUTH: "false"
+      ENABLED_SOCIAL_AUTH: ""
+      DISABLE_SIGN_UP: "true"
+      TRUST_PROXY: "true"
+      REFERRAL_WORKER_ENABLED: ${REFERRAL_WORKER_ENABLED:-true}
+      WEBHOOK_ALLOW_PRIVATE_TARGETS: "false"
+      WEBHOOK_ALLOWED_ORIGINS: ${WEBHOOK_ALLOWED_ORIGINS:-}
+      DO_NOT_TRACK: "1"
+      BETTER_AUTH_TELEMETRY: "false"
+    secrets:
+      - { source: refref_runtime, target: refref_app }
+      - refref_auth
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000,mode=0700
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          Promise.all([3001,3002,3004].map(async port => {
+            const r = await fetch('http://127.0.0.1:' + port + '/health', {redirect:'error'});
+            if (!r.ok) process.exitCode = 1;
+          })).catch(() => {process.exitCode = 1});
+      timeout: 5s
+      interval: 10s
+      retries: 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  assets:
+    <<: *restricted
+    profiles: [private]
+    image: local/refref-assets@sha256:${REFREF_ASSETS_SHA256:?admitted assets required}
+    user: "1000:1000"
+    networks: [services]
+    mem_limit: 128m
+    memswap_limit: 128m
+    pids_limit: 32
+    cpus: 0.5
+    init: true
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3005/widget.js', {method:'HEAD', redirect:'error'}).then(r => {if (!r.ok) process.exitCode = 1})"]
+      timeout: 5s
+      interval: 10s
+      retries: 3
+
+  gateway:
+    <<: *restricted
+    profiles: [private]
+    image: local/refref-gateway@sha256:${REFREF_GATEWAY_SHA256:?admitted gateway required}
+    user: "101:101"
+    networks:
+      services:
+        aliases: [refref-private-ingress]
+        gw_priority: 1
+    ports: ["127.0.0.1:4310:4310"]
+    secrets:
+      - { source: refref_cert, target: tls.crt }
+      - { source: refref_key, target: tls.key }
+    mem_limit: 96m
+    memswap_limit: 96m
+    pids_limit: 16
+    cpus: 0.5
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=101,gid=101,mode=0700
+    healthcheck:
+      test: [CMD, wget, -T, "3", -q, -O, /dev/null, "http://127.0.0.1:4310/healthz"]
+      timeout: 5s
+      interval: 10s
+      retries: 3
+    depends_on:
+      assets: { condition: service_healthy }
+      backend: { condition: service_healthy }
+  bootstrap:
+    <<: *restricted
+    profiles: [tools]
+    image: local/refref-backend@sha256:${REFREF_BACKEND_SHA256:?admitted backend digest required}
+    user: "1000:1000"
+    working_dir: /repo/apps/core
+    environment:
+      <<: *private-env
+      WEBHOOK_ALLOWED_ORIGINS: ""
+    command: [node, scripts/bootstrap.mjs]
+    secrets:
+      - { source: refref_runtime, target: refref_app }
+      - refref_auth
+      - refref_owner
+    volumes:
+      - type: bind
+        source: ${REFREF_OWNER_DIR:?private bootstrap records required}
+        target: /var/lib/refref-owner
+        bind: { create_host_path: false }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+volumes:
+  database:
+networks:
+  services:
+    internal: true
+  db:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+secrets:
+  refref_cert:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/gateway/tls.crt
+  refref_key:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/gateway/tls.key
+  refref_runtime:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/runtime/refref_app
+  refref_auth:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/runtime/refref_auth
+  refref_owner:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/runtime/refref_owner
+  refref_admin:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/refref_admin
+  refref_migrator:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/refref_migrator
+  refref_app:
+    file: ${REFREF_SECRET_DIR:?private secret mounts required}/refref_app

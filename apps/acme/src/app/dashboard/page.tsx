@@ -1,54 +1,47 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { loadSession, type StoreSession } from "@/lib/refref-browser";
 import Script from "next/script";
 import { refrefConfig } from "@/lib/refref-config";
 
-interface User {
-  id: string;
-  email: string;
-  name: string;
+async function initRefRefWidget({ user, signal }: StoreSession) {
+  async function getToken() {
+    const response = await fetch("/api/refref/token", {
+      headers: { "X-Acme-User": user.id },
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) throw new Error("Widget unavailable");
+    const { token } = (await response.json()) as { token: string };
+    signal.throwIfAborted();
+    return token;
+  }
+  const token = await getToken();
+  const host = window as Window & {
+    RefRef?: { push(command: [string, ...unknown[]]): void };
+  };
+  host.RefRef ??= [];
+  host.RefRef.push(["init", { token, getToken, apiUrl: refrefConfig.apiUrl }]);
 }
 
 export default function DashboardPage() {
-  const router = useRouter();
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Check if user is authenticated
-    fetch("/api/me", {
-      credentials: "include",
-    })
-      .then((res) => {
-        if (!res.ok) {
-          // Not authenticated, redirect to login
-          router.push("/login");
-          return null;
-        }
-        return res.json();
-      })
-      .then((data) => {
-        if (data) {
-          setUser(data.user);
-        }
-        setLoading(false);
-      })
-      .catch(() => {
-        router.push("/login");
-      });
-  }, [router]);
+  const [session, setSession] = useState<StoreSession | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => loadSession(setSession), []);
 
   const handleLogout = async () => {
-    await fetch("/api/logout", {
-      method: "POST",
-      credentials: "include",
-    });
-    router.push("/login");
+    try {
+      const response = await fetch("/api/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Logout not confirmed");
+      setSession(null);
+      window.location.replace("/login");
+    } catch {
+      setError("Logout not confirmed. Please try again.");
+    }
   };
 
-  if (loading) {
+  if (!session) {
     return (
       <div style={{ maxWidth: "800px", margin: "100px auto", padding: "20px" }}>
         <p>Loading...</p>
@@ -56,9 +49,7 @@ export default function DashboardPage() {
     );
   }
 
-  if (!user) {
-    return null;
-  }
+  const { user, storageBonusMb } = session;
 
   return (
     <div style={{ maxWidth: "800px", margin: "100px auto", padding: "20px" }}>
@@ -72,7 +63,7 @@ export default function DashboardPage() {
       >
         <h1>ACME Dashboard</h1>
         <button
-          onClick={handleLogout}
+          onClick={() => void handleLogout()}
           data-testid="acme-logout-button"
           style={{
             padding: "8px 16px",
@@ -87,6 +78,7 @@ export default function DashboardPage() {
         </button>
       </div>
 
+      {error && <div role="alert">{error}</div>}
       <div
         data-testid="acme-dashboard-content"
         style={{
@@ -101,6 +93,10 @@ export default function DashboardPage() {
         </p>
         <p>
           <strong>User ID:</strong> {user.id}
+        </p>
+        <p>
+          <strong>Bonus storage:</strong>{" "}
+          <span data-testid="acme-bonus-storage">{storageBonusMb} MB</span>
         </p>
 
         <div style={{ marginTop: "20px" }}>
@@ -142,61 +138,12 @@ export default function DashboardPage() {
       <Script
         src={refrefConfig.widgetScriptUrl}
         strategy="afterInteractive"
-        onLoad={async () => {
-          // Initialize widget when script loads
-          if (typeof window !== "undefined") {
-            try {
-              // Fetch JWT token and config from backend
-              const response = await fetch("/api/refref/token", {
-                credentials: "include",
-              });
-
-              if (!response.ok) {
-                console.error(
-                  "Failed to get RefRef token:",
-                  response.statusText,
-                );
-                return;
-              }
-
-              const responseData = await response.json();
-              console.log("[Dashboard] Token API response:", responseData);
-              const { token, productId, programId } = responseData;
-              console.log("[Dashboard] Extracted values:", {
-                token: token ? "present" : "missing",
-                productId,
-                programId,
-              });
-
-              // Initialize window.RefRef array if it doesn't exist
-              const refRefWindow: Window & {
-                RefRef?: { push(command: [string, unknown]): unknown };
-              } = window;
-              refRefWindow.RefRef = refRefWindow.RefRef || [];
-
-              // Initialize widget using push pattern (queue-based)
-              // Note: participantId is not sent to backend - the JWT 'sub' field contains the external user ID
-              refRefWindow.RefRef.push([
-                "init",
-                {
-                  productId,
-                  programId,
-                  participantId: user.email, // Stored locally in widget (not sent to backend)
-                  token, // JWT token with user's external ID in 'sub' field
-                },
-              ]);
-
-              console.log(
-                "RefRef widget initialized with productId:",
-                productId,
-                "programId:",
-                programId,
-              );
-            } catch (error) {
-              console.error("Error initializing RefRef widget:", error);
-            }
-          }
+        onLoad={() => {
+          void initRefRefWidget(session).catch(() => {
+            if (!session.signal.aborted) setError("Referral Widget unavailable.");
+          });
         }}
+        onError={() => setError("Referral Widget unavailable.")}
       />
     </div>
   );

@@ -1,21 +1,25 @@
-import { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import type { ApiEnv } from "../env.js";
+import { classicProfile } from "./partner/profile.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+const readSpec = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+const native = readSpec("openapi.yaml");
 
-// Read OpenAPI spec at module load time
-const openapiSpec = readFileSync(
-  join(__dirname, "../../openapi.yaml"),
-  "utf-8",
-);
+export default async function openapiRoutes(fastify: FastifyInstance, { env }: { env: ApiEnv }) {
+  fastify.get("/openapi", async (_request, reply) => reply.type("text/yaml").send(native));
 
-export default async function openapiRoutes(fastify: FastifyInstance) {
-  fastify.get("/openapi", openapiHandler);
-}
-
-async function openapiHandler(_request: FastifyRequest, reply: FastifyReply) {
-  return reply.type("text/yaml").send(openapiSpec);
+  if (!env.PARTNER_ORIGIN) return;
+  // Fail startup if an enabled surface was shipped without its document.
+  const partner = readSpec("partner-openapi.yaml");
+  const direct = env.CLASSIC_API_ORIGIN ? readSpec("classic-openapi.yaml") : undefined;
+  fastify.get("/tracking/openapi", async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const profile = classicProfile(request.headers.host, env);
+    if (!profile) {
+      reply.callNotFound();
+      return reply;
+    }
+    return reply.type("text/yaml").send(profile === "direct" ? direct : partner);
+  });
 }

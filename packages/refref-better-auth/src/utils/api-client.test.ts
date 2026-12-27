@@ -1,360 +1,187 @@
-import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
-import {
-  minorPurchaseRequestSchema,
-  type MinorPurchaseResponse,
-} from "@refref/types";
-import { inspect } from "node:util";
-import { describe, expect, it, vi } from "vitest";
-import { RefRefAPIClient } from "./api-client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RefRefAPIClient, RefRefAPIError } from "./api-client";
+afterEach(() => vi.unstubAllGlobals());
+const fact = {
+  projectId: "project",
+  sourceEventId: "signup:stable",
+  participant: { kind: "group" as const, externalId: "account-42" },
+  actor: { kind: "individual" as const, externalId: "actor" },
+  occurredAt: "2026-01-01T00:00:00Z",
+};
+const tracked = { success: true, eventId: "event", participantId: "prt" };
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+function stub(...responses: (Response | Error)[]) {
+  const fetcher = vi.fn<Fetch>();
+  for (const response of responses)
+    if (response instanceof Error) fetcher.mockRejectedValueOnce(response);
+    else fetcher.mockResolvedValueOnce(response);
+  vi.stubGlobal("fetch", fetcher);
+  return fetcher;
+}
+const client = () => new RefRefAPIClient("private-key", "https://api.example/");
+const sentBody = (fetcher: ReturnType<typeof stub>, call = 0) =>
+  JSON.parse(fetcher.mock.calls[call]?.[1].body as string) as unknown;
 
-const sensitive = "transport-person+private@example.test";
-
-describe("SDK HTTP trust boundary", () => {
+describe("canonical API client", () => {
   it.each([
     "",
-    "file:///tmp/refref",
-    "https://name:password@api.example.test",
-    "https://api.example.test/?token=private",
-    "https://api.example.test/#private",
-  ])("rejects an unsafe API base URL: %s", (url) => {
-    expect(() => new RefRefAPIClient("regression-key", url)).toThrow();
+    "/tracking",
+    "https:api.example",
+    "ftp://api.example",
+    "https://user:secret@api.example",
+    "https://api.example/?",
+    "https://api.example/#token",
+    "http://api.example",
+    "http://127.0.0.1.example",
+  ])("rejects unsafe credential destination %s", (base) => {
+    expect(() => new RefRefAPIClient("key", base)).toThrow();
+  });
+
+  it.each([undefined, "staging", "production"])("requires HTTPS with NODE_ENV=%s", (mode) => {
+    vi.stubEnv("NODE_ENV", mode);
+    try {
+      for (const host of ["127.0.0.1", "10.0.0.2"]) {
+        expect(() => new RefRefAPIClient("key", `http://${host}`)).toThrow(TypeError);
+      }
+      expect(client()).toBeInstanceOf(RefRefAPIClient);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["test", "development"])("allows only local HTTP with NODE_ENV=%s", (mode) => {
+    vi.stubEnv("NODE_ENV", mode);
+    try {
+      expect(new RefRefAPIClient("key", "http://127.0.0.1")).toBeInstanceOf(RefRefAPIClient);
+      expect(() => new RefRefAPIClient("key", "http://api.example")).toThrow(TypeError);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses only the selected base path for custom facts and retries", async () => {
+    const fetcher = stub(json({}, 503), json(tracked));
+    const tenant = new RefRefAPIClient("key", "https://api.example/tenant///");
+    const event = { ...fact, type: "custom_joined", sourceEventId: "joined:42" };
+    await expect(tenant.trackCustomEvent(event)).resolves.toEqual(tracked);
+    for (const [url, init] of fetcher.mock.calls) {
+      expect(url).toBe("https://api.example/tenant/v1/track/events");
+      expect(init.redirect).toBe("error");
+      expect(JSON.parse(init.body as string)).toEqual(event);
+    }
+    await expect(
+      tenant.trackCustomEvent({ ...event, type: "signup" }),
+    ).rejects.toThrow();
+    await expect(
+      tenant.trackCustomEvent({ ...event, sourceEventId: "" }),
+    ).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends the participant and the actor separately with backend-only credentials", async () => {
+    const fetcher = stub(json(tracked));
+    await client().trackSignup(fact);
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://api.example/v1/track/events",
+      expect.objectContaining({
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Api-Key": "private-key",
+        },
+      }),
+    );
+    expect(sentBody(fetcher)).toEqual({ ...fact, type: "signup" });
+  });
+
+  it("identifies a handle to a reference", async () => {
+    const reference = { key: "digest" };
+    const fetcher = stub(
+      json({
+        success: true,
+        identificationId: "idn",
+        handle: "hdl_1",
+        identifiedAt: "2026-01-01T00:00:00.000Z",
+        reference: {
+          ...reference,
+          expiresAt: "2026-01-02T00:00:00.000Z",
+          resolvedAt: null,
+        },
+      }),
+    );
+    const body = { projectId: "project", handle: "hdl_1", reference };
+    await client().deliver({ operation: "identify", body });
+    expect(fetcher.mock.calls[0]?.[0]).toBe("https://api.example/v1/identify");
+    expect(sentBody(fetcher)).toEqual(body);
+  });
+
+  it("refuses an invalid body before it sends it", async () => {
+    const fetcher = stub();
+    await expect(
+      client().identify({
+        projectId: "project",
+        handle: " ",
+        reference: { key: "digest" },
+      }),
+    ).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("retries an interrupted success body with the original fact", async () => {
+    const interrupted = new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("disconnected")); },
+    }));
+    const fetcher = stub(interrupted, json(tracked));
+    await expect(client().trackSignup(fact)).resolves.toEqual(tracked);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(sentBody(fetcher)).toEqual({ ...fact, type: "signup" });
+    expect(fetcher.mock.calls[1]?.[1].body).toBe(fetcher.mock.calls[0]?.[1].body);
   });
 
   it.each([
-    {
-      title: "valid JSON",
-      status: 200,
-      body: { eventId: "event-sdk-test", email: sensitive },
-      success: true,
-    },
-    {
-      title: "invalid response shape",
-      status: 200,
-      body: { eventId: 42, email: sensitive },
-      success: false,
-    },
-    {
-      title: "HTTP error",
-      status: 500,
-      body: { error: sensitive },
-      success: false,
-    },
-  ])(
-    "handles $title without retaining or logging response PII",
-    async ({ status, body, success }) => {
-      const diagnostics: unknown[][] = [];
-      const consoleError = vi
-        .spyOn(console, "error")
-        .mockImplementation((...args: unknown[]) => {
-          diagnostics.push(args);
-        });
-      const server = createServer((request, response) => {
-        request.resume();
-        response.writeHead(status, { "content-type": "application/json" });
-        response.end(JSON.stringify(body));
-      });
-      try {
-        await new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
-          server.listen(0, "127.0.0.1", resolve);
-        });
-        const address = server.address();
-        if (!address || typeof address === "string")
-          throw new Error("No TCP test listener");
-        const client = new RefRefAPIClient(
-          "regression-key",
-          `http://127.0.0.1:${address.port}`,
-        );
-        const result = await client.trackSignup({
-          timestamp: "2026-10-19T00:00:00Z",
-          productId: "regression-product",
-          payload: { userId: "regression-user" },
-        });
-        expect(result.success).toBe(success);
-        if (success) expect(result.data).toEqual({ eventId: "event-sdk-test" });
-        expect(inspect({ result, diagnostics })).not.toContain(sensitive);
-      } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
-        consoleError.mockRestore();
-      }
-    },
-  );
-  it.each(["chunked oversized body", "redirect"] as const)(
-    "rejects %s without retaining response content",
-    async (mode) => {
-      const server = createServer((request, response) => {
-        request.resume();
-        if (mode === "redirect") {
-          response.writeHead(302, {
-            location: "http://127.0.0.1:1/must-not-follow",
-          });
-          response.end();
-        } else {
-          response.writeHead(200, { "content-type": "application/json" });
-          response.write('"' + sensitive + "x".repeat(256 * 1024));
-          response.end('"');
-        }
-      });
-      await new Promise<void>((resolve) =>
-        server.listen(0, "127.0.0.1", resolve),
-      );
-      try {
-        const address = server.address();
-        if (!address || typeof address === "string")
-          throw new Error("No listener");
-        const result = await new RefRefAPIClient(
-          "test-key",
-          `http://127.0.0.1:${address.port}`,
-        ).trackSignup({
-          timestamp: new Date().toISOString(),
-          productId: "sdk-product",
-          payload: { userId: "sdk-user" },
-        });
-        expect(result.success).toBe(false);
-        expect(inspect(result)).not.toContain(sensitive);
-      } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      }
-    },
-  );
-  it("matches reward ACKs to expected rules, including an explicitly disabled commission", async () => {
-    const productId = randomUUID(),
-      programId = randomUUID(),
-      buyerId = randomUUID(),
-      referrerId = randomUUID();
-    const rules = [1, 2].map((priority) => ({
-      ruleId: randomUUID(),
-      priority,
-      config: {
-        schemaVersion: 1,
-        trigger: { event: "purchase" },
-        participantType: "referrer",
-        conditions: { firstPaidOnly: true },
-        reward: { type: "cash", amount: 1, unit: "fixed", currency: "RUB" },
-      },
-    }));
-    const confirmedAt = new Date().toISOString();
-    const payload = minorPurchaseRequestSchema.parse({
-      timestamp: confirmedAt,
-      productId,
-      programId,
-      payload: {
-        userId: buyerId,
-        orderId: randomUUID(),
-        orderAmountMinor: 100,
-        currency: "RUB",
-        customer: { name: "SDK buyer", email: `${buyerId}@example.test` },
-        referralSnapshot: {
-          schemaVersion: 1,
-          calculationVersion: 1,
-          acceptedAt: confirmedAt,
-          offerVersion: "a".repeat(64),
-          firstPaidOnly: true,
-          attribution: {
-            productId,
-            programId,
-            codeId: randomUUID(),
-            codeValue: "abc1234",
-            referrerParticipantId: referrerId,
-          },
-          pricing: {
-            planCode: "sdk",
-            priceVersion: "v1",
-            currency: "RUB",
-            baseAmountMinor: 101,
-            discountAmountMinor: 1,
-            payableAmountMinor: 100,
-            buyerDiscountApplicable: true,
-            buyerDiscountReason: null,
-          },
-          buyerDiscount: {
-            kind: "fixed",
-            amountMinor: 1,
-            minPurchaseAmountMinor: null,
-          },
-          commission: { basis: "payable_amount", rules },
-        },
-      },
-    });
-    const rewardIds = [randomUUID(), randomUUID()];
-    const ack: MinorPurchaseResponse = {
-      success: true,
-      message: "Purchase recorded",
-      eventId: randomUUID(),
-      productId,
-      programId,
-      orderId: payload.payload.orderId,
-      codeId: payload.payload.referralSnapshot.attribution.codeId,
-      customerExternalId: buyerId,
-      participantId: randomUUID(),
-      referralId: randomUUID(),
-      referrerParticipantId: referrerId,
-      rewardIds,
-      duplicate: false,
-      rewards: payload.payload.referralSnapshot.commission.rules.map(
-        (rule) => ({
-          id: rewardIds[0]!,
-          ruleId: rule.ruleId,
-          participantId: referrerId,
-          type: "cash",
-          amountMinor: 100,
-          currency: "RUB",
-          config: rule.config,
-        }),
-      ),
-    };
-    let requests = 0;
-    const server = createServer((request, response) => {
-      requests++;
-      request.resume();
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(ack));
-    });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
-    try {
-      const address = server.address();
-      if (!address || typeof address === "string")
-        throw new Error("No TCP test listener");
-      const client = new RefRefAPIClient(
-        "test-key",
-        `http://127.0.0.1:${address.port}`,
-      );
-      expect((await client.trackPurchase(payload)).success).toBe(false);
-      ack.rewards[1]!.id = rewardIds[1]!;
-      expect(await client.trackPurchase(payload)).toMatchObject({
-        success: true,
-        data: { rewardIds },
-      });
-      ack.rewardIds = [];
-      ack.rewards = [];
-      expect((await client.trackPurchase(payload)).success).toBe(false);
-      const buyerOnly = minorPurchaseRequestSchema.parse({
-        ...payload,
-        payload: {
-          ...payload.payload,
-          userId: randomUUID(),
-          orderId: randomUUID(),
-          referralSnapshot: {
-            ...payload.payload.referralSnapshot,
-            commission: { basis: null, rules: [] },
-          },
-        },
-      });
-      ack.orderId = buyerOnly.payload.orderId;
-      ack.customerExternalId = buyerOnly.payload.userId;
-      expect(await client.trackPurchase(buyerOnly)).toMatchObject({
-        success: true,
-        data: { rewardIds: [], rewards: [] },
-      });
-      expect(requests).toBe(4);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    "private-upstream-body",
+    JSON.stringify({ ...tracked, success: false }),
+    JSON.stringify({ ...tracked, eventId: " " }),
+    JSON.stringify({ ...tracked, participantId: "" }),
+  ])("rejects malformed success receipts without retrying or exposing the body: %s", async (body) => {
+    const fetcher = stub(new Response(body));
+    const error = await client().trackSignup(fact).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RefRefAPIError);
+    expect(error).toMatchObject({ status: 200 });
+    expect(String(error)).not.toContain("private-upstream-body");
+    expect(fetcher).toHaveBeenCalledOnce();
   });
-  it("propagates caller cancellation to one real resolve request", async () => {
-    const controller = new AbortController();
-    let requests = 0;
-    const resolution = {
-      codeId: randomUUID(),
-      canonicalCode: "abc1234",
-      productId: randomUUID(),
-      programId: randomUUID(),
-      referrerParticipantId: randomUUID(),
-      firstPaidOnly: true,
-      currency: "RUB",
-      calculationVersion: 1,
-      buyerDiscount: { kind: "none" },
-      commission: {
-        basis: "payable_amount",
-        rules: [
-          {
-            ruleId: randomUUID(),
-            priority: 1,
-            config: {
-              schemaVersion: 1,
-              trigger: { event: "purchase" },
-              participantType: "referrer",
-              conditions: { firstPaidOnly: true },
-              reward: {
-                type: "cash",
-                amount: 1,
-                unit: "fixed",
-                currency: "RUB",
-              },
-            },
-          },
-        ],
-      },
-    };
-    const server = createServer((request, response) => {
-      requests++;
-      expect(request.url).toBe("/v1/referrals/resolve");
-      request.resume();
-      controller.abort();
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(resolution));
-    });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
+
+  it("tries a call again after no response or a server error", async () => {
+    const fetcher = stub(
+      new TypeError("fetch failed"),
+      json({}, 503),
+      json(tracked),
     );
-    try {
-      const address = server.address();
-      if (!address || typeof address === "string")
-        throw new Error("No listener");
-      const result = await new RefRefAPIClient(
-        "test-key",
-        `http://127.0.0.1:${address.port}`,
-      ).resolveReferral(
-        {
-          productId: resolution.productId,
-          programId: resolution.programId,
-          customerExternalId: randomUUID(),
-          code: "abc1234",
-        },
-        { signal: controller.signal },
-      );
-      expect(result.success).toBe(false);
-      expect(requests).toBe(1);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    await expect(client().trackSignup(fact)).resolves.toEqual(tracked);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(sentBody(fetcher, 2)).toEqual(sentBody(fetcher, 0));
   });
-  it("bounds a stalled real response by the SDK deadline", async () => {
-    const server = createServer((request, response) => {
-      request.resume();
-      response.writeHead(200, { "content-type": "application/json" });
-      response.flushHeaders();
-    });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
+
+  it("surfaces a server error after three attempts so the backend can retry its stable fact", async () => {
+    const fetcher = stub(json({}, 503), json({}, 503), json({}, 503));
+    await expect(client().trackSignup(fact)).rejects.toThrow(
+      new RefRefAPIError("RefRef /v1/track/events failed with status 503", 503),
     );
-    try {
-      const address = server.address();
-      if (!address || typeof address === "string")
-        throw new Error("No listener");
-      const started = Date.now();
-      const result = await new RefRefAPIClient(
-        "test-key",
-        `http://127.0.0.1:${address.port}`,
-      ).trackSignup({
-        timestamp: new Date().toISOString(),
-        productId: randomUUID(),
-        payload: { userId: randomUUID() },
-      });
-      expect(result.success).toBe(false);
-      expect(Date.now() - started).toBeLessThan(6500);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  }, 7000);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not try a refused call again, and gives its status and code", async () => {
+    const fetcher = stub(
+      json({ error: { code: "CONFLICT", message: "Conflict" } }, 409),
+    );
+    const error = await client()
+      .trackSignup(fact)
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(RefRefAPIError);
+    expect(error).toMatchObject({ status: 409, code: "CONFLICT" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
 });

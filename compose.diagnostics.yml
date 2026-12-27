@@ -1,0 +1,9 @@
+# Opt in only through a reviewed installation profile. The journal lives
+# separately from ephemeral secrets and is not mounted into any other service.
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: ${REFREF_DIAGNOSTICS_DIR:?private diagnostics directory required}
+        target: /var/lib/refref-diagnostics
+        bind: { create_host_path: false }
