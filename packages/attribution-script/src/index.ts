@@ -22,6 +22,8 @@ function captureOrigin(value: string | undefined) {
       /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname))) return url.origin;
 }
 const cookieDomain = script?.dataset.cookieDomain;
+const consent = script?.dataset.refrefConsent;
+const requiresGrant = consent !== undefined && consent !== "true" && consent !== "granted";
 // The patterns and the package length limit of
 // `packages/types/src/mobile-app.ts`. The script has no runtime dependencies,
 // so it keeps a copy.
@@ -107,23 +109,11 @@ function writeHandle(handle: string) {
   ].join("; ");
 }
 
-function removeHandoff(handoffToken: string) {
-  // SPA navigation can replace the arrival while a request is in flight.
-  if (handoff() !== handoffToken) return;
-  const clean = new URL(window.location.href);
-  clean.searchParams.delete("refref_handoff", handoffToken);
-  window.history.replaceState(window.history.state, "", clean);
-}
-
 /** Exchanges one handoff. A failure that a retry can fix keeps the handoff in the URL. */
-async function exchange(handoffToken: string) {
-  // A newer arrival, even a refused one, supersedes the last store invitation.
-  arrival = undefined;
-  closeInterstitial?.();
-  const stored = readCookie(cookieName);
-  const handle = stored && handlePattern.test(stored) ? stored : undefined;
+async function exchange(handoffToken: string, handle: string | undefined, signal?: AbortSignal) {
   const response = await fetch(`${apiUrl}/v1/capture`, {
     method: "POST",
+    signal,
     credentials: "omit",
     redirect: "error",
     referrerPolicy: "no-referrer",
@@ -137,17 +127,48 @@ async function exchange(handoffToken: string) {
     };
     if (typeof handle !== "string" || !handlePattern.test(handle))
       throw new Error("Referral capture returned no handle.");
-    writeHandle(handle);
-    if (app && handoff() === handoffToken) arrival = { handle, app };
-  } else if (response.status < 400 || response.status >= 500 || response.status === 429) {
-    throw new Error("Referral capture failed. A later capture retries it.");
+    return { handle, app };
   }
-  // A refused handoff (forged, expired, or of an ended Program) stays refused.
-  removeHandoff(handoffToken);
+  if (response.status < 400 || response.status >= 500 || response.status === 429)
+    throw new Error("Referral capture failed. A later capture retries it.");
 }
 
-async function drain() {
-  for (let token = handoff(); token; token = handoff()) await exchange(token);
+interface Capture {
+  token: string;
+  signal: AbortSignal | undefined;
+  promise?: Promise<void>;
+}
+let pending: Capture | undefined;
+const current = (attempt: Capture) => pending === attempt && !attempt.signal?.aborted;
+
+async function drain(attempt: Capture) {
+  // The URL or permission may have changed while waiting for the Web Lock.
+  let token = handoff();
+  if (!current(attempt) || !token || (attempt.signal && token !== attempt.token)) return;
+  const stored = readCookie(cookieName);
+  let handle = stored && handlePattern.test(stored) ? stored : undefined;
+  while (token) {
+    // A newer arrival, even a refused one, supersedes the last store invitation.
+    arrival = undefined;
+    closeInterstitial?.();
+    const result = await exchange(token, handle, attempt.signal);
+    if (!current(attempt)) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("refref_handoff") === token) {
+      if (result) {
+        writeHandle(result.handle);
+        if (result.app) arrival = { handle: result.handle, app: result.app };
+      }
+      // A refused handoff (forged, expired, or of an ended Program) stays refused.
+      url.searchParams.delete("refref_handoff", token);
+      window.history.replaceState(window.history.state, "", url);
+    }
+    // A grant covers only its original handoff. Automatic capture continues
+    // linking SPA arrivals without first writing a superseded response.
+    if (attempt.signal) return;
+    handle = result?.handle ?? handle;
+    token = handoff();
+  }
 }
 
 /**
@@ -410,25 +431,32 @@ function openApp() {
   }
 }
 
-let pending: Promise<void> | undefined;
 /**
- * Exchanges the handoff of the current URL, if any, and then acts on a
- * phone. Calls share the active exchange. The promise always resolves:
- * capture never blocks the page.
+ * Automatic calls share a drain. With data-refref-consent="false", pass
+ * a live signal for one handoff and abort it on withdrawal. Reusing the
+ * grant shares the exchange; a new grant supersedes it. Always resolves.
  */
-export function capture(): Promise<void> {
-  // A later import (including a named import) cannot start another exchange.
-  if (incumbent) return "capture" in incumbent ? incumbent.capture() : Promise.resolve();
-  if (!apiUrl || (!pending && !handoff())) return Promise.resolve();
-  pending ??= underLock(drain)
+export function capture(signal?: AbortSignal): Promise<void> {
+  // A later import (including a named import) must defer to the first script.
+  if (incumbent) return "capture" in incumbent ? incumbent.capture(signal) : Promise.resolve();
+  if (!apiUrl || signal?.aborted || (requiresGrant && !signal)) return Promise.resolve();
+  const token = handoff();
+  if (pending?.promise && !pending.signal?.aborted &&
+      (!signal || (pending.signal === signal && pending.token === token))) return pending.promise;
+  if (!token) return Promise.resolve();
+  const attempt: Capture = { token, signal };
+  pending = attempt;
+  attempt.promise = underLock(() => drain(attempt))
     .catch(() => {
       // The handoff stays in the URL; the next capture retries it.
     })
-    .then(openApp)
+    .then(() => {
+      if (current(attempt)) openApp();
+    })
     .finally(() => {
-      pending = undefined;
+      if (pending === attempt) pending = undefined;
     });
-  return pending;
+  return attempt.promise;
 }
 const incumbent = globalThis.window?.RefRefAttribution as
   | { capture: typeof capture }

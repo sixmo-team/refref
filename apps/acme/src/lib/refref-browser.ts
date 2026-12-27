@@ -1,22 +1,33 @@
 import { refrefConfig } from "./refref-config";
 
-type LandingWindow = Window & { RefRefAttribution?: { capture(): Promise<void> } };
+type LandingWindow = Window & { RefRefAttribution?: { capture(signal: AbortSignal): Promise<void> } };
+const handoff = () => new URLSearchParams(window.location.search).get("refref_handoff");
+let active: { token: string | null; controller: AbortController; result: Promise<boolean> } | undefined;
 
-/** The native script starts capture on load. Do not fetch it before opt-in. */
+function ongoingCapture(token: string | null, consent = true) {
+  if (!active) return;
+  if (consent && active.token === token && !active.controller.signal.aborted) return active.result;
+  active.controller.abort();
+  active = undefined;
+}
+
+/** Never load the landing script before opt-in or reuse a revoked grant. */
 export async function captureSignup(consent: boolean) {
   const url = new URL(window.location.href);
-  const handoff = url.searchParams.has("refref_handoff");
+  const token = url.searchParams.get("refref_handoff");
+  const pending = ongoingCapture(token, consent);
+  if (pending) return pending;
   // A refused or new handoff must not attribute a signup to an older visit.
-  if (!consent || handoff)
+  if (!consent || token !== null)
     document.cookie = "refref_handle=; Path=/; Max-Age=0; SameSite=Lax";
   if (!consent) {
-    if (handoff) {
+    if (token !== null) {
       url.searchParams.delete("refref_handoff");
       window.history.replaceState(window.history.state, "", url);
     }
     return false;
   }
-  if (!handoff) return true;
+  if (token === null) return true;
   if ((window as LandingWindow).RefRefAttribution) return captureSettled();
   const script = document.createElement("script");
   try {
@@ -25,37 +36,48 @@ export async function captureSignup(consent: boolean) {
   } catch {
     return false;
   }
+  // Removing a slow script tag does not prevent the browser executing it.
+  script.dataset.refrefConsent = "false";
   script.dataset.mobile = "off";
   script.dataset.cookieDomain = "";
   script.referrerPolicy = "no-referrer";
   const loaded = Promise.withResolvers<void>();
   script.onload = () => loaded.resolve();
   script.onerror = () => loaded.reject(new Error("Capture unavailable"));
-  document.head.append(script);
+  const result = captureSettled(3000, loaded.promise);
   try {
-    return await captureSettled(3000, loaded.promise);
+    document.head.append(script);
+    return await result;
   } finally {
     script.remove();
   }
 }
 
 /** Loading and exchange share one deadline, including on a failed handoff. */
-export async function captureSettled(timeoutMs = 3000, loaded?: Promise<void>): Promise<boolean> {
-  const timeout = Promise.withResolvers<boolean>();
-  const timer = setTimeout(() => timeout.resolve(false), timeoutMs);
+export function captureSettled(timeoutMs = 3000, loaded?: Promise<void>): Promise<boolean> {
+  const token = handoff();
+  const pending = ongoingCapture(token);
+  if (pending) return pending;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancelled = Promise.withResolvers<boolean>();
+  signal.addEventListener("abort", () => cancelled.resolve(false), { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   async function exchange() {
     if (loaded) await loaded;
-    await (window as LandingWindow).RefRefAttribution?.capture();
+    if (signal.aborted || handoff() !== token) return false;
+    await (window as LandingWindow).RefRefAttribution?.capture(signal);
     // A retryable failure leaves the handoff in the URL.
-    return !new URLSearchParams(window.location.search).has("refref_handoff");
+    return !signal.aborted && handoff() === null;
   }
-  try {
-    return await Promise.race([exchange(), timeout.promise]);
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = Promise.race([exchange(), cancelled.promise])
+    .catch(() => false)
+    .finally(() => {
+      clearTimeout(timer);
+      if (active?.controller === controller) active = undefined;
+    });
+  active = { token, controller, result };
+  return result;
 }
 
 export type StoreSession = {

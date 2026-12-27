@@ -1,9 +1,11 @@
+/// <reference lib="es2024.promise" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+type CaptureResponse = { ok: boolean; status: number; json(): Promise<unknown> };
 type Fetch = (
   url: string,
   init: { body: string; credentials: string },
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+) => Promise<CaptureResponse>;
 const answer = (status: number, body: unknown = {}) => ({
   ok: status < 300,
   status,
@@ -148,7 +150,7 @@ describe("handoff exchange with RefRef", () => {
     expect(cookieWrites).toEqual([]);
   });
   it("shares one exchange and captures a newer same-document arrival before it resolves", async () => {
-    let resolveFirst!: (value: ReturnType<typeof answer>) => void;
+    let resolveFirst!: (value: CaptureResponse) => void;
     const fetcher = vi
       .fn<Fetch>()
       .mockReturnValueOnce(
@@ -156,7 +158,7 @@ describe("handoff exchange with RefRef", () => {
           resolveFirst = resolve;
         }),
       )
-      .mockResolvedValue(handled("hdl_first"));
+      .mockResolvedValue(handled("hdl_newer"));
     vi.stubGlobal("fetch", fetcher);
     const api = await load();
     const pending = api.capture();
@@ -164,12 +166,79 @@ describe("handoff exchange with RefRef", () => {
     window.history.replaceState({}, "", "/signup?refref_handoff=newer#form");
     resolveFirst(handled("hdl_first"));
     await pending;
-    // The second exchange presents the handle that the first one stored.
+    // Automatic capture still links the arrivals, without publishing a stale handle.
     expect(sent(fetcher)).toEqual([
       { handoffToken: "signed-token" },
       { handoffToken: "newer", handle: "hdl_first" },
     ]);
+    expect(cookieWrites).toEqual([expect.stringMatching(/^refref_handle=hdl_newer;/)]);
     expect(window.location.href).toMatch(/\/signup#form$/);
+  });
+
+  it("only starts a consent-gated capture with a live grant and ignores withdrawal during JSON decoding", async () => {
+    document.cookie = "merchant=private; Path=/";
+    cookieWrites = [];
+    const body = Promise.withResolvers<unknown>();
+    const fetcher = vi.fn<Fetch>().mockResolvedValue({ ...answer(200), json: () => body.promise });
+    vi.stubGlobal("fetch", fetcher);
+    const api = await load({ refrefConsent: "false" });
+    void api.capture();
+    expect(fetcher).not.toHaveBeenCalled();
+    const grant = new AbortController();
+    const pending = api.capture(grant.signal);
+    expect(api.capture(grant.signal)).toBe(pending);
+    await Promise.resolve();
+    grant.abort();
+    body.resolve({ handle: "hdl_late" });
+    await pending;
+    await api.capture(grant.signal);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(cookieWrites).toEqual([]);
+    expect(document.cookie).toBe("merchant=private");
+    expect(window.location.search).toBe("?refref_handoff=signed-token&keep=1");
+  });
+
+  it("does not apply one grant to a later SPA handoff while awaiting a lock or response", async () => {
+    const lock = Promise.withResolvers<void>();
+    vi.stubGlobal("navigator", {
+      locks: { request: (_name: string, work: () => Promise<void>) => lock.promise.then(work) },
+    });
+    const first = Promise.withResolvers<CaptureResponse>();
+    const fetcher = vi.fn<Fetch>().mockReturnValueOnce(first.promise).mockResolvedValue(handled("hdl_new"));
+    vi.stubGlobal("fetch", fetcher);
+    const api = await load({ refrefConsent: "false" });
+    const waiting = api.capture(new AbortController().signal);
+    window.history.replaceState({}, "", "/?refref_handoff=another");
+    lock.resolve();
+    await Promise.resolve();
+    expect(fetcher).not.toHaveBeenCalled();
+    await waiting;
+
+    const pending = api.capture(new AbortController().signal);
+    await Promise.resolve();
+    window.history.replaceState({}, "", "/?refref_handoff=next#keep");
+    first.resolve(handled("hdl_old"));
+    await pending;
+    expect(sent(fetcher)).toEqual([{ handoffToken: "another" }]);
+    expect(cookieWrites).toEqual([]);
+    expect(window.location.href).toMatch(/\/\?refref_handoff=next#keep$/);
+  });
+
+  it("ignores superseded responses even when the same handoff is retried and resolves out of order", async () => {
+    const old = Promise.withResolvers<CaptureResponse>();
+    const fetcher = vi.fn<Fetch>().mockReturnValueOnce(old.promise).mockResolvedValue(handled("hdl_current"));
+    vi.stubGlobal("fetch", fetcher);
+    vi.stubGlobal("navigator", {});
+    const api = await load({ refrefConsent: "false" });
+    const first = api.capture(new AbortController().signal);
+    const latest = api.capture(new AbortController().signal);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await latest;
+    window.history.replaceState({}, "", "/?refref_handoff=signed-token&keep=2");
+    old.resolve(handled("hdl_stale"));
+    await first;
+    expect(cookieWrites).toEqual([expect.stringMatching(/^refref_handle=hdl_current;/)]);
+    expect(window.location.search).toBe("?refref_handoff=signed-token&keep=2");
   });
   it.each([
     ["a server error", () => Promise.resolve(answer(503))],

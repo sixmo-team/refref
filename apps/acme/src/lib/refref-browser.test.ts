@@ -32,6 +32,70 @@ it("loads attribution only for an accepted handoff and still allows signup on a 
   expect(script.remove).toHaveBeenCalledOnce();
 });
 
+it("shares an accepted handoff and cancels its exchange on the original script-loading deadline", async () => {
+  vi.useFakeTimers();
+  const location = new URL("http://localhost:3003/signup?refref_handoff=valid");
+  const script = { dataset: {}, onload: () => {}, remove: vi.fn() };
+  const page = { location, RefRefAttribution: undefined as { capture(signal: AbortSignal): Promise<void> } | undefined };
+  vi.stubGlobal("window", page);
+  const append = vi.fn();
+  vi.stubGlobal("document", { cookie: "", createElement: () => script, head: { append } });
+  const first = captureSignup(true);
+  await vi.advanceTimersByTimeAsync(2900);
+  const duplicate = captureSignup(true);
+  const capture = vi.fn<(signal: AbortSignal) => Promise<void>>().mockReturnValue(new Promise<void>(() => {}));
+  page.RefRefAttribution = { capture };
+  script.onload();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(append).toHaveBeenCalledOnce();
+  expect(await first).toBe(false);
+  expect(await duplicate).toBe(false);
+  expect(capture).toHaveBeenCalledOnce();
+  expect(capture.mock.calls[0]![0].aborted).toBe(true);
+  expect(location.search).toBe("?refref_handoff=valid");
+});
+
+it.each(["timeout", "refusal", "navigation"])("never starts capture from a script loaded after %s", async (reason) => {
+  vi.useFakeTimers();
+  const location = new URL("http://localhost:3003/signup?refref_handoff=old");
+  const history = { replaceState: (_state: unknown, _title: string, url: URL) => { location.href = url.href; } };
+  const script = { dataset: {}, onload: () => {}, remove: vi.fn() };
+  const page = { location, history, RefRefAttribution: undefined as { capture(): Promise<void> } | undefined };
+  vi.stubGlobal("window", page);
+  vi.stubGlobal("document", { cookie: "", createElement: () => script, head: { append: vi.fn() } });
+  const pending = captureSignup(true);
+  if (reason === "timeout") await vi.advanceTimersByTimeAsync(3000);
+  if (reason === "refusal") await captureSignup(false);
+  location.search = `?refref_handoff=${reason === "navigation" ? "new" : "old"}`;
+  const capture = vi.fn(async () => { location.search = ""; });
+  page.RefRefAttribution = { capture };
+  script.onload();
+  expect(await pending).toBe(false);
+  expect(capture).not.toHaveBeenCalled();
+  expect(script.dataset).toMatchObject({ refrefConsent: "false" });
+});
+
+it("invalidates an outstanding grant before refusal or a different handoff can finish", async () => {
+  const location = new URL("http://localhost:3003/signup?refref_handoff=old");
+  const history = { replaceState: (_state: unknown, _title: string, url: URL) => { location.href = url.href; } };
+  const capture = vi.fn<(signal: AbortSignal) => Promise<void>>().mockReturnValue(new Promise<void>(() => {}));
+  vi.stubGlobal("window", { location, history, RefRefAttribution: { capture } });
+  vi.stubGlobal("document", { cookie: "" });
+  const old = captureSignup(true);
+  location.search = "?refref_handoff=new&keep=1";
+  const current = captureSignup(true);
+  const wait = captureSettled();
+  expect(capture).toHaveBeenCalledTimes(2);
+  expect(capture.mock.calls[0]![0].aborted).toBe(true);
+  expect(capture.mock.calls[1]![0].aborted).toBe(false);
+  expect(await captureSignup(false)).toBe(false);
+  expect(capture.mock.calls[1]![0].aborted).toBe(true);
+  expect(location.search).toBe("?keep=1");
+  expect(await old).toBe(false);
+  expect(await current).toBe(false);
+  expect(await wait).toBe(false);
+});
+
 it("waits for the landing script's capture", async () => {
   let release!: () => void;
   vi.stubGlobal("window", {
