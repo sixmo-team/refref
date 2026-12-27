@@ -72,6 +72,8 @@ it("rejects disabled native and partner triggers and crossed journals in a migra
   await sql`ALTER TABLE partner.console_admission ALTER COLUMN enabled SET NOT NULL`;
   await sql`UPDATE drizzle.partner_migrations SET hash=(SELECT hash FROM drizzle.__drizzle_migrations WHERE id=1) WHERE id=1`;
   await expect(cluster.migrateDatabase("drift")).rejects.toThrow(/lineage/);
+  expect(await sql`SELECT p.hash=n.hash AS crossed FROM drizzle.partner_migrations p
+    JOIN drizzle.__drizzle_migrations n USING(id) WHERE p.id=1`).toEqual([{ crossed: true }]);
 });
 
 it("reserves already issued native spellings when adding the partner chain", async () => {

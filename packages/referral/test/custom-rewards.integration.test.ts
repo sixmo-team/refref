@@ -916,10 +916,10 @@ describe("fulfillment", () => {
       fulfillment: { externalReference: "bank-transfer-1", actor: "api" },
       delivery: { method: "manual", status: "fulfilled", reason: null },
     });
-    // A paid cash Reward is never revoked.
-    await voidOf(f, cash.id);
+    const voided = await voidOf(f, cash.id);
     expect(await publicOf(f, cash.id)).toMatchObject({
-      fulfillmentStatus: "fulfilled",
+      fulfillmentStatus: "fulfilled", fulfillment: { externalReference: "bank-transfer-1" },
+      void: { id: voided.voidId }, money: { amountMinor: "500", netAmountMinor: "0" },
     });
     expect(await outcome(revokeReward(f.principal, body))).toEqual({
       ok: false,
@@ -1442,6 +1442,11 @@ describe("webhooks", () => {
       .from(schema.webhookDelivery)
       .where(eq(schema.webhookDelivery.projectId, f.projectId));
     expect(delivery).toMatchObject({ state: "succeeded", attemptCount: 2 });
+    const [reward] = await rewardsOf(f);
+    expect(await publicOf(f, reward!.id)).toMatchObject({
+      fulfillmentStatus: "pending",
+      fulfillment: null,
+    });
     const byDelivery = { projectId: f.projectId, deliveryId: delivery!.id };
     const attempts = await accepted(
       listWebhookAttempts(f.principal, byDelivery),

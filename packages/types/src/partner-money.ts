@@ -10,7 +10,8 @@ export type BuyerDiscount =
   | { kind: "fixed"; amountMinor: number; minPurchaseAmountMinor: number | null }
   | { kind: "percent"; percentDecimal: string; minPurchaseAmountMinor: number | null };
 
-function checkedMinor(value: number) {
+export function checkedMinor(value: number | bigint): number {
+  if (typeof value === "bigint") value = Number(value);
   if (!Number.isSafeInteger(value) || value < 0)
     throw new RangeError("Expected a non-negative safe integer in minor units");
   return value;
@@ -19,6 +20,12 @@ function checkedMinor(value: number) {
 export function decimalToMinor(value: string): number {
   if (!partnerRewardPattern.test(value)) throw new RangeError("Invalid native reward amount");
   return Number(majorToMinor(value, 2));
+}
+
+export function minorToDecimal(value: number): string {
+  const minor = checkedMinor(value);
+  if (minor > MAX_REWARD_MINOR) throw new RangeError("Native reward exceeds the native limit");
+  return `${Math.floor(minor / 100)}.${String(minor % 100).padStart(2, "0")}`;
 }
 
 /** A six-place percentage is a fraction of 100,000,000, not a basis-point rate. */

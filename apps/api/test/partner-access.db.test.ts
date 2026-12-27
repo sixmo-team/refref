@@ -137,3 +137,15 @@ it("shares the 120/minute counter across both authorities and replicas, but not 
   expect(unavailable.statusCode).toBe(503);
   expect(unavailable.json()).toEqual({ error: "Service Unavailable", message: "API key verification unavailable" });
 });
+
+it("an explicitly limited merchant key stops at two uses across replicas and aliases", async () => {
+  const { key, id } = await issue();
+  await db.update(schema.apikey).set({ rateLimitEnabled: true, rateLimitMax: 2, rateLimitTimeWindow: 60_000 })
+    .where(eq(schema.apikey.id, id));
+  expect((await read(key)).statusCode).toBe(200);
+  expect((await read(key, second, direct)).statusCode).toBe(200);
+  const denied = await read(key);
+  expect(denied.statusCode).toBe(429);
+  expect(Number(denied.headers["retry-after"])).toBeGreaterThan(0);
+  expect((await read((await issue()).key)).statusCode).toBe(200);
+});

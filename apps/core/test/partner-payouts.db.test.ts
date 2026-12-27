@@ -4,7 +4,7 @@ import { adjustPartnerPurchase, partnerOffer } from "@refref/referral";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
 import { createTenantWorld, migratedDatabase } from "../../../packages/coredb/test/tenant-world.js";
@@ -57,9 +57,30 @@ it("payoutVisibility: one invoice, two rules, private recipient, exact adjusted 
   const proof = f.settle(reservationId, "1000");
   const sale = await run(partnerOffer(f.key, "settle", proof));
   const reward = sale.purchase!.rewards[0]!;
+  expect((await read("wallet")).json().balances).toContainEqual(expect.objectContaining({
+    currency: "RUB", eligibleMinor: "0", availableMinor: "0",
+  }));
+  expect((await read("wallet", { ...owner, "x-refref-user": operator["x-refref-user"] })).statusCode).toBe(403);
+  expect((await app.inject({ url: `${root}/projects/${world.p3.projectId}/wallet`, headers: operator })).statusCode).toBe(404);
+  const ownDecision = await app.inject({ ...consoleRequest("partner.commissionDecision", { workspaceId, projectId },
+    { id: reward.id, status: "approved" }), headers: owner });
+  expect(ownDecision.statusCode).toBe(404);
   const decision = await app.inject({ ...consoleRequest("partner.commissionDecision", { workspaceId, projectId },
     { id: reward.id, status: "approved" }), headers: operator });
   expect(decision.statusCode).toBe(200);
+  const historical = { projectId, programId: "legacy", participantId: reward.participantId,
+    initialStatus: "approved", type: "cash", currency: "RUB" };
+  await db.insert(p.program).values({ id: historical.programId, projectId, name: "Old terms",
+    templateId: "double-sided", status: "active", mode: "classic" });
+  await db.insert(p.commission).values([
+    { ...historical, id: "paid", amountMinor: 500n, initialStatus: "disbursed", disbursedAt: new Date() },
+    { ...historical, id: "discount", amountMinor: 900n, type: "discount" },
+    { ...historical, id: "dollars", amountMinor: 200n, currency: "USD" },
+  ]);
+  expect((await read("wallet")).json().balances).toEqual(expect.arrayContaining([
+    expect.objectContaining({ currency: "RUB", availableMinor: "100" }),
+    expect.objectContaining({ currency: "USD", availableMinor: "200" }),
+  ]));
   expect(await run(adjustPartnerPurchase(f.adjuster, f.debit))).toMatchObject({ state: "applied" });
   const zero = await run(partnerOffer(f.key, "reserve", { ...f.request, codeId: empty.json().codeId, checkoutId: "zero" }));
   await run(partnerOffer(f.key, "bind", f.bind(zero.reservationId, "0", "free")));
@@ -73,7 +94,10 @@ it("payoutVisibility: one invoice, two rules, private recipient, exact adjusted 
       paidAmountMinor: "1000", adjustedPaidMinor: "-300", netPaidMinor: "700", adjustedMinor: "-45", netMinor: "105",
       approvedMinor: "70", pendingMinor: "35", rejectedMinor: "0", disbursedMinor: "0" }] }),
   ]));
-  const ledger = await read("commissions?status=approved&currency=RUB");
+  expect((await read("commissions?status=approved&currency=RUB")).json()).toMatchObject({
+    items: [{ id: "discount", originalMinor: "900" }, { id: reward.id, netMinor: "70" }], nextCursor: null,
+  });
+  const ledger = await read(`commissions?status=approved&currency=RUB&programId=${programId}`);
   expect(ledger.json()).toMatchObject({ items: [{ id: reward.id, originalMinor: "100", adjustedMinor: "-30", netMinor: "70" }], nextCursor: null });
   expect(ledger.body).not.toMatch(/customerExternalId|evidence|metadata|participantId/i);
   expect((await read("commissions?participantId=not-mine")).statusCode).toBe(400);
@@ -84,13 +108,21 @@ it("payoutVisibility: one invoice, two rules, private recipient, exact adjusted 
     expect((await read(path, other)).statusCode).toBe(404);
     expect((await read(path, operator)).statusCode).toBe(404);
   }
-  expect((await request(body, other)).statusCode).toBe(404);
+  const denied = await request(body, other);
+  expect(denied.statusCode).toBe(404);
+  expect(denied.body).not.toMatch(/availableMinor|eligibleMinor|reservedMinor/);
   expect((await request({ ...body, participantId: reward.participantId })).statusCode).toBe(400);
   expect((await request(body, { ...owner, cookie: other.cookie })).statusCode).toBe(403);
   const first = await request(body);
   expect(first.statusCode).toBe(200);
   expect((await request(body)).json()).toEqual(first.json());
   expect((await request({ ...body, currency: "USD" })).statusCode).toBe(409);
+  expect((await request({ ...body, amountMinor: "11" })).statusCode).toBe(409);
+  vi.stubEnv("PAYOUT_MANUAL_EXECUTION_NAMESPACE", "");
+  try {
+    expect((await app.inject({ ...consoleRequest("partner.payoutClaim", { workspaceId, projectId },
+      { id: first.json().id }), headers: operator })).statusCode).toBe(503);
+  } finally { vi.unstubAllEnvs(); }
   expect((await request({ ...body, recipient: { ...recipient, name: "Changed" } })).statusCode).toBe(409);
   const wallet = await read("wallet");
   expect(wallet.json()).toMatchObject({ balances: expect.arrayContaining([expect.objectContaining({ currency: "RUB",
@@ -124,6 +156,40 @@ it("payoutVisibility: one invoice, two rules, private recipient, exact adjusted 
   expect((await read("commissions", other)).json()).toEqual({ items: [], nextCursor: null });
   expect((await read("wallet?editRecipient=true", other)).json().recipient).toBeNull();
   expect((await read(`payouts?cursor=${cursor}`, other)).statusCode).toBe(400);
+  const userId = other["x-refref-user"];
+  const [partner] = await db.select().from(p.owner).where(eq(p.owner.userId, userId));
+  await db.insert(p.commission).values({ ...historical, participantId: partner!.participantId,
+    id: "independent", currency: "USD", amountMinor: 325n });
+  const unrelated = world.p1;
+  await db.insert(schema.workspaceMember).values({ workspaceId: unrelated.workspaceId, userId, role: "admin" });
+  await db.update(schema.session).set({ activeOrganizationId: unrelated.workspaceId }).where(eq(schema.session.userId, userId));
+  const secrets = consoleRequest("projectSecrets.get", unrelated);
+  expect((await app.inject({ ...secrets, headers: other })).statusCode).toBe(200);
+  expect((await read("wallet", other)).json().balances).toContainEqual(expect.objectContaining({ currency: "USD", availableMinor: "325" }));
+  const foreignQueue = await app.inject({ ...consoleRequest("partner.payouts", { workspaceId: unrelated.workspaceId, projectId }), headers: other });
+  expect(foreignQueue.statusCode).toBe(404);
+  expect(foreignQueue.body).not.toContain(first.json().id);
+  await db.delete(schema.workspaceMember).where(and(eq(schema.workspaceMember.workspaceId, unrelated.workspaceId),
+    eq(schema.workspaceMember.userId, userId)));
+  const stale = await app.inject({ url: "/api/auth/get-session", headers: other });
+  expect(stale.json().session.activeOrganizationId).toBe(unrelated.workspaceId);
+  expect((await app.inject({ url: `${root}/memberships`, headers: other })).json()).toMatchObject([{ projectId }]);
+  expect((await read("wallet", other)).json().balances).toContainEqual(expect.objectContaining({
+    currency: "USD", eligibleMinor: "325", availableMinor: "325",
+  }));
+  const own = await request({ ...body, currency: "USD", amountMinor: "125", idempotencyKey: "independent" }, other);
+  expect(own.statusCode).toBe(200);
+  expect(own.json()).toMatchObject({ participantId: partner!.participantId, amountMinor: "125", status: "requested" });
+  expect((await read("payouts", other)).json()).toEqual({ items: [own.json()], nextCursor: null });
+  expect((await read("wallet", other)).json().balances).toContainEqual(expect.objectContaining({
+    currency: "USD", reservedMinor: "125", availableMinor: "200",
+  }));
+  for (const route of [consoleRequest("program.getAll", unrelated), secrets]) {
+    const rejected = await app.inject({ ...route, headers: other });
+    expect(rejected.statusCode).toBe(404);
+    expect(rejected.body).not.toContain(unrelated.clientSecret);
+  }
+  expect((await app.inject({ url: `${root}/projects/${unrelated.projectId}/wallet`, headers: other })).statusCode).toBe(404);
   const member = and(eq(schema.workspaceMember.workspaceId, workspaceId), eq(schema.workspaceMember.userId, operator["x-refref-user"]));
   await db.update(schema.workspaceMember).set({ role: "member" }).where(member);
   expect((await list()).statusCode).toBe(403);

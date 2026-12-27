@@ -820,6 +820,7 @@ describe("Workspace and Project isolation of shared services", () => {
         // catalogs and foreign Project/Workspace IDs below.
         referral.requirePartnerScope,
         // Authorization keys: core/partner-keys and api/partner-access.
+        referral.partnerKeyMember,
         referral.canIssuePartnerKey,
         referral.readPartnerProgram,
         // Transaction-level membership and code ownership: partner-membership,

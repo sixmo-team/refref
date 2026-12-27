@@ -1,13 +1,14 @@
 import { partnerOfferContracts } from "@refref/api-contracts/v1";
 import { authConfigFromEnv, getAuth } from "@refref/auth";
-import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
+import { consumeRequestLimit, partnerSchema as p, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
-import { enrollPartnerReferrer } from "@refref/referral";
+import { enrollPartnerReferrer, runTransaction } from "@refref/referral";
 import { apiKeyPresetPermissions, apiKeyStatements, partnerKeyStatements, type PartnerGrant } from "@refref/types";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
 import type { FastifyInstance, InjectOptions } from "fastify";
+import { SignJWT } from "jose";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { parse } from "yaml";
 import { z } from "zod";
@@ -17,7 +18,6 @@ import { createTenantWorld, migratedDatabase, tenantWorldStart, type TenantWorld
 import { createApprovedFixture } from "../../../packages/referral/test/partner-program-fixture.js";
 import { buildApp } from "../src/app.js";
 import { silentProductionEnv } from "./utils/env.js";
-
 const direct = "classic-api.example.test:4310", partner = "partner.example.test:4310", native = "localhost:3001";
 const env = { ...silentProductionEnv, PARTNER_ORIGIN: `https://${partner}`, CLASSIC_API_ORIGIN: `https://${direct}`,
   CLASSIC_REFER_ORIGIN: "https://classic-refer.example.test:4310" };
@@ -212,6 +212,8 @@ it("wireProfiles: only native plural intake accepts custom_joined, once per sour
   const retry = await post(native, "track/events", otherApi, body);
   expect(retry.statusCode).toBe(200);
   expect(retry.json().eventId).toBe(first.json().eventId);
+  expect((await post(native, "track/events", otherApi, { ...body, type: "signup" })).statusCode).toBe(409);
+  expect((await post(native, "track/purchase", otherApi, order("custom-buyer", "u-old"))).statusCode).toBe(404);
   expect(await db.select().from(schema.event).where(eq(schema.event.sourceEventId, body.sourceEventId)))
     .toMatchObject([{ id: first.json().eventId, type: body.type, projectId }]);
 });
@@ -382,3 +384,102 @@ it("openapiByOrigin: a disconnected database exposes only the public 503 check",
     await client.end({ timeout: 1 });
   }
 });
+
+it.each([direct, partner])("wireProfiles: %s refuses missing, invalid and swapped credentials before parsing or enrollment", async host => {
+  const { projectId: productId, programId, clientSecret } = world.p1;
+  const before = await writes();
+  const missing = await app.inject({ method: "POST", url: "/tracking/v1/widget/init", headers: { host }, payload: { productId } });
+  const jwt = await new SignJWT({ productId, sub: "server-cannot-enroll" }).setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(clientSecret));
+  const widget = (credentials: Record<string, string>) => app.inject({ method: "POST", url: "/tracking/v1/widget/init",
+    headers: { host, ...credentials }, payload: { productId, refcode: owner.code } });
+  for (const response of [missing, await widget({ "x-api-key": classic }), await widget({ authorization: "Bearer invalid" })]) {
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toMatchObject({ error: "Unauthorized" });
+  }
+  expect(missing.json().message).toContain("authorization header");
+  const body = signup("no-credential", owner.code);
+  for (const response of [await app.inject({ url: "/tracking/v1/programs/" + programId, headers: { host } }),
+    ...await Promise.all([{}, { authorization: "Bearer " + jwt }].map(headers => app.inject({
+      method: "POST", url: "/tracking/v1/track/signup", headers: { host, ...headers }, payload: body,
+    })))]) {
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual({ error: "Unauthorized", message: "API key required. Provide X-Api-Key header." });
+  }
+  for (const path of ["track/signup", "track/purchase", ...(host === partner ? ["referrals/resolve"] : [])]) {
+    for (const payload of ["{", {}, body]) {
+      const denied = await post(host, path, "invalid-private-credential", payload);
+      expect(denied.statusCode).toBe(401);
+      expect(denied.json()).toEqual({ error: "Unauthorized", message: "Invalid API key" });
+    }
+  }
+  expect(await writes()).toEqual(before);
+});
+
+it("the direct signup links contact and owner to a single referral reused by the major order", async () => {
+  const { projectId: productId, programId } = world.p1;
+  const userId = "referral-customer", name = "New User", email = "newuser@example.test";
+  await db.insert(p.rule).values({ id: "purchase-percent", projectId: productId, programId, name: "Order credit",
+    origin: "custom", priority: 1, type: "legacy_bonus", isActive: true, config: { schemaVersion: 1,
+      trigger: { event: "purchase" }, participantType: "referrer",
+      reward: { type: "cash", unit: "percent", amount: 100, currency: "USD" } } });
+  const foreign = await post(partner, "track/signup", sandbox, { ...signup(userId, foreignCode), productId: world.p1.sandboxProjectId });
+  expect(foreign.statusCode).toBe(200);
+  const foreignEvent = await event(foreign.json().eventId);
+  expect(foreignEvent.referralId).toEqual(expect.any(String));
+  const joined = await post(direct, "track/signup", classic, { timestamp, productId, programId,
+    payload: { userId, name, email, refcode: owner.code } });
+  expect(joined.statusCode).toBe(200);
+  const buyer = await event(joined.json().eventId);
+  expect(await db.select().from(schema.participant).where(eq(schema.participant.id, buyer.participantId!)))
+    .toMatchObject([{ externalId: userId, name, email }]);
+  const orderId = "order_789", productIds = ["prod_1", "prod_2"];
+  const payload = { userId, orderId, productIds, currency: "USD", orderAmount: 150.5 };
+  const before = await writes();
+  const negative = await post(direct, "track/purchase", classic, { timestamp, productId, programId,
+    payload: { ...payload, orderAmount: -50 } });
+  expect(negative.statusCode).toBe(400);
+  expect(await writes()).toEqual(before);
+  const accepted = await post(direct, "track/purchase", classic, { timestamp, productId, programId, payload });
+  expect(accepted.statusCode).toBe(200);
+  const sale = await event(accepted.json().eventId);
+  expect(sale).toMatchObject({ participantId: buyer.participantId, referralId: buyer.referralId, programId, businessKey: orderId,
+    metadata: { orderAmount: 150.5, orderId, productIds, customData: { currency: "USD", userId } } });
+  const referrals = await db.select().from(p.referral).where(eq(p.referral.externalId, userId));
+  expect(referrals).toHaveLength(2);
+  expect(referrals).toContainEqual(expect.objectContaining({ id: foreignEvent.referralId, projectId: world.p1.sandboxProjectId }));
+  expect(referrals).toContainEqual(expect.objectContaining({ id: buyer.referralId, projectId: productId,
+    referrerId: owner.participantId, appliedCode: owner.code, programId, name, email }));
+  expect(await db.select().from(p.commission).where(eq(p.commission.eventId, sale.id)))
+    .toMatchObject([{ participantId: owner.participantId, currency: "USD", amountMinor: 15050n }]);
+});
+
+it("classic writes reject foreign products and programs even without a referral code", async () => {
+  const { projectId: productId } = world.p1;
+  const before = await writes();
+  for (const host of [direct, partner]) {
+    for (const product of [productId, world.p1.sandboxProjectId]) {
+      const scope = { productId: product, programId: "sandbox-program" };
+      expect((await post(host, "track/signup", classic, { ...signup("foreign-scope"), ...scope })).statusCode).toBe(403);
+      expect((await post(host, "track/purchase", classic, { ...order("foreign-scope", "invalid"), ...scope })).statusCode).toBe(403);
+    }
+  }
+  expect(await writes()).toEqual(before);
+});
+
+it("rolls back a PostgreSQL deadlock victim before retrying the complete pair of counters", async () => {
+  const left = "deadlock:left", right = "deadlock:right";
+  const a = Promise.withResolvers<void>(), b = Promise.withResolvers<void>();
+  let attempts = 0;
+  const claim = (first: string, last: string, ready: typeof a, other: typeof a) => runTransaction(db, async tx => {
+    attempts++;
+    await consumeRequestLimit(tx, first, 60_000);
+    ready.resolve();
+    await other.promise;
+    await consumeRequestLimit(tx, last, 60_000);
+  });
+  await Promise.all([claim(left, right, a, b), claim(right, left, b, a)]);
+  expect(attempts).toBe(3);
+  for (const key of [left, right])
+    expect(await db.select().from(schema.requestLimit).where(eq(schema.requestLimit.key, key))).toMatchObject([{ count: 2 }]);
+}, 15_000);

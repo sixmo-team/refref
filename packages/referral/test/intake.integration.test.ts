@@ -632,6 +632,10 @@ describe("open event types", () => {
     // converges on retry.
     expect(accepted1.processingReason).toBe("awaiting_attribution");
     expect(await accepted(intakeEvent(f.principal, review))).toEqual(accepted1);
+    await rejected(intakeEvent(f.principal, { ...review, occurredAt: earlier }), "facts_conflict");
+    await rejected(intakeEvent(f.principal, { ...review, sourceEventId: "review:2" }), "conflict");
+    expect(await accepted(intakeEvent(f.principal, review))).toEqual(accepted1);
+    expect(await sql`SELECT id FROM event WHERE project_id = ${f.projectId}`).toEqual([{ id: accepted1.eventId }]);
     expect(
       await sql`SELECT id FROM acquisition WHERE project_id = ${f.projectId}`,
     ).toHaveLength(0);

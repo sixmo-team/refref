@@ -42,6 +42,7 @@ it("adjustmentGrant: one source operation is immutable and only a dedicated key 
   expect((await post("adjust", { ...f.debit, amountMinor: "0" })).statusCode).toBe(400);
   expect((await post("adjust", { ...f.debit, sourceNamespaceId: "bypass" })).statusCode).toBe(400);
   expect((await post("adjust", { ...f.debit, productId: "other" })).statusCode).toBe(403);
+  expect((await post("adjust", { ...f.debit, programId: "other" })).statusCode).toBe(403);
   const pending = await post("adjust", f.debit);
   expect(pending.statusCode).toBe(200);
   expect(pending.json()).toMatchObject({ duplicate: false, state: "pending" });

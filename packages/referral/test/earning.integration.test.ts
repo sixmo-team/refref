@@ -1495,6 +1495,15 @@ describe("canonical reward earning", () => {
       outcome: "unattributed",
       reason: "self_touch_excluded",
     });
+    const replay = await accepted(intakeEvent(f.principal, {
+      type: "signup", projectId: f.projectId, sourceEventId: "signup:referee",
+      participant: referee, occurredAt: date("2024-01-02").toISOString(),
+    }));
+    expect(replay.eventId).toBe(f.signupEventId);
+    await attribute(f);
+    await drain(f);
+    expect(await db.select().from(schema.conversionAttribution)
+      .where(eq(schema.conversionAttribution.eventId, replay.eventId))).toEqual([attribution]);
     expect(await evaluations(f)).toHaveLength(0);
     expect(await rewards(f)).toHaveLength(0);
     expect(await allowances(f)).toHaveLength(0);
@@ -1999,4 +2008,56 @@ describe("paid history proofs", () => {
     });
     expect(await rewards(f)).toHaveLength(1);
   });
+});
+
+it("subscription lifecycle facts cannot earn by themselves or change the sole invoice award on replay", async () => {
+  const f = await fixture();
+  await rule(f, { terms: { durationMode: "lifetime" } });
+  const contract = { projectId: f.projectId, participant: referee, externalSubscriptionId: "contract" };
+  await accepted(intakeSubscriptionFact(f.principal, { ...contract, kind: "subscription.started",
+    commencementPhase: "active", occurredAt: date("2024-01-05").toISOString() }));
+  for (const [kind, day] of [["subscription.paused", "06"], ["subscription.resumed", "07"],
+    ["subscription.cancelled", "08"]] as const) {
+    const input = { ...contract, kind, occurredAt: date(`2024-01-${day}`).toISOString(), sourceFactId: `${kind}:contract` };
+    const acceptedFact = await accepted(intakeSubscriptionFact(f.principal, input));
+    await attribute(f);
+    await drain(f);
+    expect(await accepted(intakeSubscriptionFact(f.principal, input))).toEqual({ ...acceptedFact, processingState: "complete" });
+    expect(await evaluations(f)).toEqual([]);
+    expect(await rewards(f)).toEqual([]);
+  }
+  const invoice = () => paid(f, "final", date("2024-01-10"), { subscription: "contract" });
+  const first = await invoice();
+  await history(f, [first], date("2024-01-10"));
+  await drain(f);
+  const original = await rewards(f);
+  expect(original).toMatchObject([{ beneficiaryParticipantId: f.referrerParticipantId }]);
+  expect(await invoice()).toEqual(first);
+  await drain(f);
+  expect(await evaluations(f)).toMatchObject([{ eventId: first.eventId }]);
+  expect(await rewards(f)).toEqual(original);
+});
+
+it("replays a purchase through pause and at an exact end boundary without paying twice or reopening earning", async () => {
+  const f = await fixture();
+  await rule(f, { terms: { ...percentage, durationMode: "lifetime" } });
+  const before = () => paid(f, "before", date("2024-01-10"));
+  const atEnd = () => paid(f, "cutoff", date("2024-01-20"));
+  const first = await before();
+  await history(f, [first], date("2024-01-10"));
+  await drain(f);
+  const original = await rewards(f);
+  expect(original).toMatchObject([{ amountMinor: 1000n }]);
+  await db.update(schema.program).set({ status: "paused" }).where(eq(schema.program.id, f.programId));
+  expect(await before()).toEqual(first);
+  await drain(f);
+  expect(await rewards(f)).toEqual(original);
+  await db.update(schema.program).set({ status: "ended", endDate: date("2024-01-20") }).where(eq(schema.program.id, f.programId));
+  const excluded = await atEnd();
+  await drain(f);
+  expect(await atEnd()).toEqual(excluded);
+  expect(await before()).toEqual(first);
+  await drain(f);
+  expect(await rewards(f)).toEqual(original);
+  expect(await evaluations(f)).toMatchObject([{ eventId: first.eventId }]);
 });

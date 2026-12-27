@@ -108,8 +108,20 @@ it("firstDefinition: preserve imported IDs, scope custom triggers and reject for
   const order = await create({ ...input, eventType: "purchase", metadata: { schemaVersion: 1, orderId: "original" } });
   expect((await event(order)).definitionId).toBe("order");
   expect(await rewards(order)).toEqual([]);
-  const patch = { id: "frozen-code-start", status: "failed", reason: "Wrong mode" };
-  expect((await send("partner.eventStatus", patch, admin, other.projectId)).statusCode).toBe(403);
+  const frozen = "frozen-code-start";
+  const accepted = await event(frozen), posted = await rewards(frozen);
+  const purchases = await db.select().from(p.purchase).orderBy(p.purchase.id);
+  expect((await send("partner.eventCreate", {
+    eventType: "purchase", programId: other.programId, participantId: other.refereeParticipantId,
+    metadata: { schemaVersion: 1, orderId: "staff-bypass", orderAmount: 10 },
+  }, admin, other.projectId)).statusCode).toBe(403);
+  for (const status of ["pending", "failed", "processed"]) {
+    const patch = { id: frozen, status, reason: "Wrong mode" };
+    expect((await send("partner.eventStatus", patch, admin, other.projectId)).statusCode).toBe(403);
+  }
+  expect(await event(frozen)).toEqual(accepted);
+  expect(await rewards(frozen)).toEqual(posted);
+  expect(await db.select().from(p.purchase).orderBy(p.purchase.id)).toEqual(purchases);
   expect(await db.select().from(p.eventStatusHistory)).toEqual([]);
 });
 
@@ -156,6 +168,7 @@ it("classicOutcome: audited manual status changes never reissue or overwrite a p
   expect(before).toMatchObject([{ amountMinor: 1000n, metadata: { couponCode: expect.stringMatching(/^REF-[A-Z0-9]{6}$/) } }]);
   expect(before[0]!.metadata).not.toHaveProperty("minPurchaseAmount");
   const patch = { id, status: "processed", reason: "Reviewed" };
+  expect((await send("partner.eventStatus", { ...patch, status: "failed" }, member)).statusCode).toBe(403);
   expect((await send("partner.eventStatus", patch, member)).statusCode).toBe(403);
   expect((await send("partner.eventStatus", patch, admin, world.p1.projectId)).statusCode).toBe(404);
   expect((await send("partner.eventStatus", { ...patch, reason: "  " })).statusCode).toBe(400);
@@ -175,7 +188,35 @@ it("classicOutcome: audited manual status changes never reissue or overwrite a p
   expect(await Promise.all([create(input), create(input)])).toEqual([id, id]);
   for (const changes of [{ metadata: { ...metadata, reason: "Changed" } }, { participantId: world.p2.referrerParticipantId }])
     expect((await send("partner.eventCreate", { ...input, ...changes })).statusCode).toBe(409);
-  expect(await event(id)).toMatchObject({ status: "failed", statusRevision: 3, outcome: "processed", metadata });
+  expect((await send("partner.eventStatus", { ...patch, status: "failed" })).statusCode).toBe(409);
+  expect(await event(id)).toMatchObject({ id, projectId, status: "failed", statusRevision: 3, outcome: "processed", metadata });
   expect(await rewards(id)).toEqual(before);
   expect(await db.select().from(p.purchase)).toHaveLength(1);
+});
+
+it("accepts only a manual signup whose project, program, customer and referral agree", async () => {
+  const { db, world, projectId, participantId, admin, send, event } = await fixture("events_scope");
+  const { p1, p2 } = world;
+  for (const project of [p1, p2]) {
+    const { projectId, programId, referrerParticipantId: referrerId, refereeExternalId: externalId } = project;
+    await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+    await db.insert(p.program).values({ id: programId, projectId, mode: "classic", name: "Store", status: "active", templateId: "single-sided" });
+    await db.insert(p.referral).values({ id: `ref-${programId}`, projectId, programId, referrerId, externalId });
+  }
+  await db.insert(p.program).values({ id: "second", projectId, mode: "classic", name: "Second", status: "active", templateId: "double-sided" });
+  await db.insert(p.referral).values({ id: "second-ref", projectId, programId: "second",
+    referrerId: p2.referrerParticipantId, externalId: p2.refereeExternalId });
+  const input = { programId: p2.programId, participantId, referralId: `ref-${p2.programId}`, eventType: "signup" };
+  const submit = (changes = {}, target = projectId) => send("partner.eventCreate", { ...input, ...changes }, admin, target);
+  expect((await submit({}, p1.projectId)).statusCode).toBe(404);
+  expect((await submit({ programId: p1.programId })).statusCode).toBe(403);
+  expect((await submit({ participantId: p1.refereeParticipantId })).statusCode).toBe(404);
+  expect((await submit({ referralId: `ref-${p1.programId}` })).statusCode).toBe(404);
+  expect((await submit({ referralId: "second-ref" })).statusCode).toBe(403);
+  expect(await db.select().from(p.event)).toEqual([]);
+  expect(await db.select().from(p.eventDefinition)).toEqual([]);
+  const accepted = await submit();
+  expect(accepted.statusCode).toBe(200);
+  expect(await event(accepted.json().eventId)).toMatchObject({ projectId, programId: input.programId, participantId,
+    referralId: input.referralId, transport: "web", outcome: "processed" });
 });

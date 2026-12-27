@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { halfUp, majorToMinor, minorUnitsSchema } from "./referral-values";
 import {
   buyerDiscountMinor,
+  checkedMinor,
   decimalToMinor,
   legacyRewardMinor,
+  minorToDecimal,
   percentOfMinor,
   percentOfBigMinor,
 } from "./partner-money";
@@ -22,6 +24,11 @@ describe("offerMath", () => {
 describe("frozenBounds", () => {
   it("rounds only the final minor unit and keeps rates smaller than one bps", () => {
     expect(percentOfMinor(101, "50")).toBe(51);
+    expect(percentOfMinor(1, "50")).toBe(1);
+    expect(percentOfMinor(3, "50")).toBe(2);
+    expect(percentOfMinor(123_456_789, "0.000001")).toBe(1);
+    expect(() => percentOfMinor(100, "1e2")).toThrow();
+    expect(() => percentOfMinor(-125, "50")).toThrow();
     expect(percentOfMinor(101, "2.5")).toBe(3);
     expect(percentOfMinor(100_000_000, "0.000001")).toBe(1);
     expect(percentOfMinor(1, "0.000001")).toBe(0);
@@ -36,6 +43,15 @@ describe("frozenBounds", () => {
   it("enforces two decimal native cash without rounding or coercion", () => {
     expect(decimalToMinor("99999999.99")).toBe(9_999_999_999);
     expect(decimalToMinor("0.1")).toBe(10);
+    expect(minorToDecimal(101)).toBe("1.01");
+    expect(minorToDecimal(9_999_999_999)).toBe("99999999.99");
+    expect(() => minorToDecimal(10_000_000_000)).toThrow();
+    expect(() => minorToDecimal(-125)).toThrow();
+    expect(checkedMinor(101n)).toBe(101);
+    expect(() => checkedMinor(-125)).toThrow();
+    expect(() => checkedMinor(9_007_199_254_740_992n)).toThrow();
+    expect(() => decimalToMinor("100000000.00")).toThrow();
+    expect(() => decimalToMinor("-1.25")).toThrow();
     for (const amount of ["100000000", "0.001", "-1", "1.", "00.01", " 1", "1e1"])
       expect(() => decimalToMinor(amount)).toThrow();
   });
@@ -43,6 +59,8 @@ describe("frozenBounds", () => {
   it("applies the threshold before discounting and caps a fixed discount at the base", () => {
     const spec = { kind: "percent", percentDecimal: "50", minPurchaseAmountMinor: 101 } as const;
     expect(buyerDiscountMinor({ kind: "none" }, 101)).toBe(0);
+    expect(buyerDiscountMinor({ kind: "none" }, 100)).toBe(0);
+    expect(buyerDiscountMinor({ ...spec, minPurchaseAmountMinor: null }, 101)).toBe(51);
     expect(buyerDiscountMinor(spec, 100)).toBe(0);
     expect(buyerDiscountMinor(spec, 101)).toBe(51);
     expect(buyerDiscountMinor({ kind: "fixed", amountMinor: 102, minPurchaseAmountMinor: null }, 101)).toBe(101);
@@ -56,6 +74,7 @@ it("rounds signed classic ties away from zero without rounding a subcent base fi
   expect(legacyRewardMinor(50, 0.025)).toBe(1);
   expect(legacyRewardMinor(-50, 0.03)).toBe(-2);
   expect(legacyRewardMinor(1e-7, 5e6)).toBe(1);
+  expect(legacyRewardMinor(1e-7, 10)).toBe(0);
   expect(legacyRewardMinor(-1e-7)).toBe(0);
   expect(legacyRewardMinor(50, 0)).toBe(0);
   expect(legacyRewardMinor(-99_999_999.99)).toBe(-9_999_999_999);

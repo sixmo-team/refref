@@ -1,5 +1,5 @@
 export * from "./intake.js";
-export { requirePartnerScope } from "./partner/scope.js";
+export { partnerKeyMember, requirePartnerScope } from "./partner/scope.js";
 export {
   createPartnerProgram,
   getPartnerProgram,

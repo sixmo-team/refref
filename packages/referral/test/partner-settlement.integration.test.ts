@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { claimPayout, completePayout, requestPayout } from "../src/partner/payouts.js";
 import { commissionResult, decideCommission, disburseLegacy, wallet } from "../src/partner/settlement.js";
 import { lockProgramParticipant } from "../src/participants.js";
+import { ownerCommissions, ownerWallet } from "../src/partner/payout-views.js";
 import { hold, waitingFor } from "./helpers.js";
 import { settlementFixture } from "./partner-settlement-fixture.js";
 
@@ -91,4 +92,28 @@ it("rechecks ownership after the participant lock and never directly pays unappr
   const result = expect(pay("race")).rejects.toMatchObject({ code: "forbidden" });
   try { await expect.poll(() => waitingFor(db, pid)).toHaveLength(1); } finally { await gate.release(); }
   await result;
+});
+
+it.each(["pending_disbursal", "approved"])("retains signed USD debt and refuses withdrawal from %s history", async initialStatus => {
+  const { db, projectId, participantId, credit, actor, request, userId } = await settlementFixture();
+  const id = "signed";
+  await db.insert(p.commission).values({ ...credit, id, amountMinor: -125n, currency: "USD", initialStatus });
+  const debt = { eligibleMinor: -125n, availableMinor: -125n, reservedMinor: 0n, completedMinor: 0n };
+  const decide = (status: "pending_disbursal" | "approved" | "rejected") =>
+    db.transaction(tx => decideCommission(tx, actor, { projectId, id, status }));
+  for (const status of ["approved", "pending_disbursal", "approved", "rejected", "approved"] as const) {
+    await decide(status);
+    await decide(status);
+    const balance = status === "approved" ? debt : { ...debt, eligibleMinor: 0n, availableMinor: 0n };
+    expect(await db.transaction(tx => wallet(tx, projectId, participantId, "USD"))).toEqual(balance);
+    const portal = await db.transaction(tx => ownerWallet(tx, userId, { projectId }));
+    expect(portal.balances.find(row => row.currency === "USD")).toMatchObject(balance);
+    expect(await db.transaction(tx => ownerCommissions(tx, userId, { projectId }))).toMatchObject({
+      items: [{ id, status, currency: "USD", originalMinor: -125n, netMinor: -125n }], nextCursor: null,
+    });
+  }
+  expect(await db.$count(s.commissionDecision)).toBe(initialStatus === "approved" ? 4 : 5);
+  await expect(db.transaction(tx => requestPayout(tx, userId, { ...request, amountMinor: "1", currency: "USD" })))
+    .rejects.toMatchObject({ code: "conflict" });
+  expect(await db.select().from(s.payout)).toEqual([]);
 });

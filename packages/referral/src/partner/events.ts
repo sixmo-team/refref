@@ -169,12 +169,25 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
 }
 
 async function bindSignup(tx: Transaction, projectId: string, code: typeof p.code.$inferSelect,
-  externalId: string, name?: string, email?: string): Promise<Referral> {
+  externalId: string, name?: string, email?: string, existingBuyerId?: string): Promise<Referral> {
   // Code ownership is immutable. Recheck the mutable flag under R3 before binding.
   await lockCodeOwners(tx, projectId, [code.participantId]);
   const [locked] = await tx.select({ active: p.code.isActive }).from(p.code)
     .where(and(eq(p.code.projectId, projectId), eq(p.code.id, code.id))).for("share");
   if (!locked?.active) fail("forbidden", "Invalid referral code.");
+  // The buyer lock serializes retries. Only the binding repeats: signup
+  // has no caller event key, and a frozen order owns its own referral.
+  if (existingBuyerId) {
+    const { referral: r, event: e, eventDefinition: d } = p;
+    const [prior] = await tx.select({ id: r.id, externalId: r.externalId, programId: r.programId,
+      codeId: r.codeId, referrerId: r.referrerId }).from(r)
+      .innerJoin(e, and(eq(e.projectId, r.projectId), eq(e.referralId, r.id), eq(e.codeId, code.id)))
+      .innerJoin(d, eq(d.id, e.definitionId))
+      .where(and(eq(r.projectId, projectId), eq(r.externalId, externalId), eq(r.programId, code.programId),
+        eq(r.codeId, code.id), eq(e.participantId, existingBuyerId), eq(e.mode, "classic"), eq(d.type, "signup")))
+      .orderBy(r.createdAt, r.id).limit(1);
+    if (prior) return prior;
+  }
   const referral = { id: randomUUID(), externalId, programId: code.programId, codeId: code.id, referrerId: code.participantId };
   await tx.insert(p.referral).values({ ...referral, projectId, appliedCode: code.code, name, email });
   return referral;
@@ -215,7 +228,7 @@ async function signup(tx: Transaction, principal: Principal, policy: Policy, pro
     await tx.insert(p.identity).values({ projectId, participantId: participant.id, kind, externalId, origin: "classic" });
     if (name !== undefined || email !== undefined) await updateParticipantProfile(tx, projectId, participant.id, { name, email });
   }
-  const referrals = code ? [await bindSignup(tx, projectId, code, externalId, name, email)] : [];
+  const referrals = code ? [await bindSignup(tx, projectId, code, externalId, name, email, existing?.id)] : [];
   return record(tx, policy, { transport: "api", profile, eventType: "signup", timestamp: body.timestamp,
     programId: body.programId ?? (profile === "partner" ? referrals[0]?.programId : null) ?? null,
     participant, referrals, metadata: { schemaVersion: 1, source: "api" } });

@@ -146,6 +146,8 @@ describe("frozenBounds", () => {
     for (const currency of ["USD", "EUR", "GBP", "RUB"]) {
       const input = { ...resolution, currency, commission: withRule(withReward({ currency, amount: 0.000001 })) };
       expect(referralCodeResolutionSchema.parse(input)).toEqual(input);
+      const accepted = { ...snapshot, pricing: { ...pricing, currency }, commission: input.commission };
+      expect(referralSnapshotV1Schema.parse(accepted)).toEqual(accepted);
     }
     expect(referralCodeResolutionSchema.parse({
       ...resolution, commission: withRule(withReward({ unit: "fixed", amount: 99_999_999.99 })),
@@ -220,7 +222,8 @@ describe("frozenBounds", () => {
       { orderAmount: 0.5 }, { currency: "USD" }, { userId: "клиент" }, { orderId: "a".repeat(201) },
       { customer: { ...payload.customer, secret: true } }, { customer: { ...payload.customer, email: "invalid" } },
     ]) expect(minorPurchaseRequestSchema.safeParse({ ...purchase, payload: { ...payload, ...change } }).success).toBe(false);
-    for (const change of [{ extra: true }, { offerVersion: "a".repeat(63) }, { acceptedAt: "2026-01-03T00:00:00.0001Z" }, { acceptedAt: "invalid" }, { calculationVersion: 2 }])
+    for (const change of [{ extra: true }, { offerVersion: "a".repeat(63) }, { acceptedAt: "2026-01-03T00:00:00.0001Z" },
+      { acceptedAt: "invalid" }, { schemaVersion: 2 }, { calculationVersion: 2 }])
       expect(minorPurchaseRequestSchema.safeParse({ ...purchase, payload: { ...payload, referralSnapshot: { ...snapshot, ...change } } }).success).toBe(false);
     const metadata = { schemaVersion: 2, source: "api", orderId: "order", orderAmountMinor: 50, currency: "RUB", referralSnapshot: snapshot };
     expect(purchaseEventMetadataV2Schema.parse(metadata)).toEqual(metadata);

@@ -52,6 +52,9 @@ export async function post(tx: Transaction, event: PartnerEvent, expected: Posti
   const rows = await tx.select().from(p.commission).where(and(
     eq(p.commission.projectId, projectId), eq(p.commission.eventId, eventId),
   ));
+  // The caller cannot correct a missing historical payout by changing the order.
+  if (replay && event.mode === "frozen" && rows.length < expected.length)
+    fail("unavailable", "Incomplete frozen commission set.");
   if (rows.length !== expected.length) fail("conflict", "Incomplete commission set.");
   const byRule = new Map(rows.map(row => [row.ruleId, row]));
   for (const spec of expected) {
@@ -101,6 +104,33 @@ function classicPostings(event: PartnerEvent, eventType: string, referrerId: str
   return rows;
 }
 
+// F recorded a ledger, not executable rule revisions. Compare the immutable
+// award, never the later decisions or net balance, at import and on replay.
+const c = p.commission;
+export const retainedCredit = {
+  id: c.id, ruleId: c.ruleId, participantId: c.participantId, type: c.type,
+  initial: {
+    amountMinor: sql<string | null>`${c.amountMinor}::text`, currency: c.currency, status: c.initialStatus, metadata: c.metadata,
+    disbursedAt: sql<string | null>`to_char(${c.disbursedAt} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+  },
+};
+
+async function replayHistoricalPurchase(tx: Transaction, event: PartnerEvent, proof: object & { purchase: unknown }) {
+  const { id: eventId, projectId, programId, transport, profile, definitionId, participantId: buyerId, referralId, codeId, metadata } = event;
+  if (!("revision" in proof) || proof.revision !== null || "schemaVersion" in proof ||
+    !("rules" in proof) || !Array.isArray(proof.rules) || !proof.rules.length ||
+    !isDeepStrictEqual(proof.purchase, { eventId, projectId, programId, transport, profile, definitionId, buyerId, referralId, codeId, metadata }))
+    fail("conflict", "Unproven historical purchase.");
+  const rows = await tx.select(retainedCredit).from(c).where(and(eq(c.projectId, projectId), eq(c.eventId, eventId)));
+  if (rows.length !== proof.rules.length) fail("conflict", "Incomplete historical commission set.");
+  const byId = new Map(rows.map(row => [row.id, row]));
+  for (const credit of proof.rules) {
+    if (!credit || !byId.has(credit.id) || !isDeepStrictEqual(credit, byId.get(credit.id)))
+      fail("conflict", "Historical commission differs from accepted facts.");
+    byId.delete(credit.id);
+  }
+}
+
 /** Intake has already committed. A failed worker cannot overwrite a racing
  * success, and neither path changes the operator's separately audited status. */
 export function finishClassic(principal: Principal, projectId: string, eventId: string):
@@ -109,6 +139,9 @@ export function finishClassic(principal: Principal, projectId: string, eventId: 
   return transaction(principal, projectId, async tx => {
     const { event, eventType, referrerId } = await lockEvent(tx, projectId, eventId);
     const replay = event.outcome === "processed";
+    const proof = event.ruleSnapshot;
+    if (replay && event.mode === "classic" && eventType === "purchase" && proof && typeof proof === "object" && "purchase" in proof)
+      return replayHistoricalPurchase(tx, event, proof);
     await post(tx, event, classicPostings(event, eventType, referrerId), replay);
     if (!replay) await tx.update(p.event).set({ outcome: "processed", updatedAt: sql`now()` }).where(target);
   }).pipe(Effect.onExit(exit => Exit.isSuccess(exit) ? Effect.void : transaction(principal, projectId, async tx => {

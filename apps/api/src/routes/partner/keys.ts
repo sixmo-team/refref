@@ -1,5 +1,6 @@
 import type { Auth } from "@refref/auth";
 import { consumeRequestLimit } from "@refref/coredb";
+import { partnerKeyMember } from "@refref/referral";
 import { partnerKeyAccess, type PartnerAction, type PartnerKey } from "@refref/types";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
@@ -44,6 +45,18 @@ export function partnerKeyGuard(auth: Auth, action: PartnerAction) {
         return reply.code(403).send({ error: "Forbidden", message: "Dedicated referral key cannot access this operation" });
       const count = await consumeRequestLimit(request.db, `partner:key:${access.id}`, 60_000);
       if (count.current > 120) return limited(reply, Math.max(1, Math.ceil(count.ttl / 1000)));
+      // Better Auth's default daily limiter is off. Honor explicit issuer
+      // limits in the same shared store without raising the service ceiling.
+      const { rateLimitEnabled, rateLimitMax, rateLimitTimeWindow } = result.key;
+      if (rateLimitEnabled && rateLimitMax !== null && rateLimitTimeWindow !== null) {
+        const bucket = rateLimitTimeWindow === 60_000 ? count :
+          await consumeRequestLimit(request.db, `partner:grant:${access.id}`, rateLimitTimeWindow);
+        if (bucket.current > rateLimitMax) return limited(reply, Math.max(1, Math.ceil(bucket.ttl / 1000)));
+      }
+      // A revoked issuer must not reach the body parser. The command still
+      // rechecks under lock; reads have no body and only need that check.
+      if (request.method === "POST" && !await request.db.transaction(tx => partnerKeyMember(tx, access.issuedBy, access.grant)))
+        return reply.code(403).send({ error: "Forbidden", message: "API key cannot access this operation" });
       request.partnerKey = access;
     } catch {
       request.log.error("Partner key verification unavailable");

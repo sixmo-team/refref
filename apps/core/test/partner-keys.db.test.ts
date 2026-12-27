@@ -142,12 +142,23 @@ it.each(["receipt", "evidence"])("issues private frozen checkout keys and permit
   for (const actions of [["resolve"], ["resolve", "purchase"], ["landing:read"], ["settle"]])
     expect((await request(...actions)).statusCode).toBe(403);
   const retry = await key("purchase");
+  expect(await run(Effect.flip(resolveReferralCode(retry, { productId: projectId, programId, customerExternalId: user, code: owner.code }))))
+    .toMatchObject({ code: "forbidden" });
   const result = await run(recordMinorPurchase(retry, order));
   if (receipt) expect(result).toEqual({ ...receipt, duplicate: true });
   else expect(result).toMatchObject({ duplicate: false, programId, orderId: history });
   expect(await run(Effect.flip(recordMinorPurchase(retry, { ...order, payload: { ...order.payload, orderId: "invented" } }))))
     .toMatchObject({ code: "conflict" });
   expect(await run(partnerSettings(actor, scope))).toMatchObject({ enabled: false, termsId: null, status: "archived" });
+  // A later offer is not authority for any new frozen checkout. A lost
+  // receipt must remain recoverable even after the merchant rotates the key.
+  await db.update(partner.program).set({ mode: "offer", status: "active", revision: active.revision + 2,
+    version: active.version + 1 }).where(eq(partner.program.id, programId));
+  for (const actions of [["resolve"], ["resolve", "purchase"]]) expect((await request(...actions)).statusCode).toBe(403);
+  const rotated = await key("purchase");
+  expect(await run(recordMinorPurchase(rotated, order))).toEqual({ ...result, duplicate: true });
+  expect(await run(Effect.flip(recordMinorPurchase(rotated, { ...order, payload: { ...order.payload, orderId: "unproven" } }))))
+    .toMatchObject({ code: "conflict" });
 });
 
 it("does not grant frozen actions against stale review facts or an archive with no accepted orders", async () => {
@@ -184,4 +195,29 @@ it("rejects arbitrary metadata, mixed privileges, cross-project and stale issuer
   } finally {
     await db.update(schema.workspaceMember).set({ role: "admin" }).where(actor);
   }
+});
+
+it("a checkout grant cannot resolve through an unreviewed rate change or a historical purchase-only grant", async () => {
+  const { actor, scope, active } = await reviewedProgram(world.p1.projectId, "double-sided");
+  const { projectId, programId } = scope;
+  const { code } = await run(enrollPartnerReferrer(actor, { ...scope, ownerUserId: world.users.memberA.userId,
+    externalOwnershipVerified: true, evidence: "Approved synthetic participant" }));
+  const issued = await issue({ ...scope, actions: ["resolve", "purchase"] });
+  expect(issued.statusCode).toBe(200);
+  const id = issued.json<{ id: string }>().id;
+  const page = await app.inject({ url, headers: { origin, cookie }, query: { organizationId: actor.workspaceId } });
+  const grant = apiKeyInventory.parse(page.json()).items.find(item => item.id === id)!.partnerGrant!;
+  const key = { id, grant, issuedBy: userId };
+  const input = { productId: projectId, programId, code, customerExternalId: "buyer" };
+  const resolve = () => resolveReferralCode(key, input);
+  expect((await run(resolve())).commission.rules).toMatchObject([{ config: { reward: { amount: 10 } } }]);
+  const changed = await run(savePartnerProgram(actor, { ...scope, revision: active.revision, serverTracking: true,
+    basis: "payable_amount", currency: "USD", cash: { valueType: "percentage", value: 30, currency: "USD" } }));
+  expect(changed.status).toBe("pending_approval");
+  expect(await run(Effect.flip(resolve()))).toMatchObject({ code: "conflict", reason: "inactive" });
+  const review = await run(getPartnerProgram(actor, scope));
+  await run(reviewEconomics(actor, { ...scope, version: review.version, revision: review.revision,
+    reviewedPeriod: review.period, termsFingerprint: review.termsFingerprint, reviewFingerprint: review.reviewFingerprint,
+    currency: "USD", basis: "payable_amount", edgeExamplesApproved: true, ownershipPolicyVerified: true, calculationVersion: 1 }));
+  expect((await run(resolve())).commission.rules).toMatchObject([{ config: { reward: { amount: 30 } } }]);
 });

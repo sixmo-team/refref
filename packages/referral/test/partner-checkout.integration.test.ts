@@ -1,8 +1,9 @@
+import type { ConsoleRequest } from "@refref/api-contracts/apps/v1";
 import { type FrozenPurchase } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema, settlementSchema as s, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import type { PartnerKey } from "@refref/types";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -11,10 +12,11 @@ import { createTenantWorld, createWorkspaceProject, migratedDatabase, type Tenan
 import { acceptClassic, adjustPartnerPurchase, archivePartnerProgram, createPartnerProgram, createPartnerRule, enrollPartnerReferrer,
   getPartnerProgram, recordMinorPurchase, resolveReferralCode, reviewEconomics, savePartnerProgram,
   setPartnerCodeActive } from "../src/index.js";
-import type { ReferralError } from "../src/service.js";
+import { apiSource, type Principal, type ReferralError } from "../src/service.js";
 import { buyerFor } from "../src/partner/checkout.js";
 import { definitionId } from "../src/partner/events.js";
 import { lockOrder } from "../src/partner/order.js";
+import { hold, waitingFor } from "./helpers.js";
 
 let cluster: Awaited<ReturnType<typeof startPostgres>>, world: TenantWorld, db: DBType;
 beforeAll(async () => {
@@ -28,44 +30,27 @@ const run = <A, E>(op: Effect.Effect<A, E, Database>) => Effect.runPromise(op.pi
 const result = (op: Effect.Effect<unknown, ReferralError, Database>) =>
   run(op.pipe(Effect.match({ onFailure: e => e.code, onSuccess: () => "success" })));
 
-async function setup(key: string, group = false, discountOnly = false) {
+async function salesProject(key: string, group = false) {
   const { workspaceId, projectId } = await createWorkspaceProject(db.$client, key);
   const actor = { workspaceId, id: world.users.ownerA.userId, kind: "user" as const };
   await db.insert(schema.workspaceMember).values({ workspaceId, userId: actor.id, role: "owner" });
   await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: group ? "group" : "individual" });
-  const shell = await run(createPartnerProgram(actor, { projectId, name: "Sales", templateId: discountOnly ? "double-sided" : "single-sided" }));
-  const scope = { projectId, programId: shell.programId };
-  const more = discountOnly ? null : await run(createPartnerRule(actor, { ...scope, revision: shell.revision,
-    name: "Order bonus", type: "bonus", priority: 2, isActive: true, config: { schemaVersion: 1,
-      trigger: { event: "purchase" }, participantType: "referrer", conditions: { firstPaidOnly: true },
-      reward: { type: "cash", amount: 0.02, unit: "fixed", currency: "USD" } } }));
-  const basis = discountOnly ? null : "payable_amount";
-  await run(savePartnerProgram(actor, { ...scope, revision: more?.revision ?? shell.revision, basis, serverTracking: true,
-    firstPaidOnly: true, currency: "USD", stackIds: more ? [more.id] : [], ...(discountOnly ? {
-      discount: { valueType: "fixed", value: 1, currency: "USD" },
-    } : { cash: { valueType: "percentage", value: 2.5, currency: "USD" } }) }));
-  const review = await run(getPartnerProgram(actor, scope));
-  const active = await run(reviewEconomics(actor, { ...scope, version: review.version, revision: review.revision,
-    reviewedPeriod: review.period, termsFingerprint: review.termsFingerprint, reviewFingerprint: review.reviewFingerprint,
-    currency: "USD", basis, edgeExamplesApproved: true, ownershipPolicyVerified: true, calculationVersion: 1 }));
-  const owner = await run(enrollPartnerReferrer(actor, { ...scope, ownerUserId: world.users.memberA.userId,
-    externalOwnershipVerified: true, evidence: "Verified seller contract" }));
-  const credential: PartnerKey = { id: "merchant", issuedBy: actor.id,
-    grant: { ...scope, workspaceId, environment: "live", actions: ["purchase", "resolve"] } };
-  const userId = "buyer";
-  const terms = await run(resolveReferralCode(credential, { productId: projectId, programId: scope.programId,
-    customerExternalId: userId, code: owner.code }));
-  const { codeId, canonicalCode, referrerParticipantId, currency, productId, programId, calculationVersion,
-    firstPaidOnly, buyerDiscount, commission } = terms;
-  const [time] = await db.$client`SELECT clock_timestamp() AS now`;
-  const timestamp = new Date(time!.now as Date).toISOString();
-  const body: FrozenPurchase = { productId, programId, timestamp, payload: { userId,
-    customer: { name: "Buyer", email: "buyer@example.test" }, orderId: "same-order", orderAmountMinor: 101,
-    currency, referralSnapshot: { attribution: { productId, programId, referrerParticipantId, codeId, codeValue: canonicalCode },
-      acceptedAt: timestamp, calculationVersion, firstPaidOnly, schemaVersion: 1, offerVersion: "a".repeat(64),
-      buyerDiscount, commission, pricing: { currency, planCode: "base", priceVersion: "2026-01", baseAmountMinor: discountOnly ? 201 : 101,
-        discountAmountMinor: discountOnly ? 100 : 0, payableAmountMinor: 101, buyerDiscountApplicable: discountOnly,
-        buyerDiscountReason: null } } } };
+  return { projectId, actor };
+}
+
+async function setup(key: string, group = false, discountOnly = false) {
+  const shop = await salesProject(key, group);
+  const { projectId, actor } = shop;
+  const { key: credential, active, scope, owner, quote } = await campaign(shop, {
+    firstPaidOnly: true, currency: "USD", ...(discountOnly ? {
+      basis: null, discount: { valueType: "fixed", value: 1, currency: "USD" },
+    } : {
+      basis: "payable_amount", cash: { valueType: "percentage", value: 2.5, currency: "USD" }, bonus: true,
+    }),
+  });
+  const body = await quote("buyer", "same-order", discountOnly
+    ? { baseAmountMinor: 201, discountAmountMinor: 100, payableAmountMinor: 101, buyerDiscountApplicable: true }
+    : { baseAmountMinor: 101, discountAmountMinor: 0, payableAmountMinor: 101, buyerDiscountApplicable: false });
   const purchase = (value: FrozenPurchase) => recordMinorPurchase(credential, value);
   const counted = async () => ({ purchases: await db.$count(p.purchase, eq(p.purchase.projectId, projectId)),
     claims: await db.$count(p.firstClaim, eq(p.firstClaim.projectId, projectId)),
@@ -104,7 +89,7 @@ it("commitThenLostResponse: concurrent callbacks preserve one receipt and the ex
 
 it.each([false, true])("previouslyPaidAck: preserve F decisions but reject repricing (%s)", async (drift) => {
   const key = drift ? "reprice" : "delivered";
-  const { actor, body, purchase, scope, counted } = await setup(key, true);
+  const { actor, body, purchase, scope, counted, active } = await setup(key, true);
   const { projectId } = scope;
   const { userId, orderId, currency, referralSnapshot } = body.payload;
   const { attribution: a, commission } = referralSnapshot;
@@ -132,11 +117,15 @@ it.each([false, true])("previouslyPaidAck: preserve F decisions but reject repri
       disbursedAt: i ? null : new Date(body.timestamp), metadata: { schemaVersion: 1, notes: `Generated from ${label!.name} event` },
     })));
   });
+  await run(archivePartnerProgram(actor, { ...scope, revision: active.revision }));
   if (drift) expect(await result(purchase(body))).toBe("conflict");
   else expect(await run(purchase(body))).toMatchObject({ eventId, referralId, duplicate: true, rewardIds: ids });
   expect(await counted()).toEqual({ purchases: 1, claims: 1, commissions: 2, referrals: 1 });
   const awards = await db.select().from(p.commission).where(eq(p.commission.projectId, projectId));
-  expect(awards.map(row => row.initialStatus).sort()).toEqual(["approved", "disbursed"]);
+  expect(awards.toSorted((a, b) => a.id.localeCompare(b.id))).toMatchObject([
+    { id: ids[0], amountMinor: drift ? 4n : 3n, initialStatus: "disbursed", disbursedAt: new Date(body.timestamp) },
+    { id: ids[1], amountMinor: 2n, initialStatus: "approved", disbursedAt: null },
+  ]);
 });
 
 it("approvedAtAcceptance: neither a known rule ID nor acceptedAt permits repricing or inventing an older order", async () => {
@@ -156,6 +145,7 @@ it("approvedAtAcceptance: neither a known rule ID nor acceptedAt permits reprici
   const unknown = structuredClone(body);
   unknown.payload.orderId = "other";
   expect(await result(purchase(unknown))).toBe("conflict");
+  expect(await result(purchase({ ...body, payload: { ...body.payload, userId: "another" } }))).toBe("conflict");
   expect(await result(purchase(forged))).toBe("conflict");
   expect(await counted()).toEqual({ purchases: 0, claims: 0, commissions: 0, referrals: 0 });
   expect((await run(purchase(body))).rewards.map(r => r.amountMinor)).toEqual([3, 2]);
@@ -256,4 +246,214 @@ it("a single order resource cannot become both a classic and a frozen payment", 
   expect((await Promise.all([result(classic), result(purchase(body))])).sort()).toEqual(["conflict", "success"]);
   expect((await counted()).purchases).toBe(1);
   expect(await db.$count(p.resourceOwner, eq(p.resourceOwner.projectId, body.productId))).toBe(1);
+});
+
+type Terms = Pick<ConsoleRequest<"partner.configure">, "currency" | "cash" | "basis" | "discount" | "firstPaidOnly" | "startDate">;
+const discounted = { baseAmountMinor: 101, discountAmountMinor: 51, payableAmountMinor: 50, buyerDiscountApplicable: true };
+const full = { baseAmountMinor: 50, discountAmountMinor: 0, payableAmountMinor: 50, buyerDiscountApplicable: false };
+const rub = { currency: "RUB", basis: "payable_amount", firstPaidOnly: true,
+  cash: { valueType: "fixed", value: 1, currency: "RUB" } } as const;
+const halfOff = { valueType: "percentage", value: 50, currency: "RUB" } as const;
+
+async function campaign({ projectId, actor }: { projectId: string; actor: Principal },
+  { bonus, ...terms }: Terms & { bonus?: boolean }, ownerUserId = world.users.memberA.userId) {
+  const { programId, revision } = await run(createPartnerProgram(actor, { projectId, name: "Sales",
+    templateId: terms.discount ? "double-sided" : "single-sided" }));
+  const scope = { projectId, programId };
+  const more = bonus ? await run(createPartnerRule(actor, { ...scope, revision,
+    name: "Order bonus", type: "bonus", priority: 2, isActive: true, config: { schemaVersion: 1,
+      trigger: { event: "purchase" }, participantType: "referrer", conditions: { firstPaidOnly: true },
+      reward: { type: "cash", amount: 0.02, unit: "fixed", currency: "USD" } } })) : null;
+  await run(savePartnerProgram(actor, { ...scope, revision: more?.revision ?? revision,
+    stackIds: more ? [more.id] : [], serverTracking: true, ...terms }));
+  const draft = await run(getPartnerProgram(actor, scope));
+  const active = await run(reviewEconomics(actor, { ...scope, version: draft.version, revision: draft.revision,
+    reviewedPeriod: draft.period, termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint,
+    currency: terms.currency, basis: terms.basis, edgeExamplesApproved: true, ownershipPolicyVerified: true, calculationVersion: 1 }));
+  const owner = await run(enrollPartnerReferrer(actor, { ...scope, ownerUserId,
+    externalOwnershipVerified: true, evidence: "Verified seller contract" }));
+  const key: PartnerKey = { id: "seller", issuedBy: actor.id, grant: {
+    ...scope, workspaceId: actor.workspaceId, environment: "live", actions: ["purchase", "resolve"],
+  } };
+  const lookup = (customerExternalId: string) => resolveReferralCode(key, {
+    productId: projectId, programId, code: owner.code, customerExternalId,
+  });
+  async function quote(userId: string, orderId: string, amounts: typeof discounted): Promise<FrozenPurchase> {
+    const { codeId, canonicalCode, referrerParticipantId, currency, calculationVersion, firstPaidOnly,
+      buyerDiscount, commission } = await run(lookup(userId));
+    const [clock] = await db.$client`SELECT clock_timestamp() AS now`;
+    const timestamp = new Date(clock!.now as Date).toISOString();
+    return { productId: projectId, programId, timestamp, payload: { userId, orderId, currency,
+      orderAmountMinor: amounts.payableAmountMinor, customer: { name: "Buyer", email: `${userId}@example.test` },
+      referralSnapshot: { schemaVersion: 1, calculationVersion, firstPaidOnly, acceptedAt: timestamp, offerVersion: "a".repeat(64),
+        attribution: { productId: projectId, programId, codeId, codeValue: canonicalCode, referrerParticipantId },
+        buyerDiscount, commission, pricing: { currency, planCode: "base", priceVersion: "1", buyerDiscountReason: null, ...amounts } } } };
+  }
+  return { key, scope, owner, active, lookup, quote };
+}
+
+it("reciprocal first payments reach the write barrier together and credit the opposite seller", async () => {
+  const shop = await salesProject("reciprocal");
+  const a = await campaign(shop, rub, world.users.adminA.userId);
+  const b = await campaign(shop, { ...rub, discount: halfOff });
+  const aBuys = await b.quote(world.users.adminA.userId, "a-buys", discounted);
+  const bBuys = await a.quote(world.users.memberA.userId, "b-buys", full);
+  // Do not race lazy creation of shared infrastructure before the buyer locks.
+  await db.transaction(async tx => {
+    await apiSource(tx, shop.projectId);
+    await definitionId(tx, shop.projectId, "purchase");
+  });
+  const gate = hold(db, tx => tx.execute(sql`LOCK TABLE partner.referral IN SHARE MODE`));
+  const pid = await gate.pid;
+  const receipts = Promise.all([run(recordMinorPurchase(b.key, aBuys)), run(recordMinorPurchase(a.key, bBuys))]);
+  try { await expect.poll(() => waitingFor(db, pid), { timeout: 5000 }).toHaveLength(2); }
+  finally { await gate.release(); }
+  const [first, second] = await receipts;
+  for (const [ack, buyerId, participantId] of [[first, a.owner.participantId, b.owner.participantId],
+    [second, b.owner.participantId, a.owner.participantId]] as const) {
+    expect(ack).toMatchObject({ participantId: buyerId, referrerParticipantId: participantId,
+      rewards: [{ participantId, amountMinor: 100, currency: "RUB" }], duplicate: false });
+    expect(await db.select().from(p.firstClaim).where(eq(p.firstClaim.eventId, ack.eventId))).toMatchObject([{ buyerId }]);
+    expect(await db.select().from(p.event).where(eq(p.event.id, ack.eventId))).toMatchObject([
+      { participantId: buyerId, outcome: "processed", status: "processed" },
+    ]);
+    expect(await db.select().from(p.commission).where(eq(p.commission.eventId, ack.eventId))).toMatchObject([
+      { id: ack.rewardIds[0], participantId, amountMinor: 100n, currency: "RUB", initialStatus: "pending_disbursal" },
+    ]);
+  }
+}, 15_000);
+
+it("one first-only claim survives two recurring sales with separate referrals, awards and replays", async () => {
+  const shop = await salesProject("recurring");
+  const initial = await campaign(shop, { ...rub, discount: halfOff });
+  const recurring = await campaign(shop, { ...rub, firstPaidOnly: false, cash: { ...rub.cash, value: 2 } });
+  const body = await initial.quote("buyer", "first", discounted);
+  const first = await run(recordMinorPurchase(initial.key, body));
+  expect(first.rewards).toMatchObject([{ amountMinor: 100, currency: "RUB", participantId: initial.owner.participantId }]);
+  const claims = () => db.select().from(p.firstClaim).where(eq(p.firstClaim.projectId, shop.projectId));
+  const original = await claims();
+  expect(original).toMatchObject([{ buyerId: first.participantId, eventId: first.eventId }]);
+  const sales = [first];
+  for (const orderId of ["one", "two"]) {
+    const order = await recurring.quote("buyer", orderId, full);
+    expect(order.payload.referralSnapshot.firstPaidOnly).toBe(false);
+    const ack = await run(recordMinorPurchase(recurring.key, order));
+    expect(ack).toMatchObject({ orderId, duplicate: false, participantId: first.participantId, rewards: [
+      { amountMinor: 200, currency: "RUB", participantId: initial.owner.participantId },
+    ] });
+    expect(ack.rewards[0]!.ruleId).not.toBe(first.rewards[0]!.ruleId);
+    expect(await run(recordMinorPurchase(recurring.key, order))).toEqual({ ...ack, duplicate: true });
+    expect(await db.select().from(p.commission).where(eq(p.commission.eventId, ack.eventId))).toMatchObject([
+      { id: ack.rewardIds[0], ruleId: ack.rewards[0]!.ruleId, programId: recurring.scope.programId, amountMinor: 200n },
+    ]);
+    expect(await db.select().from(p.referral).where(eq(p.referral.id, ack.referralId))).toMatchObject([
+      { ...recurring.scope, codeId: recurring.owner.codeId, externalId: "buyer" },
+    ]);
+    sales.push(ack);
+  }
+  for (const ids of [sales.map(r => r.eventId), sales.map(r => r.referralId), sales.flatMap(r => r.rewardIds)])
+    expect(new Set(ids).size).toBe(3);
+  const another = { ...body, payload: { ...body.payload, orderId: "another-first" } };
+  expect(await result(recordMinorPurchase(initial.key, another))).toBe("conflict");
+  expect(await claims()).toEqual(original);
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, shop.projectId))).toBe(3);
+});
+
+it.each([
+  { currency: "RUB", discount: halfOff, expected: { kind: "percent", percentDecimal: "50" } },
+  { currency: "USD", discount: { valueType: "fixed", value: 0.51, currency: "USD" }, expected: { kind: "fixed", amountMinor: 51 } },
+] as const)("buyer-only $currency checkout claims the sale once without manufacturing a commission", async ({ currency, discount, expected }) => {
+  const shop = await salesProject(`only-${currency.toLowerCase()}`);
+  const { projectId } = shop;
+  const { key, scope, quote, lookup, owner } = await campaign(shop, { currency, discount, basis: null, firstPaidOnly: true });
+  const input = await quote("buyer", "buyer-only", discounted);
+  expect(input.payload.referralSnapshot).toMatchObject({ buyerDiscount: expected, commission: { basis: null, rules: [] },
+    pricing: { currency, ...discounted } });
+  const ack = await run(recordMinorPurchase(key, input));
+  expect(ack).toMatchObject({ duplicate: false, rewardIds: [], rewards: [], referrerParticipantId: owner.participantId });
+  const facts = () => Promise.all([
+    db.select().from(p.event).where(eq(p.event.projectId, projectId)),
+    db.select().from(p.purchase).where(eq(p.purchase.projectId, projectId)),
+    db.select().from(p.firstClaim).where(eq(p.firstClaim.projectId, projectId)),
+    db.select().from(p.referral).where(eq(p.referral.projectId, projectId)),
+    db.select().from(p.commission).where(eq(p.commission.projectId, projectId)),
+  ]);
+  const before = await facts();
+  expect(before).toMatchObject([
+    [{ ...scope, id: ack.eventId, outcome: "processed", status: "processed", participantId: ack.participantId, referralId: ack.referralId }],
+    [{ buyerId: ack.participantId, eventId: ack.eventId, paidMinor: 50n, currency }],
+    [{ buyerId: ack.participantId, eventId: ack.eventId }],
+    [{ id: ack.referralId, referrerId: owner.participantId, codeId: owner.codeId, externalId: "buyer" }], [],
+  ]);
+  expect(await run(recordMinorPurchase(key, input))).toEqual({ ...ack, duplicate: true });
+  expect(await result(lookup("buyer"))).toBe("conflict");
+  expect(await facts()).toEqual(before);
+});
+
+it("only verified pre-archive orders settle at the old rate; retries and first claims stay immutable", async () => {
+  const shop = await salesProject("archived");
+  const { actor, projectId } = shop;
+  const { active, scope, owner, key, quote, lookup } = await campaign(shop, { ...rub, discount: halfOff });
+  const original = await quote("buyer", "first", discounted);
+  const late = await quote("second", "late", discounted);
+  const ack = await run(recordMinorPurchase(key, original));
+  expect(ack.rewards).toMatchObject([{ amountMinor: 100, currency: "RUB", participantId: owner.participantId }]);
+  const snapshot = late.payload.referralSnapshot;
+  await db.insert(p.orderEvidence).values({ ...scope, orderId: "late", externalId: "second", snapshot, version: active.version,
+    evidence: "Sales register 105", closedAt: sql`clock_timestamp()` });
+  const changed = await run(savePartnerProgram(actor, { ...scope, revision: active.revision, serverTracking: true,
+    ...rub, cash: { ...rub.cash, value: 2 } }));
+  await run(setPartnerCodeActive(actor, { projectId, codeId: owner.codeId, isActive: false }));
+  await run(archivePartnerProgram(actor, { ...scope, revision: changed.revision }));
+  expect(await run(lookup("fresh").pipe(Effect.flip))).toMatchObject({ reason: "inactive" });
+  expect(await run(recordMinorPurchase(key, original))).toEqual({ ...ack, duplicate: true });
+  const tampered = { ...snapshot, offerVersion: "c".repeat(64) };
+  await expect(db.update(p.event).set({ metadata: { schemaVersion: 2, source: "api", orderId: "first",
+    currency: "RUB", orderAmountMinor: 50, referralSnapshot: { ...original.payload.referralSnapshot, offerVersion: tampered.offerVersion } } })
+    .where(eq(p.event.id, ack.eventId))).rejects.toThrow();
+  await expect(db.delete(p.code).where(eq(p.code.id, owner.codeId))).rejects.toThrow();
+  await expect(db.insert(p.firstClaim).values({ projectId, buyerId: owner.participantId, eventId: ack.eventId })).rejects.toThrow();
+  const [clock] = await db.$client`SELECT clock_timestamp() AS now`;
+  late.timestamp = new Date(clock!.now as Date).toISOString();
+  expect(await result(recordMinorPurchase(key, { ...late, payload: { ...late.payload, referralSnapshot: tampered } }))).toBe("conflict");
+  const paid = await run(recordMinorPurchase(key, late));
+  expect(paid).toMatchObject({ codeId: owner.codeId, duplicate: false, rewards: [
+    { ruleId: ack.rewards[0]!.ruleId, participantId: owner.participantId, amountMinor: 100, currency: "RUB" },
+  ] });
+  expect(await run(recordMinorPurchase(key, late))).toEqual({ ...paid, duplicate: true });
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, projectId))).toBe(2);
+});
+
+it.each([
+  ["base_amount", 51], ["payable_amount", 25],
+] as const)("50 percent of %s is independent of the discount threshold", async (basis, want) => {
+  const shop = await salesProject(`min-${basis.replace("_", "-")}`);
+  const { quote, key } = await campaign(shop, { ...rub, basis, cash: halfOff, discount: { ...halfOff, minPurchaseAmount: 1.01 } });
+  const at = await quote("buyer", "at", discounted);
+  expect(at.payload.referralSnapshot.buyerDiscount).toMatchObject({ minPurchaseAmountMinor: 101 });
+  expect((await run(recordMinorPurchase(key, at))).rewards).toMatchObject([{ amountMinor: want, currency: "RUB" }]);
+  const below = await quote("other", "below", { ...full, baseAmountMinor: 100, payableAmountMinor: 100 });
+  expect((await run(recordMinorPurchase(key, below))).rewards).toMatchObject([{ amountMinor: 50, currency: "RUB" }]);
+});
+
+it("expired discount validity refuses a new quote even while its program remains active", async () => {
+  const shop = await salesProject("expired");
+  const { lookup } = await campaign(shop, { ...rub, discount: { ...halfOff, validityDays: 1 }, startDate: "2020-03-01T00:00:00Z" });
+  expect(await run(lookup("buyer").pipe(Effect.flip))).toMatchObject({ reason: "inactive" });
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, shop.projectId))).toBe(0);
+});
+
+it("a six-place commission retains the zero reward ID and credits a full minor unit on a larger order", async () => {
+  const shop = await salesProject("six-places");
+  const { quote, key } = await campaign(shop, { ...rub, firstPaidOnly: false, cash: { ...halfOff, value: 0.000001 } });
+  for (const [amount, expected] of [[50, 0], [100_000_000, 1]] as const) {
+    const input = await quote("buyer", `order-${amount}`, { ...full, baseAmountMinor: amount, payableAmountMinor: amount });
+    const ack = await run(recordMinorPurchase(key, input));
+    expect(ack.rewards).toMatchObject([{ id: expect.any(String), amountMinor: expected, currency: "RUB" }]);
+    expect(ack.rewardIds).toEqual([ack.rewards[0]!.id]);
+    expect(await db.select().from(p.commission).where(eq(p.commission.eventId, ack.eventId))).toMatchObject([
+      { id: ack.rewardIds[0], amountMinor: BigInt(expected) },
+    ]);
+    expect(await run(recordMinorPurchase(key, input))).toEqual({ ...ack, duplicate: true });
+  }
 });

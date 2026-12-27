@@ -583,3 +583,28 @@ it("lastRecordReachable: continues the profile preview for that participant only
   expect(await failure(listEvents(principal, { ...moreEvents, offset: 1 })))
     .toMatchObject({ code: "invalid" });
 }, 60_000);
+
+it("continues after delivery 50 in its own project without retrying any pending sends", async () => {
+  const p = world.p1, db = analyticsDb;
+  const principal = backend(p), { projectId } = p;
+  const origin = "https://receiver.refref.test:8443";
+  await accepted(db, createWebhookEndpoint(principal, {
+    projectId, url: `${origin}/history`, eventTypes: ["referral.created"],
+  }, { allowedOrigins: new Set([origin]), allowPrivateTargets: false }));
+  const page = (offset: number) => accepted(db, listWebhookDeliveries(principal, { projectId, offset }));
+  for (let i = 0; i < 50; i++) await refer(p, `page-${i}`, db);
+  const initial = await page(0);
+  expect(initial).toHaveLength(50);
+  expect(await page(50)).toEqual([]);
+  await refer(p, "next-page", db);
+  const delivery = schema.webhookDelivery;
+  const all = await db.select({ id: delivery.id }).from(delivery).where(eq(delivery.projectId, projectId))
+    .orderBy(desc(delivery.createdAt), desc(delivery.id));
+  const first = await page(0), last = await page(50);
+  expect(first).toHaveLength(50);
+  expect(last).toHaveLength(1);
+  expect([...first, ...last].map(row => row.id)).toEqual(all.map(row => row.id));
+  expect(await failure(listWebhookDeliveries(backend(world.p2), { projectId, offset: 50 }), db)).toMatchObject({ code: "not_found" });
+  expect(await page(50)).toEqual(last);
+  expect(await db.$count(schema.webhookDeliveryAttempt, eq(schema.webhookDeliveryAttempt.projectId, projectId))).toBe(0);
+}, 60_000);

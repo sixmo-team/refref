@@ -80,25 +80,25 @@ it("arbitrates global codes without folding native lookup or recycling a disable
   await expect(sql`DELETE FROM partner.code WHERE id='reserved'`).rejects.toMatchObject({ code: "23514" });
 });
 
-async function nativeSale(tx: postgres.TransactionSql, key: string, type = "order", project = "p1", buyer = "referee") {
+async function nativeSale(tx: postgres.TransactionSql, key: string, type = "order", project = "p1", buyer = "referee", source = `${project}-namespace`) {
   const id = `${project}-${type}-${key}`;
   await tx`INSERT INTO public.event (id,project_id,participant_id,type,source_namespace_id,source_event_id,
     occurred_at,normalized_facts,facts_hash,qualifying,processing_state)
-    VALUES (${id},${project + "-project"},${project + "-" + buyer},'purchase',${project + "-namespace"},
+    VALUES (${id},${project + "-project"},${project + "-" + buyer},'purchase',${source},
       ${type + "-paid:" + key},now(),'{}','facts',true,'complete')`;
   await tx`INSERT INTO public.purchase (id,project_id,event_id,participant_id,source_namespace_id,resource_type,
     external_resource_id,paid_at,currency,currency_exponent,paid_amount_minor,tax_minor,commissionable_amount_minor)
-    VALUES (${id},${project + "-project"},${id},${project + "-" + buyer},${project + "-namespace"},
+    VALUES (${id},${project + "-project"},${id},${project + "-" + buyer},${source},
       ${type},${key},now(),'USD',2,100,0,100)`;
 }
-async function partnerSale(tx: postgres.TransactionSql, key: string, buyer = "p1-referrer") {
+async function partnerSale(tx: postgres.TransactionSql, key: string, buyer = "p1-referrer", project = "p1-project", source = "p1-namespace", id = key) {
   await tx`INSERT INTO partner.event (id,project_id,participant_id,definition_id,mode,profile,transport,
-    business_key,metadata,rule_snapshot,outcome) VALUES (${key},'p1-project',${buyer},'purchase-id','classic','partner','api',
+    business_key,metadata,rule_snapshot,outcome) VALUES (${id},${project},${buyer},'purchase-id','classic','partner','api',
       ${key},jsonb_build_object('schemaVersion',1,'orderId',${key}::text,'orderAmount',1),
       '{"revision":null,"rules":[]}','processed')`;
   await tx`INSERT INTO partner.purchase (id,project_id,event_id,buyer_id,source_namespace_id,resource_type,
     external_resource_id,mode,paid_minor,currency)
-    VALUES (${key},'p1-project',${key},${buyer},'p1-namespace','order',${key},'classic',100,'USD')`;
+    VALUES (${id},${project},${id},${buyer},${source},'order',${key},'classic',100,'USD')`;
 }
 function adjustment(sql: Connection, project: string, key: string) {
   return sql`INSERT INTO public.purchase_adjustment (id,project_id,source_namespace_id,external_operation_id,
@@ -151,6 +151,23 @@ it("sameSaleTwoIngresses: one root, rollback of the losing event, independent na
   await expect(sql.begin((tx) => partnerSale(tx, "bypass", "p1-referee"))).rejects.toMatchObject({ code: "23514" });
   await expect(sql`UPDATE partner.purchase_scope SET domain_id='shop' WHERE participant_id='p1-referrer'`)
     .rejects.toMatchObject({ code: "23514" });
+
+  await expect(sql`INSERT INTO partner.resource_alias(project_id,source_namespace_id,resource_type,external_resource_id,
+    root_type,root_id,evidence) VALUES ('p1-project','p1-namespace','invoice','unproven','order','partner-root',' ')`)
+    .rejects.toMatchObject({ code: "23514" });
+  await sql`INSERT INTO public.source_namespace(id,project_id,provider,account_key) VALUES
+    ('second-source','p1-project','stripe','shop'),('sandbox-source','p1-sandbox','api','default')`;
+  await sql`INSERT INTO partner.project_policy(project_id,ingress,customer_kind) VALUES ('p1-sandbox','partner','individual')`;
+  await sql`INSERT INTO public.participant(id,project_id,kind,external_id,provenance)
+    VALUES ('sandbox-buyer','p1-sandbox','individual','p1-external-referrer','{}')`;
+  await sql.begin(tx => nativeSale(tx, "partner-root", "order", "p1", "referee", "second-source"));
+  await sql.begin(tx => partnerSale(tx, "partner-root", "sandbox-buyer", "p1-sandbox", "sandbox-source", "sandbox-sale"));
+  expect(await sql`SELECT project_id,source_namespace_id,engine FROM partner.resource_owner
+    WHERE external_resource_id='partner-root' ORDER BY source_namespace_id`).toEqual([
+    { project_id: "p1-project", source_namespace_id: "p1-namespace", engine: "partner" },
+    { project_id: "p1-sandbox", source_namespace_id: "sandbox-source", engine: "partner" },
+    { project_id: "p1-project", source_namespace_id: "second-source", engine: "native" },
+  ]);
 });
 
 it("does not admit an old snapshot as native-only after mixed activation", async () => {

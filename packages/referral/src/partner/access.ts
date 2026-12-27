@@ -1,6 +1,6 @@
 import { legacyProgramSchema } from "@refref/api-contracts/v1";
 import { partnerSchema as partner, settlementSchema as s } from "@refref/coredb";
-import type { PartnerGrant, PartnerKey } from "@refref/types";
+import { legacyWidgetConfigSchema, type PartnerGrant, type PartnerKey } from "@refref/types";
 import { and, eq, sql } from "drizzle-orm";
 import { serverNow } from "../programs.js";
 import { fail, ReferralError, transaction, type Transaction } from "../service.js";
@@ -8,6 +8,7 @@ import { activeAt, currentTermsId } from "./membership.js";
 import { approvedEconomics } from "./program-policy.js";
 import { partnerKeyMember } from "./scope.js";
 import { hasOfferAccess } from "./offer-access.js";
+import { orderedChannels } from "./design.js";
 
 export async function publishedProgram(tx: Transaction, projectId: string, programId: string) {
   const [program] = await tx.select().from(partner.program).where(and(
@@ -51,13 +52,12 @@ export async function canIssuePartnerKey(tx: Transaction, userId: string, grant:
 
   const { projectId, programId } = grant;
   const { program: g, orderEvidence: proof, event: e, purchase: b } = partner;
-  const [program] = await tx.select().from(g).where(and(eq(g.projectId, projectId), eq(g.id, programId),
-    eq(g.mode, "frozen"))).for("share");
+  const [program] = await tx.select().from(g).where(and(eq(g.projectId, projectId), eq(g.id, programId))).for("share");
   if (!program) return false;
   const purchaseOnly = grant.actions.length === 1 && grant.actions[0] === "purchase";
   // A private administrator enrollment needs no public page. Resolve checks
   // each owner's consent; issuance checks the same financial review as checkout.
-  if (program.serverTracking && program.status === "active") {
+  if (program.mode === "frozen" && program.serverTracking && program.status === "active") {
     const now = await serverNow(tx);
     if (activeAt(program, now) || (purchaseOnly && program.endDate && program.endDate < now)) {
       try {
@@ -100,8 +100,13 @@ export function readPartnerProgram({ id, grant, issuedBy }: PartnerKey, programI
     // Only participant-bound widget init may issue a referral link. An old
     // program may already contain another participant's URL.
     const design = data.config?.widgetConfig;
-    if (data.config && design && typeof design === "object" && "referralLink" in design)
-      data.config.widgetConfig = { ...design, referralLink: "" };
+    if (data.config && design && typeof design === "object") {
+      const current = legacyWidgetConfigSchema.safeParse(design).data;
+      const order = config && typeof config === "object" && "widgetChannelOrder" in config ? config.widgetChannelOrder : null;
+      data.config.widgetConfig = { ...design,
+        ...(current && { enabledPlatforms: orderedChannels(current, order).enabledPlatforms }),
+        ...("referralLink" in design && { referralLink: "" }) };
+    }
     return data;
   });
 }

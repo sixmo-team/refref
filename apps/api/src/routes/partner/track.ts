@@ -39,10 +39,16 @@ export function track(kind: "signup" | "purchase", partner: string) {
             if (failure.reason === "claimed") return refused(reply, 409, "REFERRAL_NOT_FIRST_PAYMENT", failure.message);
           }
           switch (failure.code) {
-            case "invalid": return refused(reply, 400, "INVALID_REQUEST", "Invalid request body", direct);
+            case "invalid":
+              request.log.info({ err: { type: "ReferralError", code: failure.code } }, "Partner request refused");
+              return refused(reply, 400, "INVALID_REQUEST", "Invalid request body", direct);
+            case "unavailable": return refused(reply, 503, "REFERRAL_UNAVAILABLE", "Referral service unavailable", direct);
             case "forbidden":
             case "environment_mismatch": return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
-            case "not_found": return refused(reply, 404, "NOT_FOUND", "Resource not found", direct);
+            case "not_found":
+              if (!minor && "programId" in body)
+                return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
+              return refused(reply, 404, "NOT_FOUND", "Resource not found", direct);
             case "conflict":
             case "facts_conflict": return refused(reply, 409, "PURCHASE_CONFLICT", "Conflicting purchase facts", direct);
             default: throw failure;

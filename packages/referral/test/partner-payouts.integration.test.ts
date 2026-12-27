@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { claimPayout, completePayout, rejectPayout, requestPayout } from "../src/partner/payouts.js";
 import { adjustPartnerPurchase } from "../src/partner/adjustment-posting.js";
+import { createWebhookEndpoint, voidReward } from "../src/index.js";
 import { partnerOffer } from "../src/partner/offer.js";
 import { decideCommission, lockWallet, wallet, walletStatement } from "../src/partner/settlement.js";
 import { hold, waitingFor } from "./helpers.js";
@@ -161,4 +162,130 @@ it("postPaymentDebt: a late proof survives a refund, with separate program expos
   await run(adjustPartnerPurchase(f.adjuster, { ...f.other, amountMinor: "1001" }));
   expect(await statement()).toMatchObject({ reviewHold: true, reservedMinor: 1n });
   await expect(db.transaction(tx => claimPayout(tx, admin, { projectId, id: reserved.id }))).rejects.toMatchObject({ code: "conflict" });
+});
+
+it("reserves 60 of 100 once, settles only that amount and releases a separate unexecuted 40", async () => {
+  const { db, projectId, participantId, userId, request, credit, actor, other } = await settlementFixture();
+  await db.insert(p.commission).values({ ...credit, id: "earned", amountMinor: 100n });
+  const read = () => db.transaction(tx => wallet(tx, projectId, participantId, "RUB"));
+  const reserve = (idempotencyKey: string, amountMinor = "60", recipient = request.recipient) =>
+    db.transaction(tx => requestPayout(tx, userId, { ...request, idempotencyKey, amountMinor, recipient }));
+  await expect(reserve("a", "60", { ...request.recipient, details: "" })).rejects.toMatchObject({ code: "invalid" });
+  expect(await db.select().from(s.payout)).toEqual([]);
+  const race = await Promise.allSettled([reserve("a"), reserve("b")]);
+  expect(race.filter(r => r.status === "rejected")).toMatchObject([{ reason: { code: "conflict" } }]);
+  const key = race[0]!.status === "fulfilled" ? "a" : "b";
+  const first = await reserve(key);
+  expect(race.filter(r => r.status === "fulfilled")).toEqual([{ status: "fulfilled", value: first }]);
+  const recipient = { name: "Second owner account", details: "New synthetic destination" };
+  await expect(reserve(key, "60", recipient)).rejects.toMatchObject({ code: "conflict" });
+  await expect(reserve(key, "61")).rejects.toMatchObject({ code: "conflict" });
+  const held = { eligibleMinor: 100n, reservedMinor: 60n, completedMinor: 0n, availableMinor: 40n };
+  expect(await read()).toEqual(held);
+  vi.stubEnv(namespace, "partial");
+  const target = { projectId, id: first.id };
+  const claims = await Promise.allSettled([actor, other].map(user => db.transaction(tx => claimPayout(tx, user, target))));
+  expect(claims.filter(r => r.status === "fulfilled")).toMatchObject([{ value: {
+    id: first.id, amountMinor: "60", status: "processing", recipient: request.recipient,
+  } }]);
+  const executor = claims[0]!.status === "fulfilled" ? actor : other;
+  const cancel = { ...target, reason: "Unknown outcome", transferNotExecutedVerified: false };
+  await expect(db.transaction(tx => rejectPayout(tx, executor, cancel))).rejects.toMatchObject({ code: "conflict" });
+  const done = { ...target, amountMinor: "60", currency: request.currency, idempotencyKey: "paid",
+    externalReference: "transfer", completedAt: new Date().toISOString(), paymentAndNoRefundVerified: true as const };
+  await expect(db.transaction(tx => completePayout(tx, executor, { ...done, amountMinor: "61" }))).rejects.toMatchObject({ code: "conflict" });
+  expect(await read()).toEqual(held);
+  const completed = await db.transaction(tx => completePayout(tx, executor, done));
+  expect(completed).toMatchObject({ id: first.id, status: "completed" });
+  expect(await db.transaction(tx => completePayout(tx, executor, done))).toEqual(completed);
+  await expect(db.transaction(tx => completePayout(tx, executor, { ...done, externalReference: "different" })))
+    .rejects.toMatchObject({ code: "conflict" });
+  const paid = { ...held, reservedMinor: 0n, completedMinor: 60n };
+  expect(await read()).toEqual(paid);
+  expect(await db.select().from(s.commissionNet)).toMatchObject([{ id: "earned", status: "approved" }]);
+  const second = await reserve("next", "40", recipient);
+  expect((await read()).availableMinor).toBe(0n);
+  await db.transaction(tx => rejectPayout(tx, actor, { ...cancel, id: second.id, reason: "Cancelled before transfer" }));
+  expect(await read()).toEqual(paid);
+  expect(await db.select().from(s.payoutRecipient)).toMatchObject([{ recipient }]);
+  await expect(db.delete(s.payout).where(eq(s.payout.id, first.id))).rejects.toMatchObject({ cause: { code: "23514" } });
+  expect(await db.select().from(s.payout).orderBy(s.payout.amountMinor)).toMatchObject([
+    { id: second.id, recipient, status: "rejected" }, { id: first.id, recipient: request.recipient, status: "completed" },
+  ]);
+});
+
+it("keeps requested, processing, completed and rejected transfers in four independent wallets", async () => {
+  const { db, world, projectId, participantId, userId, request, credit, actor } = await settlementFixture();
+  const usd = { ...credit, currency: "USD" };
+  await db.insert(p.commission).values([
+    { ...usd, id: "large", amountMinor: 12345n }, { ...usd, id: "small", amountMinor: 55n },
+    { ...usd, id: "pending", initialStatus: "pending_disbursal", amountMinor: 70000n },
+    { ...usd, id: "rejected", initialStatus: "rejected", amountMinor: 80000n },
+    { ...usd, id: "paid", initialStatus: "disbursed", disbursedAt: new Date(), amountMinor: 90000n },
+    { ...usd, id: "dated", disbursedAt: new Date(), amountMinor: 95000n },
+    { ...usd, id: "coupon", type: "discount", amountMinor: 60000n },
+    { ...usd, id: "another", participantId: world.p1.refereeParticipantId, amountMinor: 50000n },
+    { ...credit, id: "eur", currency: "EUR", amountMinor: 2001n },
+    { ...credit, id: "rub", amountMinor: 999n }, { ...credit, id: "gbp", currency: "GBP", amountMinor: 1n },
+  ]);
+  vi.stubEnv(namespace, "currencies");
+  const reserve = (currency: "USD" | "EUR" | "RUB" | "GBP", amountMinor: string) =>
+    db.transaction(tx => requestPayout(tx, userId, { ...request, idempotencyKey: `${currency}-${amountMinor}`, amountMinor, currency }));
+  await reserve("USD", "60");
+  const eur = await reserve("EUR", "50");
+  await db.transaction(tx => claimPayout(tx, actor, { projectId, id: eur.id }));
+  const rub = await reserve("RUB", "40");
+  await db.transaction(tx => claimPayout(tx, actor, { projectId, id: rub.id }));
+  await db.transaction(tx => completePayout(tx, actor, { projectId, id: rub.id, currency: "RUB", amountMinor: "40",
+    completedAt: new Date().toISOString(), idempotencyKey: "paid", externalReference: "transfer", paymentAndNoRefundVerified: true }));
+  const gbp = await reserve("GBP", "1");
+  await db.transaction(tx => rejectPayout(tx, actor, { projectId, id: gbp.id, reason: "Cancelled", transferNotExecutedVerified: false }));
+  await expect(reserve("GBP", "2")).rejects.toMatchObject({ code: "conflict" });
+  for (const [currency, eligibleMinor, reservedMinor, completedMinor, availableMinor] of [
+    ["USD", 12400n, 60n, 0n, 12340n], ["EUR", 2001n, 50n, 0n, 1951n],
+    ["RUB", 999n, 0n, 40n, 959n], ["GBP", 1n, 0n, 0n, 1n],
+  ] as const) expect(await db.transaction(tx => wallet(tx, projectId, participantId, currency)))
+    .toEqual({ eligibleMinor, reservedMinor, completedMinor, availableMinor });
+  expect(await db.$count(s.payout)).toBe(4);
+});
+
+it("keeps a confirmed 101 payment after partial refunds and restoration, outside native void and delivery", async () => {
+  const { db, world, userId, request } = await settlementFixture();
+  const f = await adjustmentFixture(db, world, "partial");
+  const { projectId } = f;
+  const admin = { kind: "user" as const, id: f.key.issuedBy, workspaceId: f.key.grant.workspaceId };
+  const run = <A, E>(op: Effect.Effect<A, E, Database>) => Effect.runPromise(op.pipe(Effect.provideService(Database, db)));
+  const origin = "https://receiver.example.test";
+  await run(createWebhookEndpoint(admin, { projectId, url: `${origin}/native`,
+    eventTypes: ["reward.earned", "reward.fulfilled", "reward.voided"] },
+  { allowedOrigins: new Set([origin]), allowPrivateTargets: false }));
+  const { reservationId } = await run(partnerOffer(f.key, "reserve", f.request));
+  await run(partnerOffer(f.key, "bind", f.bind(reservationId, "1010")));
+  const input = f.settle(reservationId, "1010");
+  const receipt = await run(partnerOffer(f.key, "settle", input));
+  const { id: commissionId, participantId } = receipt.purchase!.rewards[0]!;
+  await db.transaction(tx => decideCommission(tx, admin, { projectId, id: commissionId, status: "approved" }));
+  vi.stubEnv(namespace, "bank");
+  const { id } = await db.transaction(tx => requestPayout(tx, userId, { ...request, projectId, amountMinor: "101" }));
+  const target = { projectId, id };
+  await db.transaction(tx => claimPayout(tx, admin, target));
+  await db.transaction(tx => completePayout(tx, admin, { ...target, completedAt: new Date().toISOString(),
+    currency: request.currency, amountMinor: "101", paymentAndNoRefundVerified: true,
+    idempotencyKey: "confirmed", externalReference: "payment" }));
+  const balance = () => db.transaction(tx => wallet(tx, projectId, participantId, request.currency));
+  expect(await balance()).toMatchObject({ eligibleMinor: 101n, completedMinor: 101n, availableMinor: 0n });
+  for (const [body, eligibleMinor] of [[f.debit, 71n], [f.other, 51n], [f.restore, 71n]] as const) {
+    await run(adjustPartnerPurchase(f.adjuster, body));
+    expect(await balance()).toMatchObject({ eligibleMinor, reservedMinor: 0n, completedMinor: 101n, availableMinor: eligibleMinor - 101n });
+  }
+  expect(await run(Effect.flip(voidReward(admin, { projectId, rewardId: commissionId, operationKey: "forbidden",
+    reasonCode: "fraud", reason: "Wrong ledger" })))).toMatchObject({ code: "not_found" });
+  expect(await run(partnerOffer(f.key, "settle", input))).toEqual({ ...receipt, duplicate: true });
+  expect(await balance()).toMatchObject({ availableMinor: -30n });
+  expect(await db.$count(schema.rewardVoid, eq(schema.rewardVoid.projectId, projectId))).toBe(0);
+  expect(await db.$count(schema.rewardFulfillment, eq(schema.rewardFulfillment.projectId, projectId))).toBe(0);
+  const events = await db.select({ type: schema.webhookEvent.type }).from(schema.webhookEvent)
+    .where(eq(schema.webhookEvent.projectId, projectId));
+  expect(events.filter(event => event.type.startsWith("reward."))).toEqual([]);
+  expect(await db.$count(schema.webhookDelivery, eq(schema.webhookDelivery.projectId, projectId))).toBe(0);
 });

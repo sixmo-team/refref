@@ -26,13 +26,26 @@ const result = <A>(op: Effect.Effect<A, ReferralError, Database>) => run(Effect.
 }));
 
 it("mixedActivation: an open reservation or invoice cannot be stranded by a new purchase domain", async () => {
-  const { key, request, bind } = await offerFixture(db, world, "mixedguard");
+  const { key, request, bind, release, a } = await offerFixture(db, world, "mixedguard");
   const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  const projectId = request.productId;
+  const [reservation] = await db.select().from(p.reservation).where(eq(p.reservation.id, reservationId));
+  await db.insert(p.purchaseDomain).values([
+    { projectId, id: "native", engine: "native", evidence: "Native population" },
+    { projectId, id: "partner", engine: "partner", evidence: "Verified buyer" },
+  ]);
+  await db.insert(p.purchaseScope).values([
+    { projectId, participantId: a.participantId, domainId: "native" },
+    { projectId, participantId: reservation!.buyerId, domainId: "partner" },
+  ]);
   const activate = () => db.$client`UPDATE partner.project_policy SET ingress='mixed', mixed_evidence='audited'
     WHERE project_id=${request.productId}`;
   await expect(activate()).rejects.toMatchObject({ code: "23514", message: "Partner work in progress" });
   await run(partnerOffer(key, "bind", bind(reservationId, "1000")));
   await expect(activate()).rejects.toMatchObject({ code: "23514", message: "Partner work in progress" });
+  await run(partnerOffer(key, "release", release(reservationId)));
+  await activate();
+  expect(await db.select().from(p.projectPolicy).where(eq(p.projectPolicy.projectId, projectId))).toMatchObject([{ ingress: "mixed" }]);
 });
 it("sameTenantAThenBThenA: a zero invoice uses a code but never counts as a paid sale", async () => {
   const { key, request, bind, settle, b, resolve } = await offerFixture(db, world, "once");
@@ -47,11 +60,17 @@ it("sameTenantAThenBThenA: a zero invoice uses a code but never counts as a paid
   expect(receipt).toMatchObject({ kind: "zero", purchase: null, duplicate: false });
   expect(await run(partnerOffer(key, "settle", zero))).toEqual({ ...receipt, duplicate: true });
   expect(await db.$count(p.event, eq(p.event.projectId, projectId))).toBe(0);
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, projectId))).toBe(0);
+  expect(await db.$count(p.commission, eq(p.commission.projectId, projectId))).toBe(0);
   const [owner] = await db.select().from(p.resourceOwner).where(eq(p.resourceOwner.projectId, projectId));
   expect(owner).toMatchObject({ resourceType: "invoice", applicationId: receipt.applicationId, purchaseId: null });
   const reserve = (change: object) => result(partnerOffer(key, "reserve", { ...request, ...change }));
-  expect([await reserve({ checkoutId: "b", codeId: b.codeId }), await reserve({ checkoutId: "again" }),
-    await reserve({ checkoutId: "other", customerExternalId: "other" })]).toEqual(["ok", "conflict", "ok"]);
+  const next = await run(partnerOffer(key, "reserve", { ...request, checkoutId: "b", codeId: b.codeId }));
+  await run(partnerOffer(key, "bind", bind(next.reservationId, "0", "invoice-b")));
+  await run(partnerOffer(key, "settle", settle(next.reservationId, "0", "invoice-b")));
+  expect(await db.$count(p.application, eq(p.application.projectId, projectId))).toBe(2);
+  expect(await reserve({ checkoutId: "again" })).toBe("conflict");
+  expect(await reserve({ checkoutId: "other", customerExternalId: "other" })).toBe("ok");
   expect(await reserve({ consentId: "new" })).toBe("conflict");
   expect(await result(partnerOffer(key, "settle", { ...zero, evidenceId: "misc" }))).toBe("conflict");
 });
@@ -154,6 +173,9 @@ it("fullPaid: one authenticated invoice, exact stacked commissions, replay after
   expect(await result(partnerOffer(key, "release", release(reservationId)))).toBe("conflict");
   expect(await db.$count(p.firstClaim, eq(p.firstClaim.projectId, key.grant.projectId))).toBe(1);
   expect(await db.$count(p.commission, eq(p.commission.projectId, key.grant.projectId))).toBe(2);
+  expect(await db.select().from(p.purchase).where(eq(p.purchase.projectId, request.productId))).toMatchObject([
+    { eventId: receipt.purchase!.eventId, paidMinor: 1010n, currency: "RUB", resourceType: "invoice", externalResourceId: "invoice" },
+  ]);
 });
 
 it("racing reservations and invoices: no timeout release or reuse of a closed invoice", async () => {
@@ -177,9 +199,10 @@ it("racing reservations and invoices: no timeout release or reuse of a closed in
 
 it("closedInvoice: the exact benefit period can consume one final zero invoice instead of a grant", async () => {
   const { key, scope, request, bind, settle } = await offerFixture(db, world, "closedinvoice", false, true);
-  const { reservationId } = await run(partnerOffer(key, "reserve", request));
-  const periodEnd = endsAt(request.periodStart, "P1M")!;
-  const invoice = { ...bind(reservationId, "0"), periodEnd };
+  const periodStart = "2032-01-31T12:00:00.000Z", periodEnd = "2032-02-29T12:00:00.000Z";
+  const { reservationId } = await run(partnerOffer(key, "reserve", { ...request, periodStart }));
+  const invoice = { ...bind(reservationId, "0"), periodStart, periodEnd };
+  expect(await result(partnerOffer(key, "bind", { ...invoice, periodEnd: "2032-03-01T12:00:00.000Z" }))).toBe("conflict");
   expect(await result(partnerOffer(key, "bind", { ...invoice, agreedMinor: "1" }))).toBe("conflict");
   expect(await result(partnerOffer(key, "bind", invoice))).toBe("ok");
   expect(await result(partnerOffer(key, "settle", settle(reservationId, "1")))).toBe("conflict");
@@ -188,7 +211,7 @@ it("closedInvoice: the exact benefit period can consume one final zero invoice i
   expect(receipt).toMatchObject({ kind: "zero", duplicate: false, purchase: null });
   expect(await run(partnerOffer(key, "settle", zero))).toEqual({ ...receipt, duplicate: true });
   expect(await result(partnerOffer(key, "grant", { ...scope, reservationId, closedPlanRef: "closed", assignmentId: "grant",
-    evidenceId: "assigned", startsAt: request.periodStart, endsAt: periodEnd }))).toBe("conflict");
+    evidenceId: "assigned", startsAt: periodStart, endsAt: periodEnd }))).toBe("conflict");
   expect(await db.$count(p.application, eq(p.application.projectId, request.productId))).toBe(1);
   expect(await db.$count(p.purchase, eq(p.purchase.projectId, request.productId))).toBe(0);
 });

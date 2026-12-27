@@ -84,6 +84,7 @@ it("rejectBeforeBody: only the partner host and a live resolve grant reach the F
   expect((await post("invalid", "{")).statusCode).toBe(401);
   for (const denied of [native, classic, purchase]) expect((await post(denied.key, "{")).statusCode).toBe(403);
   expect((await post(sandbox.key, body)).statusCode).toBe(403);
+  expect((await post(sandbox.key, "{")).statusCode).toBe(403);
   expect((await post(key, "{", host, "text/plain")).json()).toEqual({ success: false,
     code: "UNSUPPORTED_MEDIA_TYPE", statusCode: 415, message: "JSON content type required" });
   expect((await post(key, "x".repeat(256 * 1024 + 1))).statusCode).toBe(413);
@@ -101,6 +102,7 @@ it("rejectBeforeBody: only the partner host and a live resolve grant reach the F
   try {
     await db.update(schema.workspaceMember).set({ role: "member" }).where(member);
     expect((await preview()).statusCode).toBe(403);
+    expect((await post(key, "{")).statusCode).toBe(403);
   } finally { await db.update(schema.workspaceMember).set({ role: "admin" }).where(member); }
 });
 
@@ -232,4 +234,24 @@ it("previews a new group without adoption and requires proof for existing groups
   await db.update(p.projectPolicy).set({ ingress: "mixed", mixedEvidence: "disjoint scopes" }).where(eq(p.projectPolicy.projectId, projectId));
   expect((await preview({ customerExternalId: "unmapped" })).statusCode).toBe(422);
   expect((await preview()).statusCode).toBe(200);
+});
+
+it.each(["banned", "unverified", "service"])("resolve immediately refuses a now %s owner without creating any business records", async reason => {
+  const { ownerUserId: userId, preview } = first;
+  const person = eq(schema.user.id, userId);
+  const counts = () => Promise.all([db.$count(schema.participant), db.$count(p.identity), db.$count(p.referral),
+    db.$count(p.event), db.$count(p.acceptance), db.$count(p.purchase), db.$count(p.commission)]);
+  expect((await preview()).statusCode).toBe(200);
+  const before = await counts();
+  try {
+    if (reason === "unverified") await db.update(schema.user).set({ emailVerified: false }).where(person);
+    else await db.insert(p.accountState).values({ userId, banned: reason === "banned", service: reason === "service" });
+    const denied = await preview();
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ success: false, code: "FORBIDDEN" });
+    expect(await counts()).toEqual(before);
+  } finally {
+    if (reason === "unverified") await db.update(schema.user).set({ emailVerified: true }).where(person);
+    else await db.delete(p.accountState).where(eq(p.accountState.userId, userId));
+  }
 });

@@ -46,6 +46,7 @@ it("partner-only: a frozen key, another product and untrusted extra facts never 
   expect((await post("reserve", f.request, frozen)).statusCode).toBe(403);
   expect((await post("reserve", f.request, secret, direct)).statusCode).toBe(404);
   expect((await post("reserve", { ...f.request, productId: "other" })).statusCode).toBe(403);
+  expect((await post("reserve", { ...f.request, programId: "other" })).statusCode).toBe(403);
   expect((await post("reserve", { ...f.request, amountDue: 0 })).statusCode).toBe(400);
   expect((await post("resolve", f.resolve)).json()).toMatchObject({ termsId: f.request.termsId, codeId: f.a.codeId });
 });
@@ -67,4 +68,12 @@ it("lostResponse: strict money, one complete ACK, and no new intake once disable
   expect((await post("settle", input)).json()).toEqual({ ...original.json(), duplicate: true });
   expect((await post("reserve", { ...f.request, checkoutId: "second" })).statusCode).toBe(403);
   expect((await post("release", f.release(reservationId))).statusCode).toBe(409);
+  // Exhaust the billing credential, not the IP or the project.
+  const { key } = await auth.api.verifyApiKey({ body: { key: secret } });
+  await db.update(schema.requestLimit).set({ count: 120 }).where(eq(schema.requestLimit.key, `partner:key:${key!.id}`));
+  const limited = await post("settle", input);
+  expect(limited.statusCode).toBe(429);
+  expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+  const alternate = await issue(f.key.grant.actions);
+  expect((await post("settle", input, alternate)).json()).toEqual({ ...original.json(), duplicate: true });
 });
