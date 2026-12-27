@@ -904,7 +904,7 @@ describe("Workspace and Project isolation of shared services", () => {
   });
 
   it.each(cases)(
-    "rejects $label and writes nothing",
+    "[%#] rejects $label and writes nothing",
     async ({ row, workspace, own, other, code, ...variant }) => {
       const before = await tableChecksums(sql);
       const environment =

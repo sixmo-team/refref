@@ -28,7 +28,16 @@ test("running one filtered variant cannot stand in for the whole table", () => {
   const b = { ...a, name: "after" };
   assert.equal(correlate(bindings, [a])[0].state, "incomplete");
   assert.equal(correlate(bindings, [a, a])[0].state, "incomplete");
+  assert.equal(correlate(bindings, [a, b, b])[0].state, "incomplete");
   assert.equal(correlate(bindings, [a, b])[0].state, "observed");
+  const table = bind(cases.slice(0, 1), header + "2\t.:14*3\tAll indexed isolation cases\n");
+  const variants = [0, 1, 2].map(i => ({ ...a, name: `[${i}] refused` }));
+  assert.equal(correlate(table, variants)[0].state, "observed");
+  const filtered = variants.slice(1);
+  // Matching runs can both be incomplete.
+  assert.equal(compareRerun({ commit: "T", tree: "same", events: filtered },
+    { commit: "I", tree: "same", events: filtered }, ["F", "T"]), 2);
+  assert.equal(correlate(table, filtered)[0].state, "incomplete");
 });
 test("an operator stand is never counted locally or allowed to hide a missing or failed local probe", () => {
   const cases = [{ feature: "selfhost:Z19", targetSuite: suite, case: "readiness" }];

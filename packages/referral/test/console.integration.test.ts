@@ -496,7 +496,7 @@ describe("Workspace and Project isolation of Console services", () => {
       })),
     ),
   )(
-    "refuses $label and writes nothing",
+    "[%#] refuses $label and writes nothing",
     async ({ row, principal, input, code }) => {
       const before = await tableChecksums(sql);
       expect(await outcome(row.run(principal(), input(row)))).toEqual({

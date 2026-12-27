@@ -751,7 +751,7 @@ describe("Console isolation on PostgreSQL", () => {
     expect(await tableChecksums(sql)).toEqual(before);
   });
   it.each(cases([...reads, ...writes]))(
-    "answers NOT_FOUND for $label and writes nothing",
+    "[%#] answers NOT_FOUND for $label and writes nothing",
     async ({ entry, user, own, other }) => {
       const before = await tableChecksums(sql);
       const response = await call(

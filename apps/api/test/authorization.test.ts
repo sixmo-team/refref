@@ -212,7 +212,7 @@ describe("API tenant authorization", () => {
     ["project-a", "program-a2"],
     ["project-a", "program-b"],
   ])(
-    "rejects reward rules outside Project/Workspace scope",
+    "[%#] rejects reward rules outside Project/Workspace scope",
     async (projectId, programId) => {
       const response = await app.inject({
         method: "GET",

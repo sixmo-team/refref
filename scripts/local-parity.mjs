@@ -58,7 +58,8 @@ export function correlate(bindings, events) {
     const unseen = anchors.filter(key => !groups.has(key));
     const state = item.case.startsWith("[E] ") ? "external" : !anchors.length ? "unbound" :
       anchors.some(key => groups.has(key) && (groups.get(key).some(t => !t.ok) ||
-        (variants.has(key) && titles.get(key) !== variants.get(key)))) ? "incomplete" :
+        groups.get(key).length !== titles.get(key) ||
+        (!operator.has(key) && titles.get(key) !== (variants.get(key) ?? 1)))) ? "incomplete" :
       unseen.some(key => !operator.has(key)) ? "missing" : unseen.length ? "operator" : "observed";
     return { row, id: register(item), feature: item.feature, source: item.sourceSuite, case: item.case,
       expected: item.expected, state, anchors, unseen, reason };
