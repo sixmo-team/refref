@@ -363,6 +363,22 @@ test('a site export must not enter the product even with a digest in the invento
   input('apps/www/content/page.mdx', 'site only');
   assert.deepEqual(check(), ['site requires a separate export and admission']);
 });
+test('an expired installation can be stopped, never started, audited or changed under that approval', t => {
+  const { root, host, report, signed, check } = fixture(t);
+  const approved = signed();
+  const expired = Date.parse(expiresAt) + 3600000;
+  const down = (envelope, time = expired) => checkAdmission(root, envelope, time, host, undefined, 'down');
+  assert.deepEqual(down(approved), []);
+  assert.deepEqual(check(approved, expired), ['report validity']);
+  assert.deepEqual(down(approved, now - 1), ['report validity']);
+  assert.deepEqual(down({ ...approved, signature: Buffer.alloc(64) }), ['signature']);
+  const audit = { scope: 'all', write: () => assert.fail('Expired report published') };
+  assert.deepEqual(checkAdmission(root, approved, expired, host, audit, 'down'), ['report validity']);
+  report.expiresAt = report.issuedAt;
+  assert.deepEqual(down(signed()), ['report validity']);
+  writeFileSync(join(root, 'pnpm-lock.yaml'), 'replaced');
+  assert.ok(down(approved).includes('pnpm-lock.yaml'));
+});
 test('rejectsReusedAdmission: exact raw signature, UTC validity and every file of the reviewed tree', t => {
   const { check, root, signed, lock, input, report } = fixture(t);
   const approved = signed();

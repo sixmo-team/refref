@@ -667,14 +667,18 @@ function trustedHost() {
 
 // The JS caller, not the signed content, owns the trust context. The CLI has
 // no override for its trust roots, platform, clock, policy or input paths.
-export function checkAdmission(root, envelope, now, host, audit) {
+export function checkAdmission(root, envelope, now, host, audit, operation) {
   try {
     host ??= trustedHost();
     requireThat(host.publicKey.asymmetricKeyType === 'ed25519' && verify(null, envelope.bytes, host.publicKey, envelope.signature), 'signature');
     const report = document(envelope.bytes);
     fields(report, ['schema', 'issuedAt', 'expiresAt', 'platform', 'node', 'pnpm', 'undici', 'inputs', 'artifacts', 'images', 'reviews', 'overrides', 'exceptions'], 'report fields');
     const issued = timestamp(report.issuedAt), expires = timestamp(report.expiresAt);
-    requireThat(report.schema === policy.schema && Number.isFinite(now) && issued <= now && now < expires && expires - issued <= maxAge, 'report validity');
+    // Shutdown still authenticates the exact old export. A renewed report
+    // would not match the release pinned to the running installation.
+    requireThat(report.schema === policy.schema && Number.isFinite(now) && issued <= now &&
+      issued < expires && expires - issued <= maxAge &&
+      (now < expires || (operation === 'down' && !audit)), 'report validity');
     requireThat(report.platform === policy.platform && report.platform === host.platform && report.node === host.node &&
       version.test(report.node) && Number(report.node.split('.')[0]) === policy.nodeMajor && report.pnpm === policy.pnpm &&
       report.undici === host.undici && version.test(report.undici), 'unsupported toolchain');
@@ -725,7 +729,7 @@ if (!isMainThread && workerData?.status instanceof Int32Array) {
 } else if (import.meta.main !== false) {
   try {
     const scope = process.argv[2];
-    requireThat((process.argv.length === 2 || (process.argv.length === 3 && ['--all', '--prod'].includes(scope))) &&
+    requireThat((process.argv.length === 2 || (process.argv.length === 3 && ['--all', '--prod', '--down'].includes(scope))) &&
       !process.execArgv.length && !process.env.NODE_OPTIONS, 'unexpected options');
     const host = trustedHost();
     const read = name => {
@@ -733,8 +737,9 @@ if (!isMainThread && workerData?.status instanceof Int32Array) {
       requireThat(lstatSync(path).isFile(), 'invalid report file');
       return readFileSync(path);
     };
-    const audit = scope && { scope: scope.slice(2), write: summary => console.log(JSON.stringify(summary)) };
-    const result = checkAdmission(process.cwd(), { bytes: read('report.json'), signature: read('report.sig') }, Date.now(), host, audit);
+    const operation = scope?.slice(2);
+    const audit = operation && operation !== 'down' && { scope: operation, write: summary => console.log(JSON.stringify(summary)) };
+    const result = checkAdmission(process.cwd(), { bytes: read('report.json'), signature: read('report.sig') }, Date.now(), host, audit, operation);
     if (result.length) process.exitCode = 1;
   } catch {
     process.exitCode = 1;

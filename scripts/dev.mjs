@@ -277,6 +277,7 @@ async function main([command, ...args]) {
     const env = cleanEnv("/tmp");
     const verifier = ["/opt/refref/scripts/supply.mjs"];
     if (command === "audit") verifier.push(prod ? "--prod" : "--all");
+    if (command === "down") verifier.push("--down");
     await runCommand("/opt/refref/bin/node", verifier, controller.signal, env);
     if (command === "audit") return;
     isolatedWorker();
