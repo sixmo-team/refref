@@ -142,6 +142,9 @@ async function verifyWorker(context, user) {
 // Only synthetic identities are bulk-loaded. Authentication, search, role
 // changes, key creation and revocation use the real browser and services.
 async function verifyTeam(pg, stand, browser, page, workspace) {
+  // The preceding account journeys also sign up on loopback. Better Auth
+  // allows three per IP and resets after 10 s without another signup.
+  const nextSignup = performance.now() + 10_100;
   const { coreRequest, workspaceTail } = await import("../apps/e2e/sanity/fixtures/journey.ts");
   const { signup } = await import("../apps/e2e/sanity/fixtures/account.ts");
   const directory = await coreRequest(page, stand, "/api/auth/organization/create", {
@@ -176,6 +179,8 @@ async function verifyTeam(pg, stand, browser, page, workspace) {
   const owner = await browser.newPage({ locale: "en-US" });
   const other = await browser.newPage({ locale: "en-US" });
   try {
+    const remaining = nextSignup - performance.now();
+    if (remaining > 0) await pause(remaining);
     await signup(stand, owner, `${origins.auth}/callback`);
     const invited = await signup(stand, other, `${origins.auth}/callback`);
     await workspaceTail(stand, owner, other, invited.email);
