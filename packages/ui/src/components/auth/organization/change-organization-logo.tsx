@@ -1,6 +1,7 @@
 "use client";
 
 import { fileToBase64 } from "@better-auth-ui/core";
+import { profileImageTypes, safeProfileImage } from "@refref/types";
 import type { OrganizationAuthClient } from "@better-auth-ui/core/plugins/organization";
 import { useAuth, useAuthPlugin } from "@better-auth-ui/react";
 import {
@@ -60,11 +61,14 @@ export function ChangeOrganizationLogo({
     setIsUploading(true);
 
     try {
+      // Local change: apply the same raster and body limits as Core.
+      if (!profileImageTypes.includes(file.type)) throw new Error("Unsupported logo");
       const resized =
         (await logo.resize?.(file, logo.size, logo.extension)) || file;
 
       const image =
         (await logo.upload?.(resized)) || (await fileToBase64(resized));
+      if (!safeProfileImage(image)) throw new Error("Invalid logo");
 
       updateOrganization(
         { data: { logo: image } },
@@ -74,16 +78,15 @@ export function ChangeOrganizationLogo({
           onSettled: () => setIsUploading(false),
         },
       );
-    } catch (error) {
+    } catch {
       setIsUploading(false);
-      console.error("[Better Auth UI] Image operation failed", error);
       toast.error(localization.errors.imageUploadFailed);
     }
   }
 
   async function handleDelete() {
     if (!canUpdate.data?.success) return;
-    const currentLogo = activeOrganization?.logo;
+    const currentLogo = safeProfileImage(activeOrganization?.logo);
 
     updateOrganization(
       { data: { logo: "" } },
@@ -98,8 +101,7 @@ export function ChangeOrganizationLogo({
           try {
             await logo.delete?.(currentLogo);
             toast.success(organizationLocalization.logoDeletedSuccess);
-          } catch (error) {
-            console.error("[Better Auth UI] Image operation failed", error);
+          } catch {
             toast.error(localization.errors.imageDeleteFailed);
           } finally {
             setIsDeleting(false);
@@ -122,7 +124,7 @@ export function ChangeOrganizationLogo({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept={profileImageTypes.join(",")}
         className="hidden"
         onChange={handleFileChange}
       />

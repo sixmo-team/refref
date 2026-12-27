@@ -315,7 +315,7 @@ describe("Better Auth through core", () => {
       const { response } = await signUp(secure);
       expect(response.cookies).toContainEqual(
         expect.objectContaining({
-          name: "__Secure-better-auth.session_token",
+          name: "__Secure-refref.session_token",
           sameSite: "None",
           secure: true,
         }),
@@ -656,4 +656,24 @@ describe("/apps/v1 request limits", () => {
     );
     expect((await getOn(1, url, {})).statusCode).toBe(401);
   });
+});
+
+it("shares a host without accepting another service's session cookie", async () => {
+  const { userId, response } = await signUp();
+  const token = response.cookies.find(({ name }) => name === "refref.session_token")!.value;
+  const foreign = `better-auth.session_token=${token}`;
+  const url = probe(await personalWorkspace(userId));
+  const cookie = `better-auth.session_token=another-service; refref.session_token=${token}`;
+  expect((await get(url, { cookie })).json()).toMatchObject({ userId });
+  expect((await get(url, { cookie: foreign })).statusCode).toBe(401);
+  expect((await get("/api/auth/get-session", { cookie: foreign })).json()).toBeNull();
+});
+
+it("profile rename cannot replace or unverify the mailbox", async () => {
+  const { userId, cookie, email } = await signUp();
+  const update = (patch: object) => postJson("/api/auth/update-user", { name: "Renamed", ...patch }, { cookie });
+  expect((await update({ email: "someone-else@example.test", emailVerified: false })).statusCode).toBe(400);
+  expect((await update({})).statusCode).toBe(200);
+  expect(await db.select().from(schema.user).where(eq(schema.user.id, userId)))
+    .toMatchObject([{ name: "Renamed", email, emailVerified: true }]);
 });

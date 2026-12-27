@@ -212,3 +212,32 @@ describe("email verification pages", () => {
     }
   });
 });
+
+it("keeps checked program, merchant and explicit invitation returns separate from form credentials", () => {
+  const program = `${app}/participant-portal/join/program-123`;
+  const invite = "/accept-invitation/invite_123";
+  const entry = `?${new URLSearchParams({ redirectTo: program })}`;
+  const explicit = `/sign-in?redirectTo=${encodeURIComponent(invite)}`;
+  for (const search of ["", entry]) {
+    expect(authAppHref(`${explicit}&token=spent`, search, config, authApp)).toBe(explicit);
+    expect(authAppHref("/callback", new URL(explicit, authApp).search, config, authApp)).toBe(invite);
+  }
+  expect(authAppHref("/check-email?email=ada%40example.test", entry, config, authApp)).toBe(`/check-email${entry}`);
+  expect(authAppHref("/sign-in?token=spent", entry, config, authApp)).toBe(`/sign-in${entry}`);
+  expect(authAppHref(`${app}/dashboard`, entry, config, authApp)).toBe(callbackPath(`${app}/dashboard`));
+  expect(authAppHref(`${app}/`, entry, config, authApp)).toBe(callbackPath(`${app}/`));
+  expect(verifiedCallback(program, authApp, config)).toBe(program);
+  expect(verifiedCallback(`${app}/callback`, authApp, config)).toBeUndefined();
+});
+
+it.each([
+  "https://foreign.example/", "//foreign.example", "/\\foreign.example", "/%2f%2fforeign.example",
+  "/participant-portal/join/p?email=private", "/participant-portal/join/p#private",
+  "/participant-portal/join/p/../other", "/participant-portal/join/p%2fother", `${app}/dashboard\u0085`,
+])("drops %j before navigation and rejects the same callback on the server", value => {
+  for (const target of value.startsWith("/") ? [value, app + value] : [value]) {
+    const search = `?${new URLSearchParams({ redirectTo: target })}`;
+    expect(authAppHref("/sign-in", search, config, authApp)).toBe("/sign-in");
+    expect(verifiedCallback(target, authApp, config)).toBeUndefined();
+  }
+});

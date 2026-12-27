@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createMemoryHistory, isRedirect } from "@tanstack/react-router";
+import { createMemoryHistory, createRootRoute, createRouter, isRedirect } from "@tanstack/react-router";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { projectWebsite } from "./lib/project-onboarding";
 import {
   afterEach,
   beforeAll,
@@ -57,8 +59,8 @@ const auth = vi.hoisted(() => {
     isPending: false,
     isRefetching: false,
   };
-  const notify = () => {
-    snapshot = { ...snapshot, data: session() };
+  const notify = (refreshing = false) => {
+    snapshot = { ...snapshot, data: session(), isPending: refreshing, isRefetching: refreshing };
     listeners.forEach((listener) => listener());
   };
   const subscribe = (listener: () => void) => {
@@ -830,4 +832,180 @@ describe("settings", () => {
     );
     await waitFor(() => expect(text()).toContain("Profile cards"));
   });
+
+  it("does not offer a password form or promise a social provider on a magic-link-only installation", async () => {
+    const { config } = await import("./lib/config");
+    const original = config.signInMethods;
+    authClient.organization.list.mockResolvedValue({ data: [], error: null });
+    try {
+      config.signInMethods = { ...original, password: false, magicLink: true, google: false };
+      await open("/settings/account/security");
+      await waitFor(() => expect(text()).toContain("Password sign-in is disabled"));
+      expect(text()).not.toContain("social account");
+      expect(container?.querySelector('input[type="password"]')).toBeNull();
+      expect(consoleRequests()).toEqual([]);
+    } finally {
+      config.signInMethods = original;
+    }
+  });
+});
+
+it("normalizes a bare website at the product step and blocks a blank provider even on direct submit", async () => {
+  expect(projectWebsite("example.test")).toBe("https://example.test");
+  await open("/ws_a/projects");
+  const click = async (label: string) => {
+    const scope = document.querySelector('[role="dialog"]') ?? document;
+    await act(async () => [...scope.querySelectorAll("button")].find(b => b.textContent.trim() === label)!.click());
+  };
+  const fill = (id: string, value: string) => act(() => {
+    const input = document.getElementById(id)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await waitFor(() => expect(text()).toContain("Zeta"));
+  await click("Create Project");
+  await waitFor(() => expect(document.getElementById("project-name")).not.toBeNull());
+  fill("project-name", "Shop");
+  fill("project-url", "example.test");
+  await click("Add details");
+  act(() => document.getElementById("goal-referrals")!.click());
+  await click("Next");
+  act(() => document.getElementById("app-saas")!.click());
+  await click("Next");
+  act(() => document.getElementById("provider-other")!.click());
+  fill("project-provider", "   ");
+  const form = document.getElementById("project-provider")!.closest("form")!;
+  expect(form.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
+  await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  fill("project-provider", "Unselected service");
+  act(() => document.getElementById("provider-stripe")!.click());
+  await click("Create Project");
+  await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(JSON.parse(String(post[1]?.body))).toEqual({ name: "Shop", url: "https://example.test",
+    onboarding: { appType: "saas", useCase: ["referrals"], paymentProvider: "stripe" } });
+});
+
+it("isolates pending project reads across workspace navigation, even after the earlier reply arrives", async () => {
+  const router = await open("/ws_a/projects");
+  await waitFor(() => expect(text()).toContain("Zeta"));
+  const late = Promise.withResolvers<Response>();
+  fetch.mockImplementationOnce(() => late.promise);
+  const refresh = queryClient.invalidateQueries({ queryKey: ["console", "ws_a", "project.getAll"] });
+  await waitFor(() => expect(consoleRequests().filter(path => path === "/apps/v1/workspaces/ws_a/projects")).toHaveLength(2));
+  await act(async () => { await router.navigate({ href: "/ws_b/projects" }); });
+  await waitFor(() => expect(text()).toContain("Beta project"));
+  expect(text()).not.toContain("Zeta");
+  await act(async () => {
+    late.resolve(json(200, [{ ...project("late", "Private late result"), sandbox: { id: "test", slug: "test" } }]));
+    await refresh;
+  });
+  expect(text()).not.toMatch(/Private late result|Zeta/);
+  const cached = JSON.stringify(queryClient.getQueriesData({ queryKey: ["console", "ws_b"] }));
+  expect(cached).toContain("Beta project");
+  expect(cached).not.toMatch(/Private late result|Zeta/);
+});
+
+it("retains dirty form controls for the same refreshing session, never on a same-person login after logout", async () => {
+  await open("/ws_a/prj_acme/settings/general");
+  await waitFor(() => expect(inputs()).toContain("https://acme.example.test"));
+  const input = [...container!.querySelectorAll("input")].find(el => el.value === "https://acme.example.test")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://private-draft.test");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  for (const refreshing of [true, false]) {
+    act(() => auth.notify(refreshing));
+    expect(input.isConnected).toBe(true);
+    expect(input.value).toBe("https://private-draft.test");
+    expect(text()).toContain("Remove website");
+  }
+  stubPageLoads("http://localhost:3000/ws_a/prj_acme/settings/general");
+  projects["ws_a"] = [];
+  act(() => { auth.state.signedIn = false; auth.notify(); });
+  expect(input.isConnected).toBe(false);
+  expect(queryClient.getQueriesData({ queryKey: ["console"] })).toEqual([]);
+  await act(async () => { auth.state.signedIn = true; auth.notify(); });
+  expect(inputs()).not.toContain("https://private-draft.test");
+  expect(inputs()).not.toContain("https://acme.example.test");
+});
+
+it("resolves one suspended first read through the Console provider without a lower boundary", async () => {
+  const rows = Promise.withResolvers<string>();
+  let loads = 0;
+  function Referrals() {
+    const query = useSuspenseQuery({ queryKey: ["referrals"], queryFn: () => { loads++; return rows.promise; } });
+    return <p>{query.data}</p>;
+  }
+  const router = createRouter({ routeTree: createRootRoute({ component: Referrals }),
+    history: createMemoryHistory({ initialEntries: ["/"] }) });
+  container = document.body.appendChild(document.createElement("div"));
+  root = createRoot(container);
+  await act(async () => root?.render(<App router={router as unknown as Parameters<typeof App>[0]["router"]} />));
+  await waitFor(() => expect(loads).toBe(1));
+  await act(async () => rows.resolve("Loaded referral data"));
+  await waitFor(() => expect(text()).toContain("Loaded referral data"));
+  expect(loads).toBe(1);
+});
+
+it("conceals the unpublished admission draft during revalidation and recovery, then drops it on every scope change", async () => {
+  const product = "/prj_acme/partners/";
+  projects["ws_b"] = [{ ...project("acme", "Beta shop"), workspaceId: "ws_b" }];
+  let fail = false;
+  vi.stubGlobal("fetch", async (input: URL | RequestInfo, init?: RequestInit) => {
+    const path = urlOf(input).pathname;
+    const match = /workspaces\/([^/]+)\/projects\/prj_acme\/partner\/programs\/([^/]+)\/settings$/.exec(path);
+    if (!match) return path.includes("/partner/")
+      ? json(404, { error: { code: "NOT_FOUND", message: "No matching record" } }) : fetch(input, init);
+    if (fail) return json(409, { error: { code: "CONFLICT", message: "Reading a competing edition" } });
+    return json(200, {
+      programId: match[2], name: "Shop", mode: "classic", version: 1, status: "active",
+      startDate: null, endDate: null, current: true, enabled: true, termsId: "terms-1",
+      fingerprint: "a".repeat(64), publishedAt: at, economics: { currency: "USD" }, effectiveRules: [],
+      body: `Published by ${match[1]} for ${match[2]} to ${auth.state.userId}`,
+    });
+  });
+  const router = await open(`/ws_a${product}tea`);
+  const editor = () => document.querySelector<HTMLTextAreaElement>("#partner-body");
+  const draft = "Unpublished merchant terms";
+  function editDraft() {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), draft);
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(editor()?.value).toBe(draft);
+  }
+  await waitFor(() => expect(editor()?.value).toBe("Published by ws_a for tea to user-a"));
+  editDraft();
+  act(() => auth.notify(true));
+  expect(editor()).toBeNull();
+  expect(text()).not.toContain(draft);
+  act(() => auth.notify());
+  await waitFor(() => expect(editor()?.value).toBe(draft));
+  fail = true;
+  await act(async () => queryClient.invalidateQueries({ queryKey: ["console", "ws_a", "partner.settings"] }));
+  await waitFor(() => expect(text()).toContain("Could not verify the program settings"));
+  expect(editor()).toBeNull();
+  expect(text()).not.toContain(draft);
+  fail = false;
+  await act(async () => {
+    const alert = [...document.querySelectorAll('[role="alert"]')].find(node => node.textContent.includes("Could not verify"));
+    alert!.querySelector("button")!.click();
+  });
+  await waitFor(() => expect(editor()?.value).toBe(draft));
+  for (const workspace of ["ws_a", "ws_b"]) {
+    await act(async () => { await router.navigate({ href: `/${workspace}${product}coffee` }); });
+    await waitFor(() => expect(editor()?.value).toBe(`Published by ${workspace} for coffee to user-a`));
+    editDraft();
+  }
+  const assign = stubPageLoads("http://localhost:3000/ws_b/prj_acme/partners/coffee");
+  act(() => { auth.state.userId = "user-b"; auth.notify(); });
+  expect(editor()).toBeNull();
+  expect(assign).toHaveBeenCalledWith("/");
+  act(() => root!.unmount());
+  container!.remove();
+  expect(queryClient.getQueriesData({ queryKey: ["console", "ws_b", "partner.settings"] })).toEqual([]);
+  await open(`/ws_b${product}coffee`);
+  await waitFor(() => expect(editor()?.value).toBe("Published by ws_b for coffee to user-b"));
 });

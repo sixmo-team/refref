@@ -68,6 +68,7 @@ import {
   defaultWorkspaceName,
   checkedCallback,
   checkedResetReturn,
+  safeProfileImage,
   originSchema,
   maxApiKeyDays,
   maxApiKeyNameLength,
@@ -749,6 +750,8 @@ export function getAuth(config: AuthConfig): Auth {
             clientId: google.clientId,
             clientSecret: google.clientSecret,
             disableSignUp,
+            // Do not store an external tracking URL as a person's avatar.
+            mapProfileToUser: () => ({ image: null }),
           },
         };
       }
@@ -863,6 +866,8 @@ export function getAuth(config: AuthConfig): Auth {
     // errors and SQL parameters. Typed API errors retain their HTTP mapping.
     onAPIError: { errorURL: `${linkBaseURL}/callback`, throw: true },
     advanced: {
+      // Other Better Auth services can share the host. Never consume their default cookie.
+      cookiePrefix: "refref",
       backgroundTasks: { handler },
       database: { generateId: generateBetterAuthId },
       defaultCookieAttributes:
@@ -918,6 +923,8 @@ export function getAuth(config: AuthConfig): Auth {
             if (!owner) throw new APIError("FORBIDDEN", { message: "Workspace owner required." });
           },
           beforeCreateOrganization: async ({ organization }) => {
+            if (organization.logo != null && !safeProfileImage(organization.logo))
+              throw new APIError("BAD_REQUEST", { message: "Invalid Workspace logo." });
             const { slug } = organization;
             if (slug !== undefined && !isValidWorkspaceSlug(slug))
               throw new APIError("BAD_REQUEST", {
@@ -926,6 +933,8 @@ export function getAuth(config: AuthConfig): Auth {
               });
           },
           beforeUpdateOrganization: async ({ organization }) => {
+            if (organization.logo != null && !safeProfileImage(organization.logo))
+              throw new APIError("BAD_REQUEST", { message: "Invalid Workspace logo." });
             if (organization.slug !== undefined)
               throw new APIError("BAD_REQUEST", {
                 message: "A Workspace slug does not change after creation.",
@@ -1012,6 +1021,13 @@ export function getAuth(config: AuthConfig): Auth {
         // Better Auth merges a before-hook's returned context into the endpoint.
         // Validate and use the same canonical value in state, mail and redirects.
         const normalized: { body?: Record<string, string>; query?: Record<string, string> } = {};
+        if (!enablePasswordAuth && (ctx.path === "/change-password" || ctx.path === "/reset-password"))
+          throw new APIError("FORBIDDEN", { message: "Password sign-in is disabled." });
+        if (ctx.path === "/update-user" || ctx.path === "/sign-up/email") {
+          const image: unknown = ctx.body?.image;
+          if (image != null && !safeProfileImage(image))
+            throw new APIError("BAD_REQUEST", { message: "Invalid profile image." });
+        }
         for (const key of ["callbackURL", "newUserCallbackURL", "errorCallbackURL", "redirectTo"] as const) {
           const body: unknown = ctx.body;
           const value = typeof body === "object" && body && Object.hasOwn(body, key)
@@ -1152,7 +1168,15 @@ export function getAuth(config: AuthConfig): Auth {
   const auth: Auth = Object.assign(instance, {
     handler: async (request: Request) => {
       try {
-        return await handle(request);
+        const response = await handle(request);
+        // BA checks absolute destinations before the endpoint hook. Only URL
+        // validation errors are bad input; an untrusted Origin stays forbidden.
+        if (response.status !== 403 || !response.headers.get("content-type")?.includes("application/json"))
+          return response;
+        const body = await response.text();
+        const { code } = JSON.parse(body);
+        const invalidDestination = /^INVALID_(?:(?:ERROR_|NEW_USER_)?CALLBACK|REDIRECT)_URL$/.test(code);
+        return new Response(body, { status: invalidDestination ? 400 : 403, headers: response.headers });
       } catch {
         logger?.error("Authentication request failed");
         return new Response(null, { status: 500, headers: { "cache-control": "no-store" } });

@@ -9,6 +9,7 @@ import { AuthProvider } from "@refref/ui/components/auth/auth-provider";
 import { authUIOptions } from "@refref/ui/lib/auth-ui";
 import {
   createRootRouteWithContext,
+  redirect,
   Link,
   Outlet,
   useRouter,
@@ -24,13 +25,18 @@ export interface RouterContext {
   /** The build-time configuration. */
   config: AuthAppConfig;
   emailHintFor: (pathname: string) => string | undefined;
-  invitationHint?: { path: string; email: string };
 }
 
 export const Route = createRootRouteWithContext<RouterContext>()({
-  beforeLoad: ({ context, location, preload }) => ({
-    emailHint: preload ? undefined : context.emailHintFor(location.pathname),
-  }),
+  beforeLoad: ({ context, location, preload }) => {
+    if (!context.config.signInMethods.password && /^\/reset-password\/?$/.test(location.pathname))
+      redirect({
+        href: authAppHref("/sign-in", location.searchStr, context.config, window.location.origin),
+        replace: true,
+        throw: true,
+      });
+    return { emailHint: preload ? undefined : context.emailHintFor(location.pathname) };
+  },
   component: RootLayout,
   notFoundComponent: NotFound,
   errorComponent: LoadError,

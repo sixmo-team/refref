@@ -3,6 +3,7 @@
 import type { UsernameAuthClient } from "@better-auth-ui/core/plugins/username";
 import { useAuth, useSession } from "@better-auth-ui/react";
 import type { User } from "better-auth";
+import { safeProfileImage } from "@refref/types";
 import { User2 } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -49,6 +50,8 @@ export function UserAvatar({
   }
 
   const resolvedUser = user ?? session?.user;
+  // Local change: never load a third-party profile URL from the session.
+  const image = safeProfileImage(resolvedUser?.image);
 
   const initials = (
     resolvedUser?.username ||
@@ -66,7 +69,8 @@ export function UserAvatar({
       )}
     >
       <AvatarImage
-        src={resolvedUser?.image ?? undefined}
+        key={image}
+        src={image}
         alt={
           resolvedUser?.displayUsername ||
           resolvedUser?.name ||

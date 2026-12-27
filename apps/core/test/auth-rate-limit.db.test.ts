@@ -84,3 +84,17 @@ describe("Better Auth rate limit", () => {
     expect((await signIn(1, "198.51.100.5")).statusCode).toBe(401);
   });
 });
+
+it("rejects a foreign origin before registering a user or creating a verification", async () => {
+  const email = "denied@origin.test";
+  const state = () => Promise.all([db.$count(schema.user), db.$count(schema.verification), db.$count(schema.session)]);
+  const before = await state();
+  const result = await instances[0]!.inject({
+    method: "POST", remoteAddress: "198.51.100.35", url: "/api/auth/sign-up/email",
+    headers: { origin: "https://foreign.example", cookie: "unrelated=value" },
+    payload: { email, password: "synthetic-password", name: "Blocked" },
+  });
+  expect(result.statusCode).toBe(403);
+  expect(result.headers["set-cookie"]).toBeUndefined();
+  expect(await state()).toEqual(before);
+});

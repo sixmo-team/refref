@@ -40,8 +40,10 @@ export function NavUser() {
 
   return (
     <UserMenu
+      key={session?.user.id}
       name={session?.user.name ?? ""}
       email={email}
+      image={session?.user.image}
       detail={switcher ? workspace.name : email}
       onSignOut={signOut}
     >

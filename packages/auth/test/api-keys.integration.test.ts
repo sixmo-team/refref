@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { partnerSchema, schema, type DBType } from "@refref/coredb";
@@ -29,7 +30,6 @@ import {
   sentEmails,
   testEmailSender,
 } from "./mail-stub.js";
-
 let cluster: Awaited<ReturnType<typeof startPostgres>> | undefined;
 let db: DBType;
 let auth: Auth;
@@ -431,7 +431,7 @@ describe("Personal Workspace", () => {
 
     expect(response.ok).toBe(true);
     expect(response.headers.get("set-cookie")).toContain(
-      "better-auth.session_token=",
+      "refref.session_token=",
     );
     expect(await memberships(user.userId)).toEqual([]);
     expect(logs).toContainEqual({
@@ -664,7 +664,7 @@ describe("getAuth options", () => {
   it("sends a change-email verification link of the auth app, and its token changes the email", async () => {
     const user = await signUp(nextEmail(), configured, authAppURL);
     const newEmail = nextEmail();
-
+    const workspaceId = await ownedWorkspaceId(user.userId);
     const profile = `${webappURL}/settings/account/profile`;
     const denied = await post(configured, "/change-email", {
       newEmail, callbackURL: `${authAppURL}/settings/account/profile`,
@@ -679,18 +679,18 @@ describe("getAuth options", () => {
     );
 
     expect(requested.ok).toBe(true);
-    // The verification page of the auth app sends the token to core.
     await configured.drainMail();
-    await configured.drainMail();
+    expect(await db.query.user.findFirst({ where: eq(schema.user.id, user.userId) }))
+      .toMatchObject({ email: user.email, emailVerified: true });
     const link = linkTo(newEmail, "verify-email");
     expect(link.searchParams.getAll("callbackURL")).toEqual([profile]);
     const verified = await openVerificationLink(configured, link.href);
     expect(verified.status).toBe(200);
     expect(await verified.json()).toMatchObject({ status: true });
-    const stored = await db.query.user.findFirst({
-      where: eq(schema.user.id, user.userId),
-    });
+    const stored = await db.query.user.findFirst({ where: eq(schema.user.id, user.userId) });
     expect(stored).toMatchObject({ email: newEmail, emailVerified: true });
+    expect(await ownedWorkspaceId(user.userId)).toBe(workspaceId);
+    expect(await memberships(user.userId)).toEqual([{ workspaceId, role: "owner" }]);
   });
 
   it("keeps password reset off without password sign-in", async () => {
@@ -1105,7 +1105,7 @@ describe("Workspace-owned API keys", () => {
       expect(stored?.expiresAt?.getTime()).toBeLessThanOrEqual(issuedBy + days * 86_400_000);
       expect(created.expiresAt?.getTime()).toBe(stored?.expiresAt?.getTime());
       const body = { key: created.key };
-      expect((await replica.api.verifyApiKey({ body })).valid).toBe(true);
+      expect(await replica.api.verifyApiKey({ body })).toMatchObject({ valid: true, key: { referenceId: organizationId, configId } });
       if (configId === "sandbox") {
         await db.update(schema.apikey).set({ expiresAt: new Date(Date.now() - 1) })
           .where(eq(schema.apikey.id, created.id));
@@ -1455,9 +1455,128 @@ describe("Email verification", () => {
     const url = new URL(link);
     expect(url.origin + url.pathname).toBe(`${authAppURL}/verify-email`);
     expect((await openVerificationLink(instance, link)).ok).toBe(true);
-    const stored = await db.query.user.findFirst({
-      where: eq(schema.user.email, email),
-    });
+    const replay = await openVerificationLink(instance, link);
+    expect(replay.headers.getSetCookie().some(c => /session_token=[^;]+/.test(c))).toBe(false);
+    const stored = await db.query.user.findFirst({ where: eq(schema.user.email, email) });
     expect(stored).toMatchObject({ emailVerified: true });
   });
+});
+
+it("accountWithoutWorkspace: profile and session changes cannot provision a Workspace or retain an old credential", async () => {
+  const instance = createAuth({ appURL: webappURL });
+  const email = nextEmail();
+  const callbackURL = `${webappURL}/participant-portal/join/profile`;
+  const signup = await post(instance, "/sign-up/email", { name: "Private", password, email, callbackURL });
+  expect(signup.status).toBe(200);
+  const cookie = await verifyEmail(email, instance);
+  const session = (value: string) => instance.api.getSession({ headers: new Headers({ cookie: value }) });
+  const profile = (await session(cookie))!.user;
+  expect(profile.email).toBe(email);
+  const update = (body: object) => post(instance, "/update-user", body, webappURL, { cookie });
+  const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  for (const bad of ["https://outside.test/portrait", "data:image/svg+xml;base64,PHN2Zy8+", "data:image/png;base64,AAAA",
+    image.replace("png", "jpeg"), `data:image/png;base64,${"A".repeat(250 * 1024)}`]) {
+    expect((await update({ name: "Rejected", image: bad })).status).toBe(400);
+    expect((await session(cookie))?.user).toMatchObject({ name: profile.name, image: null });
+  }
+  expect((await update({ name: "New name", image })).status).toBe(200);
+  const login = async (secret: string) => post(instance, "/sign-in/email", { email, password: secret });
+  const sessionCookie = (response: Response) => response.headers.getSetCookie().map(s => s.split(";")[0]).join("; ");
+  const other = sessionCookie(await login(password));
+  expect((await session(other))?.user).toMatchObject({ id: profile.id, name: "New name", image });
+  const newPassword = `${password}-changed`;
+  const change = (currentPassword: string, server = instance) => post(server, "/change-password",
+    { currentPassword, newPassword, revokeOtherSessions: true }, webappURL, { cookie });
+  const disabled = createAuth({ appURL: webappURL, enablePasswordAuth: false, enableMagicLinkAuth: true });
+  expect((await change(password, disabled)).status).toBe(403);
+  expect((await change("wrong-password")).status).toBe(400);
+  expect((await session(other))?.user.id).toBe(profile.id);
+  expect((await update({ image: null })).status).toBe(200);
+  const changed = await change(password);
+  expect(changed.status).toBe(200);
+  const current = sessionCookie(changed);
+  expect((await session(current))?.user).toMatchObject({ id: profile.id, name: "New name", image: null });
+  expect(await session(cookie)).toBeNull();
+  expect(await session(other)).toBeNull();
+  expect((await login(password)).status).toBe(401);
+  const again = sessionCookie(await login(newPassword));
+  expect((await session(again))?.user).toMatchObject({ id: profile.id, name: "New name", image: null });
+  expect((await post(instance, "/sign-out", {}, webappURL, { cookie: again })).status).toBe(200);
+  expect(await session(again)).toBeNull();
+  expect((await session(current))?.user.id).toBe(profile.id);
+  expect(await memberships(profile.id)).toEqual([]);
+});
+
+it("methodMatrix: Google uses the local signed provider exchange, closed registration cannot be bypassed by an invite", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const env = { CORE_URL: coreURL, APP_URL: webappURL, AUTH_APP_URL: authAppURL, ENABLED_SOCIAL_AUTH: "google",
+    GOOGLE_CLIENT_ID: "local-client", GOOGLE_CLIENT_SECRET: "local-secret" };
+  const schemaEnv = authEnvSchema(false);
+  for (const field of ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"])
+    expect(schemaEnv.safeParse({ ...env, [field]: "" }).success).toBe(false);
+  const configured = (closed: boolean) => getAuth(authConfigFromEnv(
+    schemaEnv.parse({ ...env, DISABLE_SIGN_UP: String(closed) }), { db, schema, sendEmail: testEmailSender, logger },
+  ));
+  const open = configured(false);
+  const closed = configured(true);
+  const portal = `${webappURL}/participant-portal/join/social`;
+  const start = (server: Auth, callbackURL: string) => post(server, "/sign-in/social",
+    { provider: "google", callbackURL, disableRedirect: true }, authAppURL);
+  const wire = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url === "https://www.googleapis.com/oauth2/v3/certs")
+      return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), alg: "RS256", kid: "local" }] });
+    if (request.url !== "https://oauth2.googleapis.com/token" || request.method !== "POST")
+      throw new Error("Unexpected OAuth destination");
+    const body = new URLSearchParams(await request.text());
+    const sub = body.get("code");
+    if (!sub || body.get("redirect_uri") !== `${coreURL}/api/auth/callback/google` || !body.get("code_verifier"))
+      throw new Error("Invalid exchange");
+    const now = Math.floor(Date.now() / 1000);
+    const data = [{ alg: "RS256", kid: "local" }, { sub, email: `${sub}@example.test`, email_verified: true,
+      name: "Local Google", picture: "https://outside.test/photo", iss: "https://accounts.google.com",
+      aud: env.GOOGLE_CLIENT_ID, iat: now, exp: now + 600 }]
+      .map(value => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+    const signature = sign("RSA-SHA256", Buffer.from(data), privateKey).toString("base64url");
+    return Response.json({ access_token: "synthetic", token_type: "Bearer", expires_in: 600, id_token: `${data}.${signature}` });
+  });
+  const headers = (response: Response) => new Headers({ cookie: response.headers.getSetCookie().map(s => s.split(";")[0]).join("; ") });
+  async function exchange(server: Auth, code: string, callbackURL: string) {
+    const startResponse = await start(server, callbackURL);
+    expect(startResponse.status).toBe(200);
+    const authorization = new URL((await startResponse.json() as { url: string }).url);
+    expect(authorization.origin).toBe("https://accounts.google.com");
+    expect(authorization.searchParams.get("client_id")).toBe(env.GOOGLE_CLIENT_ID);
+    const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+    expect(callback.href).toBe(`${coreURL}/api/auth/callback/google`);
+    callback.searchParams.set("state", authorization.searchParams.get("state")!);
+    callback.searchParams.set("code", code);
+    const result = await server.handler(new Request(callback, { headers: headers(startResponse) }));
+    expect(result.status).toBe(302);
+    const session = await server.api.getSession({ headers: headers(result) });
+    return { user: session?.user, destination: new URL(result.headers.get("location")!) };
+  }
+  try {
+    expect((await start(auth, portal)).ok).toBe(false);
+    expect(wire).not.toHaveBeenCalled();
+    const first = await exchange(open, "google-portal", portal);
+    expect(first.destination.href).toBe(portal);
+    expect(first.user).toMatchObject({ email: "google-portal@example.test", emailVerified: true, image: null });
+    expect(await memberships(first.user!.id)).toEqual([]);
+    expect((await exchange(closed, "google-portal", portal)).user?.id).toBe(first.user!.id);
+    const merchant = await exchange(open, "google-merchant", `${authAppURL}/callback`);
+    expect(await memberships(merchant.user!.id)).toMatchObject([{ role: "owner" }]);
+    const owner = await signUp();
+    const organizationId = await ownedWorkspaceId(owner.userId);
+    const email = "google-closed@example.test";
+    const { id } = await auth.api.createInvitation({ headers: owner.headers, body: { organizationId, email, role: "member" } });
+    const callbackURL = `${authAppURL}/accept-invitation/${id}`;
+    const denied = await exchange(closed, "google-closed", callbackURL);
+    expect(denied.user).toBeUndefined();
+    expect(denied.destination.origin + denied.destination.pathname).toBe(`${authAppURL}/callback`);
+    expect(denied.destination.searchParams.has("error")).toBe(true);
+    expect((await post(closed, "/sign-up/email", { name: "Invited", email, password, callbackURL }, authAppURL)).status).toBe(400);
+    expect(await db.$count(schema.user, eq(schema.user.email, email))).toBe(0);
+    expect(await db.query.invitation.findFirst({ where: eq(schema.invitation.id, id) })).toMatchObject({ status: "pending" });
+  } finally { wire.mockRestore(); }
 });

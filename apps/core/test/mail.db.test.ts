@@ -179,6 +179,10 @@ it.each(["smtp", "postbox", "resend"] as const)("%s capture: account lifecycle a
       const [membership] = await db.select().from(schema.workspaceMember)
         .where(eq(schema.workspaceMember.userId, verified.id));
       if (!membership) throw new Error("No workspace");
+      const invalid = await app.inject({ url: "/api/auth/organization/get-invitation?id=invite-private-marker",
+        headers: { ...headers, cookie } });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.body).not.toContain("invite-private-marker");
       // An existing owner can invite even when new registrations are closed.
       const expectedRecipients = [email, email];
       for (const closed of [false, true]) {
@@ -236,9 +240,93 @@ it.each(["smtp", "postbox", "resend"] as const)("%s capture: account lifecycle a
     } finally {
       await app.close();
     }
-    expect(logs.join(" ")).not.toMatch(/token=|@example\.test|synthetic-test-password|fixture-key|stop-before-transmission/);
+    expect(logs.join(" ")).not.toMatch(/token=|@example\.test|synthetic-test-password|fixture-key|stop-before-transmission|invite-private-marker/);
     expect(logs.filter(line => line.includes("Email delivery failed"))).toHaveLength(
       transport === "smtp" ? 0 : messages.length,
     );
   });
+});
+
+it("checkedReturn: malformed reset targets and duplicate callbacks fail before any mail is enqueued", async () => {
+  const email = "unsafe-return@example.test";
+  const kinds: string[] = [];
+  const app = await buildApp({ db, env: { ...env, LOG_LEVEL: "silent" },
+    sendEmail: async kind => { kinds.push(kind); } });
+  const post = (path: string, fields: Record<string, string>) => app.inject({
+    method: "POST", url: `/api/auth/${path}`, headers, payload: { email, ...fields },
+  });
+  try {
+    expect((await post("sign-up/email", { password, name: "Private" })).statusCode).toBe(200);
+    const reset = `${env.AUTH_APP_URL}/reset-password`;
+    for (const redirectTo of ["https://foreign.example/path", "//foreign.example/path", "/\\foreign.example/path",
+      "/participant-portal/join/program?email=private@example.test",
+      `${reset}?redirectTo=https%3A%2F%2Fforeign.example`, `${reset}?redirectTo=${env.APP_URL}&redirectTo=${env.APP_URL}`]) {
+      for (const address of [email, "absent@example.test"])
+        expect((await post("request-password-reset", { email: address, redirectTo })).statusCode).toBe(400);
+    }
+    const callbackURL = `${env.AUTH_APP_URL}/callback`;
+    for (const target of ["https://foreign.example", `${env.APP_URL}/participant-portal/join/p?email=private`,
+      `${env.APP_URL}/participant-portal/join/p/../other`, `${env.APP_URL}/dashboard\u0085`]) {
+      expect((await post("send-verification-email", { callbackURL: target })).statusCode).toBe(400);
+    }
+    expect((await post(`send-verification-email?callbackURL=${encodeURIComponent(callbackURL)}`, { callbackURL })).statusCode).toBe(400);
+  } finally { await app.close(); }
+  expect(kinds).toEqual(["email verification"]);
+});
+
+it.each(["request-password-reset", "send-verification-email"])("%s is private while the selected transport is stalled", async path => {
+  const reset = path === "request-password-reset";
+  const email = `${path}@example.test`;
+  const program = `${env.APP_URL}/participant-portal/join/mail_1`;
+  const gate = new EventEmitter();
+  const held = once(gate, "release");
+  const deliveries: { to: string; subject: string; link: string; html: string }[] = [];
+  const logs: string[] = [];
+  const app = await buildApp({ env, db, logStream: { write(line) { logs.push(line); } },
+    sendEmail: async (_, mail) => {
+      deliveries.push(mail);
+      if (deliveries.length === 1) return;
+      await held;
+      throw new Error(`unavailable-provider ${mail.to} ${mail.subject} ${mail.link} ${mail.html}`);
+    } });
+  const post = (route: string, payload: Record<string, string>) => app.inject({
+    method: "POST", url: `/api/auth/${route}`, headers, payload,
+  });
+  try {
+    expect((await post("sign-up/email", { email, password, name: "Private", callbackURL: program })).statusCode).toBe(200);
+    await vi.waitFor(() => expect(deliveries.length).toBe(1));
+    const send = async (target: string) => {
+      const response = await post(path, reset ? { email: target, redirectTo: `${env.AUTH_APP_URL}/reset-password` }
+        : { email: target, callbackURL: program });
+      return { status: response.statusCode, body: response.body, cookie: response.headers["set-cookie"] };
+    };
+    const existing = await send(email);
+    await vi.waitFor(() => expect(deliveries.length).toBe(2));
+    expect(existing.status).toBe(200);
+    expect(existing.cookie).toBeUndefined();
+    expect(await send(`absent-${email}`)).toEqual(existing);
+    const action = deliveries[1]!;
+    expect(action.to).toBe(email);
+    const link = new URL(action.link);
+    expect(link.origin + link.pathname).toBe(`${env.AUTH_APP_URL}/${reset ? "reset-password" : "verify-email"}`);
+    expect(Boolean(link.searchParams.get("token"))).toBe(true);
+    expect(action.subject).toBe(reset ? "Reset your RefRef password" : "Confirm your email address for RefRef");
+    expect(action.html.includes(`href="${action.link.replaceAll("&", "&amp;")}"`)).toBe(true);
+    if (!reset) expect(link.searchParams.getAll("callbackURL")).toEqual([program]);
+    const user = await db.query.user.findFirst({ where: eq(schema.user.email, email) });
+    expect(user?.emailVerified).toBe(false);
+    expect(await db.$count(schema.workspaceMember, eq(schema.workspaceMember.userId, user!.id))).toBe(0);
+    expect(await db.$count(schema.session, eq(schema.session.userId, user!.id))).toBe(0);
+  } finally {
+    gate.emit("release");
+    await app.close();
+  }
+  expect(deliveries.map(({ to }) => to)).toEqual([email, email]);
+  expect(logs.filter(line => line.includes("Email delivery failed"))).toHaveLength(1);
+  const output = logs.join(" ");
+  expect(output).not.toMatch(/@example\.test|token=|unavailable-provider|<html|href=/i);
+  for (const { subject, link, html } of deliveries) {
+    for (const secret of [subject, link, html, new URL(link).searchParams.get("token")!])
+      expect(output.includes(secret)).toBe(false);
+  }
 });

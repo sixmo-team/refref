@@ -138,3 +138,20 @@ describe("smtpRoundTrip", () => {
     });
   });
 });
+
+it.each([
+  { REFREF_POSTBOX_ACCESS_KEY_ID: "fixture-id", REFREF_POSTBOX_SECRET_ACCESS_KEY: "fixture-key" },
+  { REFREF_POSTBOX_FROM: "sender@example.test" },
+  { REFREF_POSTBOX_FROM: "sender@example.test", REFREF_POSTBOX_ACCESS_KEY_ID: "only-id" },
+  { REFREF_POSTBOX_FROM: "sender@example.test", REFREF_POSTBOX_SECRET_ACCESS_KEY: "only-secret" },
+])(
+  "mailBoundary: absent sender or incomplete explicit Postbox credentials never reach the provider", settings => {
+    const { SESv2Client } = createRequire(import.meta.url)("@aws-sdk/client-sesv2") as typeof SES;
+    const outbound = vi.spyOn(SESv2Client.prototype, "send");
+    expect(() => parseMail({
+      destination: { transport: "postbox", host: "postbox.cloud.yandex.net", address: "192.0.2.10", port: 443, tls: "https" },
+      settings: { REFREF_MAIL_TRANSPORT: "postbox", ...settings },
+    })).toThrow("Invalid or unauthorized mail configuration");
+    expect(outbound).not.toHaveBeenCalled();
+  },
+);

@@ -4,19 +4,21 @@ import { takeEmailHint } from "./lib/redirect-to";
 import { routeTree } from "./routeTree.gen";
 
 export function createAuthRouter(config: AuthAppConfig) {
-  const entry = window.location.pathname.replace(/\/$/, "");
+  let entry = window.location.pathname.replace(/\/$/, "");
   const { invitationHint, emailHint } = takeEmailHint(window.location, window.history);
-  let pending = emailHint;
+  let pending = emailHint ?? invitationHint?.email;
   return createRouter({
     // Build history only after removing email from the entry URL.
     history: createBrowserHistory(),
     routeTree,
     context: {
       config,
-      invitationHint,
-      // Same-page cleanup redirects retain the hint. Leaving retires it, even on Back.
+      // Sign-up can resolve directly to sign-in. Leaving the entry retires the hint, even on Back.
       emailHintFor(pathname: string) {
-        if (pathname.replace(/\/$/, "") !== entry) pending = undefined;
+        const path = pathname.replace(/\/$/, "");
+        if (entry === "/sign-up" && path === "/sign-in" &&
+            (!config.signInMethods.password || !config.signInMethods.signUp)) entry = path;
+        if (path !== entry) pending = undefined;
         return pending;
       },
     },

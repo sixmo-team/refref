@@ -17,15 +17,15 @@ function InvitationPage() {
   const router = useRouter();
   const state = Route.useLoaderData();
   const { email, error } = Route.useSearch();
-  const { config, invitationHint } = Route.useRouteContext();
+  const { config, emailHint } = Route.useRouteContext();
   const { invitationId } = Route.useParams();
 
   // The loader reads the invitation again with the new session.
   if (!state.signedIn)
     return (
       <InvitationSignIn
-        invitedEmail={prefilledEmail(invitationHint?.path === `/accept-invitation/${invitationId}`
-          ? invitationHint.email : email)}
+        key={invitationId}
+        invitedEmail={prefilledEmail(emailHint ?? email)}
         signInError={error}
         signInMethods={config.signInMethods}
         onSignedIn={() => router.invalidate()}
@@ -57,11 +57,12 @@ function InvitationPage() {
     return (
       <PageCard
         title="Invitation not available"
-        description={`${
-          state.notRecipient
+        description={<span role="alert">
+          {state.notRecipient
             ? "This invitation is for another email address."
-            : "This invitation was already accepted, has expired, or was cancelled. Ask the person who invited you for a new one."
-        } You are signed in as ${state.email}.`}
+            : "This invitation was already accepted, has expired, or was cancelled. Ask the person who invited you for a new one."}
+          {" "}You are signed in as {state.email}.
+        </span>}
       >
         {/* For another email, signing in again is the way forward. */}
         {state.notRecipient

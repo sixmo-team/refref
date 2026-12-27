@@ -19,6 +19,8 @@ it("requires both the exact partner statements and matching server scope", () =>
   expect(apiKeyAccess({ ...native, partner: ["classic"] })).toBeUndefined();
   for (const change of [
     { configId: "sandbox" }, { referenceId: "ws-b" }, { metadata: null }, { permissions: native },
+    { metadata: { partnerGrant: grant } }, { metadata: { issuedBy: "admin-a" } },
+    { permissions: { ...key.permissions, partner: ["resolve", "adjust"] } },
     { permissions: { ...key.permissions, programs: ["read"] } },
     { permissions: { ...key.permissions, projects: ["*"] } },
     { permissions: { ...key.permissions, projects: ["project-b"] } },

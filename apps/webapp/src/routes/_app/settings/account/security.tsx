@@ -20,8 +20,7 @@ export const Route = createFileRoute("/_app/settings/account/security")({
           <ChangePasswordCard />
         ) : (
           <p className="text-muted-foreground text-sm">
-            This RefRef does not use passwords. You sign in with your social
-            account.
+            Password sign-in is disabled on this RefRef instance.
           </p>
         )}
       </div>

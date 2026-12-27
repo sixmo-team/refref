@@ -1,6 +1,7 @@
 "use client";
 
 import type { Organization } from "better-auth/client";
+import { safeProfileImage } from "@refref/types";
 import { Briefcase } from "lucide-react";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 
@@ -56,7 +57,8 @@ export function OrganizationLogo({
   }
 
   const initials = organization?.name?.slice(0, 2).toUpperCase();
-  const normalizedLogo = organization?.logo?.trim() || undefined;
+  // Local change: a Workspace logo must not initiate an external request.
+  const normalizedLogo = safeProfileImage(organization?.logo);
 
   return (
     <Avatar
@@ -65,6 +67,7 @@ export function OrganizationLogo({
       {...props}
     >
       <AvatarImage
+        key={normalizedLogo}
         alt={organization?.name ?? "Organization"}
         src={normalizedLogo}
       />

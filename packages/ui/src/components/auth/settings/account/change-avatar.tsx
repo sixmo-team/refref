@@ -1,6 +1,7 @@
 "use client";
 
 import { fileToAvatarDataUrl } from "@better-auth-ui/core";
+import { profileImageTypes, safeProfileImage } from "@refref/types";
 import { useAuth, useSession, useUpdateUser } from "@better-auth-ui/react";
 import { Trash2, Upload } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
@@ -43,12 +44,15 @@ export function ChangeAvatar({ className }: ChangeAvatarProps) {
     setIsUploading(true);
 
     try {
+      // Local change: reject active formats before resizing or sending.
+      if (!profileImageTypes.includes(file.type)) throw new Error("Unsupported avatar");
       const resized =
         (await avatar.resize?.(file, avatar.size, avatar.extension)) || file;
 
       const image =
         (await avatar.upload?.(resized)) ||
         (await fileToAvatarDataUrl(resized));
+      if (!safeProfileImage(image)) throw new Error("Invalid avatar");
 
       updateUser(
         { image },
@@ -57,8 +61,7 @@ export function ChangeAvatar({ className }: ChangeAvatarProps) {
             toast.success(localization.settings.avatarChangedSuccess),
         },
       );
-    } catch (error) {
-      console.error("[Better Auth UI] Image operation failed", error);
+    } catch {
       toast.error(localization.errors.imageUploadFailed);
     }
 
@@ -66,7 +69,7 @@ export function ChangeAvatar({ className }: ChangeAvatarProps) {
   }
 
   async function handleDelete() {
-    const currentImage = session?.user.image;
+    const currentImage = safeProfileImage(session?.user.image);
 
     updateUser(
       { image: null },
@@ -94,7 +97,7 @@ export function ChangeAvatar({ className }: ChangeAvatarProps) {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept={profileImageTypes.join(",")}
         className="hidden"
         onChange={handleFileChange}
       />

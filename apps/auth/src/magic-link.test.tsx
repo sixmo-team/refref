@@ -315,3 +315,31 @@ it.each(["cancel", "success", "invalid", "missing"])("cleanReset: Back cannot re
     await vi.waitFor(() => expect(location.pathname + location.search + location.hash).toBe("/forgot-password"));
   });
 });
+
+it("passwordless sign-up keeps the prefill in memory on its one redirect, not in the URL or links", async () => {
+  await open(`/sign-up?${new URLSearchParams({ redirectTo: join, email })}`, magicOnly);
+  await vi.waitFor(() => expect(location.pathname).toBe("/sign-in"));
+  await vi.waitFor(() => expect(emailField()?.value).toBe(email));
+  expect([...new URLSearchParams(location.search)]).toEqual([["redirectTo", join]]);
+  for (const link of container.querySelectorAll("a")) expect(link.href).not.toContain("ada");
+  expect(posts).toEqual([]);
+});
+
+it("does not offer reset when passwords are off, even on a direct recovery link", async () => {
+  await open(`/reset-password?token=spent&redirectTo=${encodeURIComponent(join)}`, magicOnly);
+  await vi.waitFor(() => expect(location.pathname).toBe("/sign-in"));
+  expect([...new URLSearchParams(location.search)]).toEqual([["redirectTo", join]]);
+  expect(container.querySelector('input[type="password"]')).toBeNull();
+  expect(posts).toEqual([]);
+});
+
+it.each(["?", "#"])("does not reuse a %semail invitation hint for another invitation or on Back", async separator => {
+  const router = await open(`${invite}${separator}email=${encodeURIComponent(email)}`, passwordOnly);
+  expect(emailField().value).toBe(email);
+  for (const href of ["/accept-invitation/inv_2", invite]) {
+    await act(async () => { await router.navigate({ href }); });
+    expect(emailField().value).toBe("");
+    expect(emailField().readOnly).toBe(false);
+    expect(location.href).not.toContain("ada");
+  }
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { logCause } from "@refref/utils";
+import { logCause, loggerOptions } from "@refref/utils";
 
 describe("safe cause diagnostics", () => {
   it("keeps classification and retry metadata but no raw strings", () => {
@@ -45,5 +45,25 @@ describe("safe cause diagnostics", () => {
   it("reports unreadable objects without invoking serialization hooks", () => {
     const value = new Proxy({}, { get: () => { throw new Error("not public"); } });
     expect(logCause(value)).toEqual({ type: "unreadable" });
+  });
+
+  it("keeps debug and trace diagnostics independent of the stack, credentials and record identifiers", () => {
+    const message = [
+      "Authorization: Bearer abc.def-ghi", "Cookie: session=private", "password=hunter2",
+      "https://user:pw@example.test/?token=secret", "private@example.test", "usr_PxR7a1b2c3d4e5",
+      "0b2c3e9a-8f7d-4c6b-9a5e-1d2f3a4b5c6d", "x".repeat(10_000),
+    ].join("\n");
+    const error = Object.assign(new Error(message, { cause: new TypeError(message) }), {
+      name: "UpstreamError", retryable: false, code: "authentication",
+    });
+    for (const level of ["debug", "trace"] as const) {
+      const { serializers } = loggerOptions(level);
+      for (const key of ["err", "cause", "error"] as const) {
+        expect(Reflect.get(serializers, key)(error)).toEqual({
+          type: "UpstreamError", retryable: false, code: "authentication", cause: { type: "TypeError" },
+        });
+      }
+    }
+    expect(logCause({ name: "validation_error", message, statusCode: 422 })).toEqual({ type: "validation_error", status: 422 });
   });
 });

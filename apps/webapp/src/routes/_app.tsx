@@ -78,6 +78,6 @@ function SessionWatcher() {
     }
   }, [data, error, isPending, isRefetching, userId]);
 
-  if (error || isPending || data?.user.id !== userId) return null;
+  if (error || (isPending && !isRefetching) || data?.user.id !== userId) return null;
   return <Outlet />;
 }

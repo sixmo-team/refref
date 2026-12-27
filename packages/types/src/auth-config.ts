@@ -30,6 +30,27 @@ export const authAppConfigSchema = z.object({
 
 export type AuthAppConfig = z.infer<typeof authAppConfigSchema>;
 
+export const profileImageTypes = ["image/png", "image/jpeg", "image/webp"];
+
+// Leave room for the rest of the JSON envelope below the 256 KiB proxy limit.
+// Read only the signature and trailer; never fetch URLs from an OAuth profile.
+export function safeProfileImage(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 250 * 1024) return;
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return;
+  const [, type, data] = match;
+  if (!data || data.length < 36 || data.length % 4) return;
+  const head = atob(data.slice(0, 32));
+  const tail = atob(data.slice(-16));
+  if (type === "image/png" && head.startsWith("\x89PNG\r\n\x1a\n\0\0\0\rIHDR") &&
+      tail.endsWith("IEND\xaeB`\x82")) return value;
+  if (type === "image/jpeg" && head.startsWith("\xff\xd8\xff") && tail.endsWith("\xff\xd9")) return value;
+  if (type === "image/webp" && head.startsWith("RIFF") && /^WEBPVP8[ LX]/.test(head.slice(8))) {
+    const size = head.charCodeAt(4) | head.charCodeAt(5) << 8 | head.charCodeAt(6) << 16 | head.charCodeAt(7) << 24;
+    if (size + 8 === (data.length - 16) / 4 * 3 + tail.length) return value;
+  }
+}
+
 /** Both SPAs expose only the login methods enabled by their operator. */
 export function signInMethodsFromEnv(env: {
   VITE_ENABLE_PASSWORD_AUTH?: string;

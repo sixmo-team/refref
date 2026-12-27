@@ -176,3 +176,46 @@ it("refuses a key that the user, the origin, or the Projects do not allow", asyn
   expect(direct.statusCode).toBe(400);
   expect(direct.body).toContain("Create API keys in the RefRef Console.");
 });
+
+it("accepts 33 and 64 character names; a rejected name or lifetime never mints a key", async () => {
+  const keys = () => db.select({ id: schema.apikey.id }).from(schema.apikey)
+    .where(eq(schema.apikey.referenceId, world.workspaceA)).orderBy(schema.apikey.id);
+  for (const n of [33, 64]) {
+    const name = "n".repeat(n);
+    const result = await createKey({ name });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().name).toBe(name);
+  }
+  const before = await keys();
+  for (const bad of [{ name: "n".repeat(65) }, { expiresIn: 1 }, { expiresIn: 63_072_001 }]) {
+    expect((await createKey(bad)).statusCode).toBe(400);
+    expect(await keys()).toEqual(before);
+  }
+});
+
+it("scopes 200 real Projects precisely and refuses the 201st without minting an all-Projects key", async () => {
+  const projects = Array.from({ length: 201 }, (_, n) => ({
+    id: `grant-${n}`, workspaceId: world.workspaceA, environment: "live" as const,
+    name: `Grant ${n}`, slug: `grant-${n}`, url: `https://grant-${n}.example.test`,
+  }));
+  await db.transaction(async tx => {
+    await tx.insert(schema.project).values(projects);
+    await tx.insert(schema.project).values(projects.map(project => ({
+      ...project, id: `${project.id}-sandbox`, slug: `${project.slug}-sandbox`,
+      environment: "sandbox" as const, liveProjectId: project.id,
+    })));
+  });
+  const projectIds = projects.map(p => p.id);
+  const scope = projectIds.slice(0, 200);
+  const issued = await createKey({ projectIds: scope });
+  expect(issued.statusCode).toBe(200);
+  const stored = () => db.select({ id: schema.apikey.id, permissions: schema.apikey.permissions })
+    .from(schema.apikey).where(eq(schema.apikey.referenceId, world.workspaceA)).orderBy(schema.apikey.id);
+  const before = await stored();
+  const key = before.find(k => k.id === issued.json().id)!;
+  expect(apiKeyAccess(JSON.parse(key.permissions!))?.projectIds).toEqual(scope);
+  const refused = await createKey({ projectIds });
+  expect(refused.statusCode).toBe(400);
+  expect(refused.json().message).toContain("projectIds");
+  expect(await stored()).toEqual(before);
+});

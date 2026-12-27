@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { ChevronsUpDown, LogOut, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { initialsOf } from "@refref/ui/components/cells";
-import { Avatar, AvatarFallback } from "@refref/ui/components/ui/avatar";
+import { safeProfileImage } from "@refref/types";
+import { Avatar, AvatarFallback, AvatarImage } from "@refref/ui/components/ui/avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,20 +29,24 @@ const themes = [
   { value: "system", label: "System", icon: Monitor },
 ] as const;
 
-/** The initials of a name in a square avatar. */
+/** Square avatar with an initials fallback. */
 export function Initials({
   name,
+  image,
   className,
 }: {
   name: string;
+  image?: string | null;
   className?: string;
 }) {
+  const avatar = safeProfileImage(image);
   return (
     // Decorative: the name next to it names the control.
     <Avatar
       aria-hidden
       className={cn("size-8 rounded-lg after:rounded-lg", className)}
     >
+      {avatar && <AvatarImage key={avatar} alt="" src={avatar} className="rounded-lg" />}
       <AvatarFallback className="rounded-lg text-xs font-semibold">
         {initialsOf(name)}
       </AvatarFallback>
@@ -49,11 +54,10 @@ export function Initials({
   );
 }
 
-/** The initials and the name of the user, over `detail`. */
-function Identity({ name, detail }: { name: string; detail: string }) {
+function Identity({ name, detail, image }: { name: string; detail: string; image?: string | null }) {
   return (
     <>
-      <Initials name={name} />
+      <Initials name={name} image={image} />
       <div className="grid flex-1 text-left text-sm leading-tight">
         <span className="text-foreground truncate font-medium">{name}</span>
         <span className="text-muted-foreground truncate text-xs">{detail}</span>
@@ -94,7 +98,7 @@ function ThemeRow() {
 }
 
 /**
- * The avatar menu at the foot of the sidebar: the user's initials, name, and
+ * The avatar menu at the foot of the sidebar: the user's picture, name, and
  * email. The menu repeats them, then holds `children` (the settings and
  * switchers of the app), the theme, and sign-out. A blank name shows the part
  * of the email before the @.
@@ -102,12 +106,14 @@ function ThemeRow() {
 export function UserMenu({
   name,
   email,
+  image,
   detail = email,
   onSignOut,
   children,
 }: {
   name: string;
   email: string;
+  image?: string | null;
   /** The second line of the trigger, such as the Workspace; the email by default. */
   detail?: string;
   onSignOut: () => void;
@@ -127,7 +133,7 @@ export function UserMenu({
               />
             }
           >
-            <Identity name={shown} detail={detail} />
+            <Identity name={shown} detail={detail} image={image} />
             <ChevronsUpDown className="ml-auto size-4 opacity-50" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
@@ -139,7 +145,7 @@ export function UserMenu({
             <DropdownMenuGroup>
               <DropdownMenuLabel className="p-0 font-normal">
                 <div className="flex items-center gap-2 px-1.5 py-1.5">
-                  <Identity name={shown} detail={email} />
+                  <Identity name={shown} detail={email} image={image} />
                 </div>
               </DropdownMenuLabel>
             </DropdownMenuGroup>
