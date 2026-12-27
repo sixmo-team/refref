@@ -201,6 +201,12 @@ export async function createWorkspaceProject(page: Page, stand: JourneyStand, na
   const workspaceId = new URL(page.url()).pathname.split("/")[1]!;
   const { user } = await (await page.request.get(`${core}/api/auth/get-session`, { maxRedirects: 0 })).json();
   expect(user).toMatchObject({ email, emailVerified: true });
+  return { email, password, ...await projectWizard(page, stand.origins, workspaceId, name) };
+}
+
+type ConsoleOrigins = Pick<Origins, "app" | "core" | "assets">;
+
+export async function projectWizard(page: Page, { app, core }: ConsoleOrigins, workspaceId: string, name: string) {
   const create = page.getByRole("button", { name: "Create Project", exact: true });
   const dialog = page.getByRole("dialog");
   await create.press("Enter");
@@ -237,7 +243,45 @@ export async function createWorkspaceProject(page: Page, stand: JourneyStand, na
     const link = page.getByRole("link", { name: label, exact: true });
     await link.click();
     await page.waitForURL(`${app}/${workspaceId}/${id}/programs`);
-    await expect(link).toHaveAttribute("aria-current", "true");
+    await expect(link).toHaveAttribute("aria-current", "page");
   }
-  return { email, password, workspaceId, projectId, sandboxId: sandbox.id, clientId };
+  return { workspaceId, projectId, sandboxId: sandbox.id, clientId };
+}
+
+export async function installProgram(page: Page, origins: ConsoleOrigins, workspace: string, project: string, kind: "referral" | "loyalty") {
+  const { app, core } = origins;
+  const programs = `/${workspace}/${project}/programs`;
+  const name = `Journey ${kind}`;
+  await page.goto(app + programs);
+  await page.getByRole("button", { name: "New program", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`Start from scratch.*empty ${kind} Program`, "i") }).click();
+  await page.getByLabel("Program name").fill(name);
+  if (kind === "referral") await page.locator("#program-landing").fill(`${app}/`);
+  const next = page.getByRole("button", { name: "Continue", exact: true });
+  await next.click();
+  await page.getByLabel("Reward name").fill(`${name} benefit`);
+  await next.click();
+  if (kind === "referral") {
+    await page.waitForURL(url => url.searchParams.get("step") === "widget");
+    await next.click();
+  }
+  const [created] = await Promise.all([
+    page.waitForResponse(r => r.url() === `${core}/apps/v1/workspaces/${workspace}/projects/${project}/programs` &&
+      r.request().method() === "POST"),
+    page.getByRole("button", { name: "Go live", exact: true }).click(),
+  ]);
+  expect(created.status()).toBe(200);
+  const program = await created.json();
+  expect(program).toMatchObject({ kind, name, projectId: project });
+  await page.waitForURL(url => url.origin === app && url.pathname === `${programs}/${program.id}` && url.searchParams.get("tab") === "tracking");
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  for (const id of [project, program.id]) await expect(page.getByText(id, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Check again" }).click();
+  if (kind === "referral") {
+    await page.getByRole("navigation", { name: "Program sections" }).getByRole("link", { name: "Widget" }).click();
+    await expect(page.getByRole("heading", { name: "Install the Widget" })).toBeVisible();
+    await expect(page.locator("pre").filter({ hasText: "showReferralWidget" })).toContainText(origins.assets);
+  }
+  return program.id as string;
 }

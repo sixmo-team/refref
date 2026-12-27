@@ -100,7 +100,7 @@ The demo setup creates a Console user, the ACME Project with a Live API key and 
 
 1. Open the demo store at http://localhost:3003 and sign up as a first user. This user is the referrer.
 2. On the dashboard, open the Referral Widget and copy the share link.
-3. Open the share link in a private window. The redirect service records the click and opens the signup page of the store. Sign up as a second user. This user is the referee.
+3. Open the share link in a private window. The redirect service records the click and opens the signup page of the store. Select **Use my referral link** before signing up as a second user. This user is the referee.
 4. Buy a plan as the second user.
 5. Sign in at http://localhost:3000 with `demo@refref.invalid` (or `REFREF_DEMO_EMAIL`) and the `REFREF_DEMO_PASSWORD` in the private demo file. Compare the referral and Reward in the Console with the first user’s Widget.
 
@@ -125,9 +125,32 @@ Use `node scripts/dev.mjs <command>` (or `pnpm dev:local <command>` after admiss
 - `down` removes only this project's services, networks and transient secret mounts. Keep the data volume, owner record and original credentials. After interrupted startup inspect the state, then use `down` before retrying. Do not repair a partial database by deleting its marker or credentials.
 
 The VM owns the isolated filter/sensor lease, and `/run/refref-private/<installation>/` (root-owned, no untrusted writers). `buildkit.sock` + `builder.json` bind the lease, installation, report SHA-256, verifier, BuildKit and buildctl digests, storage and enforced resource limits. `engine.sock` + `images.json` bind the lease, same installation and report, the four output manifest digests, review decisions and optional service origins. Never copy a candidate manifest into this control directory as an approval. A missing verified worker, incomplete release or unobserved network policy blocks startup.
-### Optional private billing link
 
-No billing network is needed for standalone use. On the isolated test engine, `node scripts/billing-network.mjs <bridge-id> [approved-container-id ...]` verifies the exact internal bridge and membership. Use only its successful result for `REFREF_BILLING_NETWORK`, recheck membership and enforce interface filtering outside the containers. Never attach a live network for tests. The `docker-compose.referrals.yml` overlay adds only the gateway. Port 8080 is internal: it forwards keyed JSON POSTs for `/tracking/v1/referrals/resolve` and `/tracking/v1/track/purchase`, with no path rewriting. This neither grants a key nor enables the partner domain by itself. Do not route billing traffic until the API, isolation and settlement checks pass.
+Set `teamMemberLimit` and `pendingInviteLimit` independently in `images.json`
+(positive safe integers, each defaults to 100). Local and demo equivalents:
+`REFREF_TEAM_MEMBER_LIMIT` and `REFREF_PENDING_INVITE_LIMIT`.
+
+### Optional private links
+
+Omit `images.json.network` for standalone operation. To authorize private
+links, the operator specifies `network.actor` (1–100 ASCII letters, digits
+or `._-`) and at least one of:
+
+- `billingBridge: {id, members}`: full internal bridge ID and 1–16 distinct
+  approved billing container IDs. Only the gateway joins that bridge.
+  Filter port 8080 on the billing interface. It forwards keyed JSON POSTs
+  for `/tracking/v1/referrals/resolve` and `/tracking/v1/track/purchase`
+  without rewriting the path. This grants no API key or domain rights.
+- `webhookDestinations: [{origin, address}]`: 1–16 canonical HTTPS origins
+  with DNS names and a single pinned public IP per host. The VM must restrict
+  DNS and TLS egress to the approved names, addresses and ports. No public
+  resolver is needed.
+
+Both VM network authorities must bind the same `network` object and
+`manifestSha256` (SHA-256 of the exact `images.json` bytes) to this
+installation and lease. Do not attach live networks to tests or enable
+billing before the API, isolation and settlement checks pass.
+
 ## Local development with pnpm
 
 Work directly on `port/refref-core` in this repository. No second checkout, `/admission` mount, private runner or Docker daemon is required to edit or check sources. With Node 24 and the full local Git history of the fork and upstream, these checks need no package install or database:
@@ -168,7 +191,32 @@ pnpm -F @refref/auth-app preview
 
 Use `pnpm test:run` for units and `pnpm -F @refref/api test:watch` while editing the API. Database tests run only in the disposable runner, browser journeys in the isolated test profile. Stop your own processes and use `pg_ctl` on your own data directory only.
 
+### Local Cloud-denied regression
+
+With a populated offline pnpm store, run `node scripts/loopback.mjs` as a non-root
+user in a disposable Linux network namespace containing **only** `lo` (up),
+without any `.env`, provider credentials, DB URLs or a Docker socket.
+Set `REFREF_BROWSER` to Chromium and `REFREF_PG_BIN` to the PostgreSQL 16
+bin directory with `btree_gist` installed. The command refuses a host network,
+probes IPv4 and IPv6 denial, installs from the frozen lock offline, builds the
+services and clients, and runs packed SDK and widget consumers. It starts a
+new durable cluster on port 55432, migrates it twice, verifies signup in
+Chromium with captured email, rejects verification replay from another
+browser, checks invitation acceptance after password recovery, switches
+Sandbox/Live and installs both program types. It checks worker credit,
+replay, manual fulfillment and an ACME referral
+between separate browser contexts. Its data is disposable. This is not a
+private deployment approval.
+
 ### Private verification only
+
+`node --test scripts/runtime.integration.test.mjs` operates only in a dedicated
+disposable VM. Keep `images.json` on the normal private profile. The provisioner
+must separately authorize the fresh engine with root-owned `test-engine.json`
+next to `images.json` (neither group nor world writable). Include exactly
+`disposable: true`, `installation`, `lease`, `imagesSha256` (the hash of the
+unchanged `images.json` bytes), and `socket` (the decimal `device:inode` of
+`engine.sock`). Never issue this marker on a persistent installation.
 
 Keep the admitted export read-only in a dedicated directory with a private writable parent. Run `node scripts/dev.mjs audit` and `node scripts/dev.mjs prepare` from that export on the isolated worker. Preparation creates `../prepared` from the exact signed inventory and refuses to replace an existing directory. Change into that working copy for the private verification commands. Always invoke operator commands from the original export.
 
