@@ -198,6 +198,38 @@ describe("handoff exchange with RefRef", () => {
     expect(window.location.search).toBe("?refref_handoff=signed-token&keep=1");
   });
 
+  it("withdraws a completed grant at its original domain after SPA navigation", async () => {
+    jsdom.reconfigure({ url: "https://shop.acme.co.uk/?refref_handoff=first" });
+    document.cookie = "merchant=kept; Path=/";
+    vi.stubGlobal("fetch", vi.fn<Fetch>().mockResolvedValue(handled("hdl_owned")));
+    const api = await load({ refrefConsent: "false" });
+    const grant = new AbortController();
+    await api.capture(grant.signal);
+    const sibling = "https://app.acme.co.uk/";
+    expect(jsdom.cookieJar.getCookieStringSync(sibling)).toBe("refref_handle=hdl_owned");
+
+    window.history.replaceState({}, "", "/other?refref_handoff=next#keep");
+    cookieWrites = [];
+    grant.abort();
+    expect(jsdom.cookieJar.getCookieStringSync(sibling)).toBe("");
+    expect(document.cookie).toBe("merchant=kept");
+    expect(cookieWrites).toEqual([expect.stringMatching(/Max-Age=0;.*Secure; Domain=acme\.co\.uk$/)]);
+    expect(window.location.href).toMatch(/\/other\?refref_handoff=next#keep$/);
+  });
+
+  it("does not let an old grant revoke a later automatic capture of the same handle", async () => {
+    window.history.replaceState({}, "", "/");
+    vi.stubGlobal("fetch", vi.fn<Fetch>().mockResolvedValue(handled("hdl_shared")));
+    const api = await load();
+    const grant = new AbortController();
+    window.history.replaceState({}, "", "/?refref_handoff=first");
+    await api.capture(grant.signal);
+    window.history.replaceState({}, "", "/?refref_handoff=automatic");
+    await api.capture();
+    grant.abort();
+    expect(document.cookie).toBe("refref_handle=hdl_shared");
+  });
+
   it("does not apply one grant to a later SPA handoff while awaiting a lock or response", async () => {
     const lock = Promise.withResolvers<void>();
     vi.stubGlobal("navigator", {
@@ -449,6 +481,35 @@ describe("mobile apps", () => {
     window.history.replaceState({}, "", "/?refref_handoff=another");
     fetcher.mockResolvedValueOnce(answer(403));
     await api.capture();
+    expect(interstitial()).toBeNull();
+  });
+
+  it("withdraws a completed iOS grant even while a copy is in progress", async () => {
+    const { api, assign } = await arrive(agents.iPhone, respond(), { refrefConsent: "false" });
+    const grant = new AbortController();
+    await api.capture(grant.signal);
+    button("Open the App Store").click();
+    grant.abort();
+    await Promise.resolve();
+    expect(interstitial()).toBeNull();
+    expect(document.cookie).toBe("");
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("protects the newer invitation and an independently replaced cookie on withdrawal", async () => {
+    const { api } = await arrive(agents.iPhone, respond(), { refrefConsent: "false" });
+    const first = new AbortController();
+    const next = new AbortController();
+    await api.capture(first.signal);
+    window.history.replaceState({}, "", "/?refref_handoff=another");
+    await api.capture(next.signal);
+    first.abort();
+    expect(document.cookie).toBe("refref_handle=hdl_phone");
+    expect(interstitial()).not.toBeNull();
+
+    document.cookie = "refref_handle=unrelated; Path=/";
+    next.abort();
+    expect(document.cookie).toBe("refref_handle=unrelated");
     expect(interstitial()).toBeNull();
   });
 

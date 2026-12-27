@@ -338,6 +338,20 @@ async function nativeRecipients(browser, { assets }, iphone) {
         await dialog.getByText("Continue on the website").click();
       }
       assert.equal(captures.length, 3);
+      await page.evaluate(async () => {
+        history.replaceState(null, "", "/landing?refref_handoff=opt-in");
+        window.grant = new AbortController();
+        await window.RefRefAttribution.capture(window.grant.signal);
+      });
+      const prompt = page.getByRole("dialog");
+      await prompt.waitFor();
+      assert.equal(captures.length, 4);
+      assert.ok((await page.context().cookies(origin)).some(c => c.name === "refref_handle" && c.value === "hdl_ios"));
+      await page.evaluate(() => window.grant.abort());
+      await prompt.waitFor({ state: "detached" });
+      const remaining = await page.context().cookies(origin);
+      assert.ok(!remaining.some(c => c.name === "refref_handle"));
+      assert.ok(remaining.some(c => c.name === "merchant" && c.value === "private"));
     } finally { await page.close(); }
     assert.deepEqual(unexpected, []);
     assert.deepEqual(foreign, []);

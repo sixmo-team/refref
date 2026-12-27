@@ -94,19 +94,29 @@ function registrableDomain(): string | undefined {
   return undefined;
 }
 
-function writeHandle(handle: string) {
+let detachGrant: (() => void) | undefined;
+
+function writeHandle(handle: string, signal?: AbortSignal) {
   const domain = cookieDomain === undefined
     ? registrableDomain()
     : allowedDomain(cookieDomain, window.location.hostname) ? cookieDomain : undefined;
-  // A handle ID has only URL-safe characters, so the cookie value is the ID.
-  document.cookie = [
-    `${cookieName}=${handle}`,
-    "Path=/",
-    `Max-Age=${cookieMaxAge}`,
-    "SameSite=Lax",
-    ...(window.location.protocol === "https:" ? ["Secure"] : []),
-    ...(domain ? [`Domain=${domain}`] : []),
-  ].join("; ");
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  const scope = `SameSite=Lax${secure}${domain ? `; Domain=${domain}` : ""}`;
+  document.cookie = `${cookieName}=${handle}; Path=/; Max-Age=${cookieMaxAge}; ${scope}`;
+
+  // A later capture can renew the very same handle, even without a grant.
+  detachGrant?.();
+  detachGrant = undefined;
+  if (!signal) return;
+  const withdraw = () => {
+    detachGrant = undefined;
+    arrival = undefined;
+    closeInterstitial?.();
+    if (readCookie(cookieName) === handle)
+      document.cookie = `${cookieName}=; Path=/; Max-Age=0; ${scope}`;
+  };
+  signal.addEventListener("abort", withdraw, { once: true });
+  detachGrant = () => signal.removeEventListener("abort", withdraw);
 }
 
 /** Exchanges one handoff. A failure that a retry can fix keeps the handoff in the URL. */
@@ -156,7 +166,7 @@ async function drain(attempt: Capture) {
     const url = new URL(window.location.href);
     if (url.searchParams.get("refref_handoff") === token) {
       if (result) {
-        writeHandle(result.handle);
+        writeHandle(result.handle, attempt.signal);
         if (result.app) arrival = { handle: result.handle, app: result.app };
       }
       // A refused handoff (forged, expired, or of an ended Program) stays refused.

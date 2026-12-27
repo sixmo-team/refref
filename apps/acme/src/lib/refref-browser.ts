@@ -3,6 +3,7 @@ import { refrefConfig } from "./refref-config";
 type LandingWindow = Window & { RefRefAttribution?: { capture(signal: AbortSignal): Promise<void> } };
 const handoff = () => new URLSearchParams(window.location.search).get("refref_handoff");
 let active: { token: string | null; controller: AbortController; result: Promise<boolean> } | undefined;
+let granted: AbortController | undefined;
 
 function ongoingCapture(token: string | null, consent = true) {
   if (!active) return;
@@ -17,9 +18,13 @@ export async function captureSignup(consent: boolean) {
   const token = url.searchParams.get("refref_handoff");
   const pending = ongoingCapture(token, consent);
   if (pending) return pending;
-  // A refused or new handoff must not attribute a signup to an older visit.
-  if (!consent || token !== null)
-    document.cookie = "refref_handle=; Path=/; Max-Age=0; SameSite=Lax";
+  if (!consent || token !== null) {
+    // After capture the script owns cleanup; a different visit may have replaced its cookie.
+    granted?.abort();
+    if (!granted || consent)
+      document.cookie = "refref_handle=; Path=/; Max-Age=0; SameSite=Lax";
+    granted = undefined;
+  }
   if (!consent) {
     if (token !== null) {
       url.searchParams.delete("refref_handoff");
@@ -61,19 +66,23 @@ export function captureSettled(timeoutMs = 3000, loaded?: Promise<void>): Promis
   const controller = new AbortController();
   const { signal } = controller;
   const cancelled = Promise.withResolvers<boolean>();
-  signal.addEventListener("abort", () => cancelled.resolve(false), { once: true });
+  const cancel = () => cancelled.resolve(false);
+  signal.addEventListener("abort", cancel);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   async function exchange() {
     if (loaded) await loaded;
     if (signal.aborted || handoff() !== token) return false;
     await (window as LandingWindow).RefRefAttribution?.capture(signal);
     // A retryable failure leaves the handoff in the URL.
-    return !signal.aborted && handoff() === null;
+    if (signal.aborted || handoff() !== null) return false;
+    if (token !== null) granted = controller;
+    return true;
   }
   const result = Promise.race([exchange(), cancelled.promise])
     .catch(() => false)
     .finally(() => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
       if (active?.controller === controller) active = undefined;
     });
   active = { token, controller, result };

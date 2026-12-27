@@ -148,7 +148,14 @@ export default function SignupPage() {
         </div>
 
         <label style={{ display: "block", marginBottom: "15px" }}>
-          <input type="checkbox" name="referralConsent" disabled={loading} />{" "}
+          <input
+            type="checkbox"
+            name="referralConsent"
+            disabled={loading}
+            onChange={(event) => {
+              if (!event.currentTarget.checked) void captureSignup(false);
+            }}
+          />{" "}
           Use my referral link (optional). Allow a first-party cookie to link
           this signup to the person who referred me.
         </label>

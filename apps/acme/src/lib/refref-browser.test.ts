@@ -96,6 +96,23 @@ it("invalidates an outstanding grant before refusal or a different handoff can f
   expect(await wait).toBe(false);
 });
 
+it("keeps a completed grant for retries and withdraws it without clearing a replacement handle", async () => {
+  const location = new URL("http://localhost:3003/signup?refref_handoff=first");
+  const capture = vi.fn(async (_signal: AbortSignal) => { location.search = ""; });
+  vi.stubGlobal("window", { location, RefRefAttribution: { capture } });
+  vi.stubGlobal("document", { cookie: "" });
+  expect(await captureSignup(true)).toBe(true);
+  const grant = capture.mock.calls[0]![0];
+  expect(await captureSignup(true)).toBe(true);
+  expect(grant.aborted).toBe(false);
+
+  location.pathname = "/other";
+  document.cookie = "refref_handle=replacement";
+  expect(await captureSignup(false)).toBe(false);
+  expect(grant.aborted).toBe(true);
+  expect(document.cookie).toBe("refref_handle=replacement");
+});
+
 it("waits for the landing script's capture", async () => {
   let release!: () => void;
   vi.stubGlobal("window", {
