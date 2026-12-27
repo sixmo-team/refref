@@ -3,6 +3,8 @@ import { X509Certificate, createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { parseMailDestination } from "../apps/core/src/mail.ts";
+import { validateBillingApproval } from "./billing-network.mjs";
+import { privateWebhookRoutes } from "./webhook-policy.mjs";
 
 const policyBytes = readFileSync(new URL("../infra/egress-policy.json", import.meta.url));
 const policy = JSON.parse(policyBytes);
@@ -27,7 +29,8 @@ function bound(reply, target) {
     uuid.test(target.lease) && Number.isSafeInteger(reply.at) && reply.at >= 0);
   for (const key of ["project", "lease", "profile", "classic", "mail", "smtpPort", "webhook", "diagnostics", "autonomy", "consoleInvite", "journey"])
     requireEvidence(reply[key] === target[key]);
-  requireEvidence(isDeepStrictEqual(reply.mailDestination, target.mailDestination));
+  requireEvidence(isDeepStrictEqual(reply.mailDestination, target.mailDestination) &&
+    isDeepStrictEqual(reply.network, target.network));
 }
 
 function coverage(reply, target) {
@@ -91,11 +94,23 @@ function privateMailRoute(destination) {
   return route;
 }
 
+function privateLinks(network) {
+  if (network === undefined) return;
+  const { actor, manifestSha256, billingBridge, webhookDestinations } = network ?? {};
+  requireEvidence(typeof actor === "string" && /^[a-zA-Z0-9._-]{1,100}$/.test(actor) &&
+    typeof manifestSha256 === "string" && /^[a-f0-9]{64}$/.test(manifestSha256) &&
+    (billingBridge !== undefined || webhookDestinations !== undefined) &&
+    Object.keys(network).every(key => ["actor", "manifestSha256", "billingBridge", "webhookDestinations"].includes(key)));
+  if (billingBridge !== undefined) validateBillingApproval(billingBridge);
+  if (webhookDestinations !== undefined) return privateWebhookRoutes(webhookDestinations);
+}
+
 function checkObservation(trace, target, filter) {
-  if (target.mailDestination !== undefined) {
+  const routes = privateLinks(target.network);
+  if (target.mailDestination !== undefined || target.network !== undefined) {
     const route = privateMailRoute(target.mailDestination);
     requireEvidence(target.profile === "private" && target.project.startsWith("private-") &&
-      uuid.test(target.project.slice("private-".length)) && target.webhook === false &&
+      uuid.test(target.project.slice("private-".length)) && target.webhook === Boolean(routes) &&
       target.journey === undefined && target.autonomy === undefined &&
       target.diagnostics === undefined && target.consoleInvite === undefined &&
       target.mail === route.transport && target.smtpPort === (route.transport === "smtp" ? route.port : null));
@@ -113,11 +128,12 @@ function checkObservation(trace, target, filter) {
     // Includes transient binds and processes, even if nobody connected.
     requireEvidence(trace.unexpectedListeners === 0 && trace.unapprovedLookups === 0 && trace.acmeStarts === 0);
   }
+  return routes;
 }
 
 /** A blocked product attempt is a failure, even if all functional assertions passed. */
 export function validateTrace(trace, target, filter) {
-  checkObservation(trace, target, filter);
+  const routes = checkObservation(trace, target, filter);
   const { control, build, product } = trace;
   windowAfter(build, control.end + 1);
   windowAfter(product, build.end + 1);
@@ -145,6 +161,9 @@ export function validateTrace(trace, target, filter) {
     } else if (destinationClass === "local") {
       requireEvidence(["https", "http", "wss", "dns-udp", "dns-tcp", "postgres"].includes(channel));
       if (channel === "dns-udp" || channel === "dns-tcp") requireEvidence(port === 53);
+    } else if (routes && destinationClass === "webhook") {
+      requireEvidence(channel === "https" && webhook.sources.includes(source) &&
+        routes.some(route => event.host === route.host && port === route.port && event.address === route.address));
     } else if (target.mailDestination) {
       const route = target.mailDestination;
       requireEvidence(destinationClass === route.transport && source === smtp.source &&
@@ -216,6 +235,7 @@ async function localWorker(started, lease) {
 // sealed AFTER stand/stop, not merely received after it. No build or product
 // is permitted by stand/admit; only stand/start may launch either.
 export async function superviseIsolation(target, { exchange, now }, run) {
+  requireEvidence(target.network === undefined && target.mailDestination === undefined);
   const scope = { ...target, ...binding };
   let lastAt = -1;
   async function ask(authority, action, input) {
@@ -331,19 +351,22 @@ function verifySockets(authorities) {
 }
 
 // Only BuildKit uses a no-mail lease. Never forward the descriptor/settings.
-export function privateScope(installation, lease, classic, destination) {
+export function privateScope(installation, lease, classic, destination, network) {
   requireEvidence(typeof installation === "string" && uuid.test(installation) &&
     typeof lease === "string" && uuid.test(lease) && typeof classic === "boolean");
   const route = destination === null ? null : privateMailRoute(destination);
-  return { ...binding, project: `private-${installation}`, lease, profile: "private", webhook: false, classic,
+  requireEvidence(route || network === undefined);
+  const routes = privateLinks(network);
+  return { ...binding, project: `private-${installation}`, lease, profile: "private", webhook: Boolean(routes), classic,
+    ...(network && { network }),
     mail: route?.transport ?? "off", smtpPort: route?.transport === "smtp" ? route.port : null,
     ...(route && { mailDestination: route }) };
 }
 
 // A persistent private project has a VM-owned, already armed lease. Do not
 // start, reset or release it through the disposable stand protocol.
-export async function privateFence(installation, lease, classic, destination) {
-  const scope = privateScope(installation, lease, classic, destination);
+export async function privateFence(installation, lease, classic, destination, network) {
+  const scope = privateScope(installation, lease, classic, destination, network);
   verifySockets(["filter", "sensor"]);
   async function current(authority, action) {
     const nonce = randomUUID();
@@ -361,7 +384,7 @@ export async function privateFence(installation, lease, classic, destination) {
 export async function withIsolation(options, run) {
   const { project, mail, webhook: enabled, profile = "private", classic = false } = options;
   if (!/^[a-z][a-z0-9-]{1,23}-[0-9a-f-]{36}$/.test(project) || !uuid.test(project.slice(-36)) ||
-      options.mailDestination !== undefined || !["off", "smtp"].includes(mail) ||
+      options.mailDestination !== undefined || options.network !== undefined || !["off", "smtp"].includes(mail) ||
       typeof enabled !== "boolean" || typeof classic !== "boolean" ||
       !["private", "signup", "local-source", "demo"].includes(profile) ||
       (profile === "demo" ? mail !== "off" || !options.journey : profile !== "private" && mail !== "smtp") ||

@@ -121,6 +121,41 @@ test("private mail: both authorities and every delivery must match the one pinne
   }
 });
 
+test("private links require the installation's exact actor, manifest and route policy at both authorities", () => {
+  const installation = randomUUID();
+  const route = { transport: "smtp", host: "relay.example.test", address: "10.0.0.8", port: 465, tls: "implicit" };
+  const network = { actor: "ops", manifestSha256: "a".repeat(64), billingBridge: { id: "b".repeat(64), members: ["c".repeat(64)] },
+    webhookDestinations: [{ origin: "https://hooks.example.test:8443", address: "192.0.2.15" }] };
+  const scopeFor = approval => privateScope(installation, target.lease, false, route, approval);
+  assert.throws(() => privateScope(installation, target.lease, false, null, network));
+  for (const change of [{ actor: "" }, { manifestSha256: "" }, { settings: {} }, { webhookDestinations: [] },
+    { billingBridge: { id: "refref-billing", members: [] } }])
+    assert.throws(() => scopeFor({ ...network, ...change }));
+  const scope = scopeFor(network);
+  assert.equal(scope.webhook, true);
+  assert.deepEqual(scope.network, network);
+  const billingOnly = scopeFor({ actor: network.actor, manifestSha256: network.manifestSha256, billingBridge: network.billingBridge });
+  assert.equal(billingOnly.webhook, false);
+  const attempt = { ...record().attempts[2], host: "hooks.example.test", address: "192.0.2.15" };
+  const trace = { ...record(), ...scope, attempts: [attempt] };
+  const filter = { ...enforcement(), ...scope };
+  for (const source of ["worker", "backend", "api"]) {
+    const attempts = [{ ...attempt, source }];
+    assert.deepEqual(validateTrace({ ...trace, attempts }, scope, filter).attempts, attempts);
+  }
+  for (const change of [{ network: undefined }, { network: { ...network, actor: "other" } },
+    { network: { ...network, manifestSha256: "d".repeat(64) } }, { network: { ...network, billingBridge: undefined } },
+    { network: { ...network, webhookDestinations: [] } }, { project: `private-${randomUUID()}` }, { lease: randomUUID() }]) {
+    assert.throws(() => validateTrace({ ...trace, ...change }, scope, filter));
+    assert.throws(() => validateTrace(trace, scope, { ...filter, ...change }));
+  }
+  for (const change of [{ channel: "http" }, { channel: "dns-udp" }, { address: "192.0.2.16" }, { host: "api.refref.app" },
+    { port: 443 }, { source: "browser" }, { destinationClass: "local" }, { verdict: "blocked" }])
+    assert.throws(() => validateTrace({ ...trace, attempts: [{ ...attempt, ...change }] }, scope, filter));
+  assert.throws(() => validateTrace({ ...trace, ...billingOnly }, billingOnly, { ...filter, ...billingOnly }));
+  assert.throws(() => validateTrace({ ...record(), network }, { ...target, network }, { ...enforcement(), network }));
+});
+
 test("local source cannot reuse the Compose relay, ingress, alternate ports or unobserved listeners", () => {
   const local = { ...target, profile: "local-source", webhook: false };
   const filter = { ...enforcement(), ...local, loopbackOnly: true };
@@ -326,7 +361,7 @@ test("no application code runs with an invalid isolation request", async () => {
   let started = false;
   await assert.rejects(withIsolation({ ...options, project: "../other" }, () => { started = true; }), /invalid isolation request/i);
   for (const change of [{ profile: "public" }, { profile: "signup", mail: "off" }, { classic: "false" },
-    { mailDestination: { transport: "smtp", host: "relay.example.test" } }, { mail: "resend" },
+    { mailDestination: { transport: "smtp", host: "relay.example.test" } }, { mail: "resend" }, { network: {} },
     { profile: "signup", diagnostics: "always" }, { diagnostics: "on" },
     { profile: "demo", webhook: false, mail: "off" }, { profile: "demo", journey: "core", webhook: false },
     { journey: "classic" }, { profile: "signup", journey: "unknown", webhook: false },

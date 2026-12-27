@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { initEnvironment } from "./dev.mjs";
-import { buildOptions, verifiedSet, composeOptions, safeLog, statusRows, stageMail, stageSecrets } from "./private-stack.mjs";
+import { buildOptions, verifiedSet, composeOptions, checkBillingDeployment, safeLog, statusRows, stageMail, stageSecrets } from "./private-stack.mjs";
 
 const digest = () => randomBytes(32).toString("hex");
 const installation = randomUUID();
@@ -48,7 +48,7 @@ test("operatorCli: only the reviewed project and immutable targets reach actual 
   const commit = "b".repeat(40);
   const source = { commit, path: `/source/refref-${commit}.tar`, sha256: digest(), rightsReviewed: true };
   const { env, prefix } = composeOptions(dir, installation, pins, { site: "https://help.internal.test:4310" },
-    { commit, source, mailDestination, workerEnabled: false, cookieSameSite: "none" });
+    { commit, source, mailDestination, workerEnabled: false, cookieSameSite: "none", teamMemberLimit: 3, pendingInviteLimit: 7 });
   assert.ok(env.DOCKER_HOST.endsWith(`/${installation}/engine.sock`));
   env.DOCKER_HOST = "unix://nonexistent";
   const services = JSON.parse(execFileSync("/usr/bin/docker", [...prefix, "config", "--format", "json"], {env}));
@@ -57,8 +57,14 @@ test("operatorCli: only the reviewed project and immutable targets reach actual 
   assert.equal(services.services.backend.environment.REFERRAL_WORKER_ENABLED, "false");
   assert.equal(services.services.backend.environment.AUTH_COOKIE_SAME_SITE, "none");
   assert.equal(services.services.backend.environment.REFREF_SOURCE_OFFER, "true");
+  assert.equal(services.services.bootstrap.environment.REFREF_SOURCE_OFFER, "true");
+  for (const service of ["backend", "bootstrap"]) {
+    assert.equal(services.services[service].environment.REFREF_TEAM_MEMBER_LIMIT, "3");
+    assert.equal(services.services[service].environment.REFREF_PENDING_INVITE_LIMIT, "7");
+  }
   assert.equal(services.secrets.refref_mail.file, join(dir, "mounts/runtime/refref-mail.json"));
   for (const [service, config] of Object.entries(services.services)) {
+    if (service !== "gateway") assert.ok(!config.volumes?.some(v => v.target.startsWith("/srv/source")));
     assert.equal(config.environment?.REFREF_MAIL_FILE, service === "backend" ? "/run/secrets/refref-mail.json" : undefined);
     assert.equal(!!config.secrets?.some(secret => secret.source === "refref_mail"), service === "backend");
   }
@@ -74,6 +80,77 @@ test("operatorCli: only the reviewed project and immutable targets reach actual 
   assert.equal(services.services.bootstrap.volumes[0].source, join(dir, "owner"));
   assert.equal(services.secrets.refref_owner.file, join(dir, "mounts/runtime/refref_owner"));
   assert.throws(() => composeOptions(dir, "shared-prod", pins, undefined, { mailDestination }));
+});
+
+test("operatorCli: private membership and pending invite caps are independently bounded", t => {
+  const dir = temporary(t);
+  const env = limits => composeOptions(dir, installation, approved(), undefined, { mailDestination, ...limits }).env;
+  assert.equal(env({ pendingInviteLimit: 7 }).REFREF_TEAM_MEMBER_LIMIT, "100");
+  assert.equal(env({ teamMemberLimit: 3 }).REFREF_PENDING_INVITE_LIMIT, "100");
+  for (const field of ["teamMemberLimit", "pendingInviteLimit"]) {
+    for (const value of ["3", 0, -1, 0.1, null, true, Number.MAX_SAFE_INTEGER + 1])
+      assert.throws(() => env({ [field]: value }));
+  }
+});
+
+test("operatorCli: only a manifest-bound private network selects HTTPS recipients and the checked gateway overlay", t => {
+  const dir = temporary(t);
+  const h = digest(), gateway = digest(), id = digest();
+  const billingBridge = { id, members: [h] };
+  const webhookDestinations = [{ origin: "https://hooks.example.test", address: "192.0.2.6" },
+    { origin: "https://other.example.test:8443", address: "192.0.2.7" }];
+  const network = { actor: "ops-1", billingBridge, webhookDestinations };
+  const release = { ...permit, lease: randomUUID(), mailDestination, network };
+  const bytes = value => Buffer.from(JSON.stringify(value));
+  const options = (patch, manifest = bytes({ ...release, ...patch })) =>
+    composeOptions(dir, installation, approved(), undefined, { ...release, ...patch }, manifest);
+  const off = options({ network: undefined, billingBridge, webhookDestinations, WEBHOOK_ALLOWED_ORIGINS: "https://api.refref.app" });
+  checkBillingDeployment(off, () => assert.fail("no engine discovery"), false);
+  assert.ok(!off.prefix.includes("docker-compose.referrals.yml"));
+  assert.equal(off.env.REFREF_BILLING_NETWORK, undefined);
+  assert.ok(!off.env.WEBHOOK_ALLOWED_ORIGINS);
+  for (const change of [{ installation: randomUUID() }, { lease: "" }, { network: null },
+    { network: { ...network, manifestSha256: digest() } }, { network: { ...network, actor: "" } },
+    { network: { ...network, billingBridge: { ...billingBridge, members: [h, h] } } },
+    { network: { ...network, billingBridge: { ...billingBridge, name: "bridge" } } }])
+    assert.throws(() => options(change));
+  assert.throws(() => options({}, Buffer.alloc(0)));
+  assert.throws(() => options({ lease: randomUUID() }, bytes(release)));
+  assert.throws(() => options({ network: { ...network, actor: "other" } }, bytes(release)));
+  const config = options();
+  const name = `refref-billing-${randomUUID()}`;
+  const bridge = { Id: id, Name: name, Driver: "bridge", Scope: "local", Internal: true, Ingress: false,
+    EnableIPv6: false, ConfigOnly: false, Containers: { [h]: {} } };
+  const read = (...args) => {
+    if (args[0] === "compose") {
+      assert.ok(args.includes(`private-${installation}`) && args.includes("ps") && args.at(-1) === "gateway");
+      return gateway + "\n";
+    }
+    assert.deepEqual(args.slice(0, 2), ["network", "inspect"]);
+    assert.ok([id, name].includes(args[2]));
+    return JSON.stringify([bridge]);
+  };
+  assert.equal(config.network.manifestSha256, createHash("sha256").update(bytes(release)).digest("hex"));
+  assert.equal(config.env.REFREF_BILLING_NETWORK, undefined);
+  checkBillingDeployment(config, read, false);
+  assert.equal(config.env.REFREF_BILLING_NETWORK, name);
+  assert.throws(() => checkBillingDeployment(config, read, true));
+  bridge.Containers[gateway] = {};
+  assert.throws(() => checkBillingDeployment(config, read, false));
+  checkBillingDeployment(config, read, true);
+  const plan = JSON.parse(execFileSync("/usr/bin/docker", [...config.prefix, "config", "--format", "json"],
+    { env: { ...config.env, DOCKER_HOST: "unix://nonexistent" } }));
+  assert.equal(plan.networks["refref-billing"].name, name);
+  assert.deepEqual(plan.services.gateway.networks["refref-billing"].aliases, ["refref-gateway"]);
+  assert.equal(plan.services.backend.environment.WEBHOOK_ALLOWED_ORIGINS, "https://hooks.example.test,https://other.example.test:8443");
+  assert.equal(plan.services.backend.environment.WEBHOOK_ALLOW_PRIVATE_TARGETS, "false");
+  assert.ok(!plan.services.bootstrap.environment.WEBHOOK_ALLOWED_ORIGINS);
+  const rogue = digest();
+  bridge.Containers[rogue] = {};
+  assert.throws(() => checkBillingDeployment(config, read, true));
+  delete bridge.Containers[rogue];
+  bridge.Id = digest();
+  assert.throws(() => checkBillingDeployment(config, read, true));
 });
 
 test("operatorCli: operator-only secrets stay out of public build arguments and disabled sinks receive no mount", t => {

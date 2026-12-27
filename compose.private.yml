@@ -84,6 +84,8 @@ services:
       NODE_ENV: production
       REFREF_INSTALLATION_ID: ${REFREF_INSTALLATION_ID:?private installation UUID required}
       REFREF_LOCAL_DIAGNOSTICS: ${REFREF_LOCAL_DIAGNOSTICS:-false}
+      REFREF_TEAM_MEMBER_LIMIT: ${REFREF_TEAM_MEMBER_LIMIT:-100}
+      REFREF_PENDING_INVITE_LIMIT: ${REFREF_PENDING_INVITE_LIMIT:-100}
       CONSOLE_INVITE_PROJECT_ID: ${CONSOLE_INVITE_PROJECT_ID:-}
       CONSOLE_INVITE_PROGRAM_ID: ${CONSOLE_INVITE_PROGRAM_ID:-}
       PAYOUT_MANUAL_EXECUTION_NAMESPACE: ${PAYOUT_MANUAL_EXECUTION_NAMESPACE:-}
@@ -181,7 +183,9 @@ services:
     image: local/refref-backend@sha256:${REFREF_BACKEND_SHA256:?admitted backend digest required}
     user: "1000:1000"
     working_dir: /repo/apps/core
-    environment: *private-env
+    environment:
+      <<: *private-env
+      WEBHOOK_ALLOWED_ORIGINS: ""
     command: [node, scripts/bootstrap.mjs]
     secrets:
       - { source: refref_runtime, target: refref_app }

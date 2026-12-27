@@ -9,7 +9,8 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseMailDestination, readMailDescriptor } from "../apps/core/src/mail.ts";
 import { privateProfile } from "../apps/core/scripts/public-profile.mjs";
-import { privateFence } from "./isolation.mjs";
+import { privateFence, privateScope } from "./isolation.mjs";
+import { checkedBillingBridge } from "./billing-network.mjs";
 
 const targets = ["migrate", "backend", "assets", "gateway"];
 const originNames = ["app", "auth", "core", "api", "refer", "assets", "partner"];
@@ -136,10 +137,20 @@ export function buildOptions(worker, installation, report, target, out) {
     "--metadata-file", `${out}/${target}.json`];
 }
 
-export function composeOptions(dir, installation, pins, origins, release = {}) {
-  const { workerEnabled = true } = release;
-  requirePrivate(typeof workerEnabled === "boolean");
+export function composeOptions(dir, installation, pins, origins, release = {}, manifest) {
+  const { workerEnabled = true, teamMemberLimit = 100, pendingInviteLimit = 100 } = release;
+  requirePrivate(typeof workerEnabled === "boolean" &&
+    [teamMemberLimit, pendingInviteLimit].every(value => Number.isSafeInteger(value) && value > 0));
   const mailDestination = parseMailDestination(release.mailDestination);
+  let network;
+  if (release.network !== undefined) {
+    requirePrivate(Buffer.isBuffer(manifest) && manifest.length && isDeepStrictEqual(release, JSON.parse(manifest)) &&
+      release.installation === installation && isDeepStrictEqual(origins, release.origins) &&
+      targets.every(key => pins[key] === release.images?.[key]) &&
+      release.network && !Object.hasOwn(release.network, "manifestSha256"));
+    network = { ...release.network, manifestSha256: hash(manifest) };
+    privateScope(installation, release.lease, Boolean(origins?.classic), mailDestination, network);
+  }
   const { diagnostics = false, consoleInvite, payoutNamespace, source: offer } = release;
   if (offer !== undefined) requirePrivate(offer && offer.rightsReviewed === true && digest(offer.sha256) &&
     typeof offer.commit === "string" && /^[a-f0-9]{40}$/.test(offer.commit) && offer.commit === release.commit &&
@@ -152,7 +163,7 @@ export function composeOptions(dir, installation, pins, origins, release = {}) {
   requirePrivate((cookieSameSite === "lax" || cookieSameSite === "none") &&
     (release.profile === undefined || release.profile === "private") && !release.disposable);
   const project = `private-${installation}`;
-  return { project, mailDestination, prefix: ["compose", "--env-file", "/dev/null", "-p", project,
+  return { project, mailDestination, network, prefix: ["compose", "--env-file", "/dev/null", "-p", project,
     "-f", "compose.private.yml", "-f", "docker-compose.mail.yml",
     ...(diagnostics ? ["-f", "compose.diagnostics.yml"] : []),
     ...(offer ? ["-f", "compose.source.yml"] : []),
@@ -160,6 +171,8 @@ export function composeOptions(dir, installation, pins, origins, release = {}) {
     PATH: "/usr/bin:/bin", HOME: "/nonexistent", DOCKER_CONFIG: "/nonexistent",
     DOCKER_HOST: `unix://${base}/${installation}/engine.sock`, REFREF_INSTALLATION_ID: installation,
     REFREF_MAIL_FILE: mailMount(dir), REFERRAL_WORKER_ENABLED: String(workerEnabled),
+    REFREF_TEAM_MEMBER_LIMIT: String(teamMemberLimit), REFREF_PENDING_INVITE_LIMIT: String(pendingInviteLimit),
+    WEBHOOK_ALLOWED_ORIGINS: network?.webhookDestinations?.map(route => route.origin).join(",") ?? "",
     REFREF_SECRET_DIR: join(dir, "mounts"), REFREF_OWNER_DIR: join(dir, "owner"), ...profile(origins),
     AUTH_COOKIE_SAME_SITE: cookieSameSite,
     ...(diagnostics ? { REFREF_LOCAL_DIAGNOSTICS: "true", REFREF_DIAGNOSTICS_DIR: join(dir, "diagnostics") } : {}),
@@ -168,6 +181,24 @@ export function composeOptions(dir, installation, pins, origins, release = {}) {
     ...(offer ? { REFREF_SOURCE_COMMIT: offer.commit } : {}),
     ...Object.fromEntries(["postgres", ...targets].map(name => [`REFREF_${name.toUpperCase()}_SHA256`, pins[name]])),
   } };
+}
+
+// Only the checked engine can supply a Compose network name. On subsequent
+// inspections resolve that name back to the admitted ID, including after up.
+export function checkBillingDeployment({ network, prefix, env }, readDocker, attached) {
+  const bridge = network?.billingBridge;
+  if (!bridge) return;
+  const { id, members } = bridge;
+  const expected = attached ? [...members, readDocker(...prefix, "ps", "--quiet", "--no-trunc", "gateway").trim()] : members;
+  const selected = env.REFREF_BILLING_NETWORK;
+  const result = JSON.parse(readDocker("network", "inspect", selected ?? id));
+  requirePrivate(Array.isArray(result) && result.length === 1);
+  const name = checkedBillingBridge(result[0], id, expected);
+  if (selected) requirePrivate(selected === name);
+  else {
+    env.REFREF_BILLING_NETWORK = name;
+    prefix.push("-f", "docker-compose.referrals.yml");
+  }
 }
 
 export function statusRows(data, project) {
@@ -241,21 +272,31 @@ export async function privateCommand(command, dir, invoke) {
   mkdirSync(lock, { mode: 0o700 });
   try {
     const report = readFileSync("/admission/report.json");
-    const fence = permit => privateFence(installation, permit.lease, Boolean(permit.origins?.classic),
-      command === "build" ? null : permit.mailDestination);
-    if (command === "build") return await build(dir, worker, report, installation, invoke, fence);
+    if (command === "build") return await build(dir, worker, report, installation, invoke,
+      permit => privateFence(installation, permit.lease, Boolean(permit.origins?.classic), null));
     const active = join(dir, "active.json");
-    const release = approved(join(worker, "images.json"));
+    const manifestPath = join(worker, "images.json");
+    const manifest = readFileSync(trusted(manifestPath));
+    const release = JSON.parse(manifest);
     const images = verifiedSet(report, installation, release);
     trusted(join(worker, "engine.sock"), "isSocket");
-    const { env, prefix, project, mailDestination } = composeOptions(dir, installation, images, release.origins, release);
-    const read = (...args) => execFileSync(docker, [...prefix, ...args], { cwd: source, env,
+    const options = composeOptions(dir, installation, images, release.origins, release, manifest);
+    const { env, prefix, project, mailDestination, network } = options;
+    const readDocker = (...args) => execFileSync(docker, args, { cwd: source, env,
       stdio: ["ignore", "pipe", "ignore"], timeout: 15_000, encoding: "utf8", maxBuffer: 8 << 20 });
+    const read = (...args) => readDocker(...prefix, ...args);
+    async function fence(attached) {
+      await privateFence(installation, release.lease, Boolean(release.origins?.classic), mailDestination, network);
+      if (network) requirePrivate(manifest.equals(readFileSync(trusted(manifestPath))));
+      checkBillingDeployment(options, readDocker, attached);
+    }
     const ps = () => statusRows(read("ps", "--all", "--format", "json"), project);
     const compose = (...args) => invoke(docker, [...prefix, ...args], env);
     const mounts = join(dir, "mounts");
     const activeVersion = mailHash => JSON.stringify({ installation, report: release.report, images, origins: profile(release.origins),
       lease: release.lease, mailDestination, mailHash, workerEnabled: env.REFERRAL_WORKER_ENABLED === "true",
+      networkManifestSha256: network?.manifestSha256,
+      teamMemberLimit: Number(env.REFREF_TEAM_MEMBER_LIMIT), pendingInviteLimit: Number(env.REFREF_PENDING_INVITE_LIMIT),
       diagnostics: release.diagnostics, consoleInvite: release.consoleInvite, payoutNamespace: release.payoutNamespace,
       cookieSameSite: env.AUTH_COOKIE_SAME_SITE,
       source: release.source });
@@ -264,18 +305,28 @@ export async function privateCommand(command, dir, invoke) {
     catch (error) { if (error.code !== "ENOENT") throw error; }
     const status = () => {
       const current = previous ? JSON.parse(previous) : null;
-      requirePrivate(!current || (current.installation === installation && digest(current.report)));
+      requirePrivate(!current || (current.installation === installation && digest(current.report) &&
+        current.networkManifestSha256 === network?.manifestSha256));
       return { project, version: current?.report ?? null, origins: profile(release.origins), services: ps() };
     };
-    if (command === "status") return status();
+    if (command === "status") {
+      if (network) await fence(Boolean(previous));
+      return status();
+    }
     if (command === "logs") return safeLog(read("logs", "--timestamps", "--no-color", "--no-log-prefix", "--tail", "100"));
     if (command === "down") {
-      await compose("down", "--timeout", "40");
-      rmSync(mounts, { recursive: true, force: true });
-      rmSync(active, { force: true });
+      // An expired lease or an unexpected peer must not prevent shutdown.
+      try {
+        if (network) await fence(Boolean(previous));
+      } finally {
+        await compose("down", "--timeout", "40");
+        rmSync(mounts, { recursive: true, force: true });
+        rmSync(active, { force: true });
+        checkBillingDeployment(options, readDocker, false);
+      }
       return { project, stopped: true };
     }
-    await fence(release);
+    await fence(Boolean(previous));
     // Never stage over an interrupted first start. Take that project down explicitly.
     if (!previous) requirePrivate(command === "up" && ps().length === 0);
     const version = activeVersion(stageMail(dir, installation, mailDestination, Boolean(previous)));
@@ -284,7 +335,7 @@ export async function privateCommand(command, dir, invoke) {
     if (command === "bootstrap") {
       requirePrivate(previous === version && healthy(ps()));
       await compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "bootstrap");
-      await fence(release);
+      await fence(true);
       const owner = JSON.parse(original(join(dir, "owner/owner.json"), 1024));
       requirePrivate(owner.installation === installation && owner.userId && owner.workspaceId);
       return { project, verifiedOwner: true };
@@ -322,18 +373,18 @@ export async function privateCommand(command, dir, invoke) {
       "--wait", "--wait-timeout", "120", ...services);
     await start("database");
     await compose("run", "--rm", "--no-deps", "--pull", "never", "-T", "migrate");
-    await start("backend", "assets");
-    await fence(release);
     let rows;
     try {
+      if (network) await fence(false);
+      await start("backend", "assets");
+      await fence(false);
       await start("gateway");
-      await fence(release);
+      await fence(true);
       rows = ps();
       requirePrivate(healthy(rows));
     } catch (error) {
-      // Even if the launching command was interrupted, do not leave a
-      // partially verified gateway exposed. The volume is never removed.
-      execFileSync(docker, [...prefix, "stop", "--timeout", "10", "gateway"],
+      // Never leave an unverified listener or sending worker running.
+      execFileSync(docker, [...prefix, "stop", "--timeout", "10", "gateway", "backend"],
         { cwd: source, env, timeout: 20_000, stdio: "ignore" });
       throw error;
     }

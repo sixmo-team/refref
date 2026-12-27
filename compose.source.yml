@@ -2,6 +2,9 @@ services:
   backend:
     environment:
       REFREF_SOURCE_OFFER: "true"
+  bootstrap:
+    environment:
+      REFREF_SOURCE_OFFER: "true"
   gateway:
     volumes:
       - type: bind
