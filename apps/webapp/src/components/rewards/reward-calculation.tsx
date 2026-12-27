@@ -199,19 +199,12 @@ export function Calculation({
   const earned = earnedMoney(reward);
   const net = netMoney(reward);
   const exponent = reward.currencyExponent ?? 2;
-  // Only the 100 newest adjustments load. A net that the loaded ones do not
-  // explain means some are missing; after a void the net is 0, so only a
-  // capped list says so. A discount has no money to adjust.
-  const loadedAdjustment = adjustments.reduce(
-    (sum, adjustment) => sum + adjustment.signedAmountMinor,
-    0n,
+  // Matching the ledger net cannot prove completeness: a debit and its
+  // restoration can cancel each other outside the loaded history.
+  const adjustmentsMissing = !row.adjustmentsComplete || (
+    earned && net && !reward.void &&
+    net.amount - earned.amount !== adjustments.reduce((sum, item) => sum + item.signedAmountMinor, 0n)
   );
-  const adjustmentsMissing =
-    !earned || !net
-      ? false
-      : reward.void
-        ? !row.adjustmentsComplete
-        : net.amount - earned.amount !== loadedAdjustment;
 
   return (
     <div className="bg-frame grid gap-1 rounded-lg border p-1 lg:grid-cols-[1fr_16rem]">
@@ -253,7 +246,7 @@ export function Calculation({
             </>
           ) : (
             <span className="text-muted-foreground">
-              Older than the 100 newest purchases
+              Purchase details unavailable
             </span>
           )}
         </Line>
@@ -261,15 +254,13 @@ export function Calculation({
         <Line label="Adjustments">
           {adjustments.length === 0 ? (
             <span className="text-muted-foreground">
-              {adjustmentsMissing
-                ? "None in the 100 newest adjustments; older ones may be missing"
-                : "None"}
+              {adjustmentsMissing ? "Adjustment history unavailable" : "None"}
             </span>
           ) : (
             <ul className="space-y-0.5">
               {adjustments.map((adjustment) => (
                 <li key={adjustment.id} className="tabular-nums">
-                  Refund{" "}
+                  Adjustment{" "}
                   {money(
                     adjustment.signedAmountMinor,
                     adjustment.currency,
@@ -283,7 +274,7 @@ export function Calculation({
               ))}
               {adjustmentsMissing && (
                 <li className="text-muted-foreground">
-                  Older adjustments may be missing: only the 100 newest load
+                  Older adjustments may be missing
                 </li>
               )}
             </ul>
@@ -338,7 +329,7 @@ export function Calculation({
             </dd>
           </div>
           <div className="flex justify-between gap-2">
-            <dt className="text-muted-foreground">Adjustments</dt>
+            <dt className="text-muted-foreground">Net adjustment</dt>
             <dd className="tabular-nums">
               {earned && net && !reward.void
                 ? money(net.amount - earned.amount, net.currency, net.exponent)

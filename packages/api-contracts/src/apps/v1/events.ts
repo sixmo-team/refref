@@ -120,8 +120,11 @@ export const money = z.object({
 const purchaseTotals = z.object({
   participantId: text,
   purchaseCount: count,
+  // A positive purchase is conclusive. Zero needs explicit buyer coverage.
+  known: z.boolean().optional(),
   paid: z.array(money),
   referralCount: count,
+  knownReferralCount: count.optional(),
   paidReferralCount: count,
   referredPurchaseCount: count,
   referredPaid: z.array(money),

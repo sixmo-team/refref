@@ -1293,8 +1293,10 @@ describe("Console record services", () => {
       {
         participantId: own.referrerParticipantId,
         purchaseCount: 0,
+        known: true,
         paid: [],
         referralCount: 1,
+        knownReferralCount: 1,
         paidReferralCount: 1,
         referredPurchaseCount: 1,
         referredPaid: [usd],
@@ -1302,8 +1304,10 @@ describe("Console record services", () => {
       {
         participantId: own.refereeParticipantId,
         purchaseCount: 1,
+        known: true,
         paid: [usd],
         referralCount: 0,
+        knownReferralCount: 0,
         paidReferralCount: 0,
         referredPurchaseCount: 0,
         referredPaid: [],

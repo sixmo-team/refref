@@ -6,7 +6,7 @@ import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { formatMinor } from "@refref/ui/lib/format";
 import { projectHref, useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 import { formatPartnerDate, tr } from "../../lib/partner-language";
-import { nonCashLabel, type Reward, type RewardRow } from "../../lib/reward-rows";
+import { nonCashLabel, type RewardRow } from "../../lib/reward-rows";
 import { VoidRewards } from "../rewards/reward-actions";
 import { Calculation } from "../rewards/reward-calculation";
 import { DirectoryNav, DirectoryTable, linkStyle, partnerMoney, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
@@ -44,16 +44,18 @@ function CoreRewards(props: DirectoryProps) {
   </>;
 }
 
-function CoreReward({ projectId, reward }: { projectId: string; reward: Reward }) {
-  const admin = useIsWorkspaceAdmin() === true;
+function CoreReward({ projectId, reward }: { projectId: string; reward: ConsoleResponse<"rewards.getById"> }) {
+  const { history } = reward;
+  const canAct = useIsWorkspaceAdmin() === true && !!history;
   const [voiding, setVoiding] = useState(false);
   const row: RewardRow = { reward, programName: reward.programId, programKind: undefined, beneficiary: undefined,
-    subject: undefined, purchase: undefined, adjustments: [], adjustmentsComplete: false };
+    subject: undefined, purchase: history?.purchase ?? undefined,
+    adjustments: history?.adjustments ?? [], adjustmentsComplete: history?.adjustmentsComplete ?? false };
   return <>
     <p>{reward.id} · {reward.beneficiaryParticipantId} · {reward.programId}</p>
-    <Calculation projectId={projectId} row={row} allowanceUsed={undefined} canFulfill={admin}
-      onVoid={admin && !reward.void ? () => setVoiding(true) : undefined} />
-    {admin && voiding && <VoidRewards projectId={projectId} targets={[row]} onDone={() => setVoiding(false)}
+    <Calculation projectId={projectId} row={row} allowanceUsed={undefined} canFulfill={canAct}
+      onVoid={canAct && !reward.void ? () => setVoiding(true) : undefined} />
+    {canAct && voiding && <VoidRewards projectId={projectId} targets={[row]} onDone={() => setVoiding(false)}
       onCancel={() => setVoiding(false)} onPartial={remaining => setVoiding(remaining.length > 0)} />}
   </>;
 }

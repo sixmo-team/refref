@@ -19,8 +19,8 @@ import {
   runCatalogOperation,
 } from "../src/catalog.js";
 import {
-  getAnalyticsPeriod, getParticipant, getProgramSummary, listEvents, listPurchases,
-  listReferrals, listRewards,
+  getAnalyticsPeriod, getParticipant, getProgramSummary, getReward, listEvents, listPurchases,
+  listPurchaseTotals, listReferrals, listRewards,
 } from "../src/console.js";
 import { intakePurchaseAdjustment, processAdjustmentBatch } from "../src/adjustments.js";
 import { createCustomUnit } from "../src/custom-units.js";
@@ -202,10 +202,19 @@ it("backdatedPurchaseDoesNotLoseConversion: one native buyer beyond the first 10
     projectId, programId, start: "all", end: later().toISOString(), grain: "day", timeZone: "UTC",
   }));
   expect((await all()).current).toMatchObject({ signups: 251, known: 250, paid: 1 });
+  const referrerTotals = () => accepted(db, listPurchaseTotals(user, {
+    projectId, participantIds: [p.referrerParticipantId],
+  }));
+  expect(await referrerTotals()).toMatchObject([
+    { referralCount: 251, knownReferralCount: 250, paidReferralCount: 1 },
+  ]);
   await accepted(db, voidReferral(user, {
     projectId, referralId: row!.id, operationKey: "void-history", reasonCode: "fraud", reason: "Fraud",
   }));
   expect((await read()).current).toMatchObject({ signups: 0, paid: 0, purchases: 0, revenue: [] });
+  expect(await referrerTotals()).toMatchObject([
+    { referralCount: 250, knownReferralCount: 249, paidReferralCount: 0 },
+  ]);
   expect((await all()).current.signups).toBe(
     (await accepted(db, getProgramSummary(user, { projectId, programId }))).referrals,
   );
@@ -231,6 +240,12 @@ it("keeps a partner order and its commissions out of a native buyer's conversion
   });
   const [row] = await accepted(db, listReferrals(user, { projectId }));
   expect(row?.facts).toMatchObject({ known: false, purchaseCount: 0, revenue: [], rewards: [] });
+  expect(await accepted(db, listPurchaseTotals(user, {
+    projectId, participantIds: [row!.referrerParticipantId, row!.refereeParticipantId, world.p1.refereeParticipantId],
+  }))).toMatchObject([
+    { participantId: row!.referrerParticipantId, referralCount: 1, knownReferralCount: 0, paidReferralCount: 0 },
+    { participantId: row!.refereeParticipantId, known: false, purchaseCount: 0, paid: [] },
+  ]);
 });
 
 it("counts 101 orders once, beyond 250 rewards, and separates refunds, custom units and loyalty", async () => {
@@ -312,6 +327,38 @@ it("counts 101 orders once, beyond 250 rewards, and separates refunds, custom un
   } while (beforeId);
   expect(new Set(ledger.map(r => r.id)).size).toBe(303);
   expect(ledger.reduce((sum, r) => sum + (r.netAmountMinor ?? 0n), 0n)).toBe(15135n);
+  const original = purchases.find(purchase => purchase.externalResourceId === "order-0")!;
+  const adjusted = ledger.find(reward => reward.purchaseId === original.id && reward.amountMinor === 100n)!;
+  const detail = () => accepted(db, getReward(user, { projectId, id: adjusted.id }));
+  expect(await detail()).toMatchObject({
+    netAmountMinor: 90n,
+    history: {
+      purchase: { id: original.id, paidAmountMinor: 1000n },
+      adjustments: [{ rewardId: adjusted.id, signedAmountMinor: -10n }], adjustmentsComplete: true,
+    },
+  });
+  expect(await accepted(db, getReward(key, { projectId, id: adjusted.id }))).not.toHaveProperty("history");
+  const change = refundInput({ projectId }, {
+    externalResourceId: "order-0", externalOperationId: "restore", reason: "Reverse refund",
+    occurredAt: (await serverNow(db)).toISOString(),
+  });
+  await accepted(db, intakePurchaseAdjustment(key, {
+    ...change, kind: "restoration", reversesExternalOperationId: "refund", eligibleBaseDeltaMinor: "100",
+  }));
+  await processed(db, processAdjustmentBatch(key, batch));
+  expect(await detail()).toMatchObject({
+    netAmountMinor: 100n,
+    history: { adjustments: [{ signedAmountMinor: 10n }, { signedAmountMinor: -10n }], adjustmentsComplete: true },
+  });
+  for (let n = 0; n < 99; n++)
+    await accepted(db, intakePurchaseAdjustment(key, {
+      ...change, externalOperationId: `partial-${n}`, eligibleBaseDeltaMinor: "-1", reason: "Partial refund",
+    }));
+  await processed(db, processAdjustmentBatch(key, batch));
+  const capped = await detail();
+  expect(capped).toMatchObject({ netAmountMinor: 90n, history: { adjustmentsComplete: false } });
+  expect(capped.history?.adjustments).toHaveLength(100);
+  expect(capped.history?.adjustments.every(row => row.rewardId === adjusted.id)).toBe(true);
 }, 60_000);
 
 // Include the empty continuation after an exact multiple. The first call is

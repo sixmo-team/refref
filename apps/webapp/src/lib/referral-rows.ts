@@ -10,6 +10,10 @@ type Program = ConsoleResponse<"program.getAll">[number];
 export type ReferralStage = "Signed up" | "Signed up or later" | "Purchased";
 export const unknownStageNote = "Purchase history is incomplete. This referral may have paid.";
 
+export function referralStage(facts: { purchaseCount: number; known?: boolean } | undefined): ReferralStage {
+  return facts?.purchaseCount ? "Purchased" : facts?.known ? "Signed up" : "Signed up or later";
+}
+
 export interface ReferralRow {
   referral: Referral;
   referrer: Facts["referrer"] | undefined;
@@ -41,7 +45,7 @@ export function joinReferralRows(referrals: Referral[], programs: Program[]): Re
     return {
       referral, referrer: facts?.referrer, referee: facts?.referee,
       programName: names.get(referral.programId) ?? "Program",
-      stage: facts?.purchaseCount ? "Purchased" : facts?.known ? "Signed up" : "Signed up or later",
+      stage: referralStage(facts),
       revenue: facts?.revenue ?? [], rewards: facts?.rewards ?? [],
     };
   });

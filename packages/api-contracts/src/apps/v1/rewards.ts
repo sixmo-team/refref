@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import { fulfillRewardSchema } from "../../v1/reward-delivery";
 import { rewardNoteSchema } from "../../v1/rewards";
+import { eventContracts } from "./events";
 import {
   beneficiaryRole,
   benefitKind,
@@ -129,7 +130,17 @@ export const rewardContracts = {
     request: page.extend({ referralId: id.optional(), beforeId: id.optional() }),
     response: z.array(reward),
   },
-  "rewards.getById": { request: byId, response: reward },
+  "rewards.getById": {
+    request: byId,
+    response: reward.extend({
+      // Supporting facts are scoped to this one Console reward, not the list.
+      history: z.object({
+        purchase: eventContracts["events.purchases"].response.element.nullable(),
+        adjustments: z.array(rewardAdjustment).max(100),
+        adjustmentsComplete: z.boolean(),
+      }).optional(),
+    }),
+  },
   "rewards.void": {
     request: voidRewardSchema.omit({ projectId: true }),
     response: rewardVoid,

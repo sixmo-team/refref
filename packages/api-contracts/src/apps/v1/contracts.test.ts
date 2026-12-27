@@ -367,6 +367,12 @@ describe("Console contracts", () => {
     expect(roundTrip("rewards.adjustments", [adjustment]).decoded).toEqual([
       adjustment,
     ]);
+    const detail = {
+      ...reward,
+      history: { purchase, adjustments: [adjustment], adjustmentsComplete: false },
+    };
+    expect(roundTrip("rewards.getById", detail).decoded).toEqual(detail);
+    expect(roundTrip("rewards.getAll", [detail]).decoded).toEqual([reward]);
     const program = {
       ...record,
       kind: "referral" as const,
@@ -583,6 +589,15 @@ describe("Console contracts", () => {
     expect(z.encode(request, { offset: 50 })).toEqual({ offset: "50" });
     for (const offset of ["-1", "1.5", "", "a", 50, "99999999999999999999"])
       expect(request.safeParse({ offset }).success).toBe(false);
+  });
+
+  it("distinguishes an unknown purchase history from a confirmed zero", () => {
+    const totals = [{
+      participantId: "ptc_a", purchaseCount: 0, known: false, paid: [],
+      referralCount: 2, knownReferralCount: 1, paidReferralCount: 0,
+      referredPurchaseCount: 0, referredPaid: [],
+    }];
+    expect(roundTrip("events.purchaseTotals", totals).decoded).toEqual(totals);
   });
 
   it("read up to 100 participant IDs of purchase totals from a query string", () => {

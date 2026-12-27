@@ -28,7 +28,7 @@ import {
   type PurchaseTotals,
   type Reward,
 } from "../lib/customer-rows";
-import type { ReferralStage } from "../lib/referral-rows";
+import { referralStage } from "../lib/referral-rows";
 import { moneyText, StageStatus } from "./customer-profile-parts";
 
 /*
@@ -48,12 +48,10 @@ export function ReferralsTab({
   referredBy,
   shortName,
   people,
-  totalsOf,
-  stageOf,
+  totals,
   rewards,
   programName,
   nameOf,
-  purchasesComplete,
   rewardsComplete,
 }: {
   projectId: string;
@@ -64,12 +62,10 @@ export function ReferralsTab({
   shortName: string;
   people: Map<string, Customer>;
   /** Core's purchase totals of a referee. */
-  totalsOf: (participantId: string) => PurchaseTotals | undefined;
-  stageOf: (referral: Referral) => ReferralStage;
+  totals: Map<string, PurchaseTotals>;
   rewards: Reward[];
   programName: (programId: string) => string;
   nameOf: (participantId: string) => string;
-  purchasesComplete: boolean;
   rewardsComplete: boolean;
 }) {
   const workspaceId = useUrlWorkspaceId();
@@ -103,23 +99,23 @@ export function ReferralsTab({
         : []),
       {
         ...referralColumn.status("stage", "Stage", "referral", (row) =>
-          stageOf(row) === "Purchased" ? "purchased" : "signed_up",
+          referralStage(totals.get(row.refereeParticipantId)) === "Purchased" ? "purchased" : "signed_up",
         ),
         cell: ({ row }: { row: { original: Referral } }) => (
-          <StageStatus stage={stageOf(row.original)} />
+          <StageStatus stage={referralStage(totals.get(row.original.refereeParticipantId))} />
         ),
       },
       referralColumn.text(
         "revenue",
         "Revenue",
         (row) => {
-          const totals = totalsOf(row.refereeParticipantId);
-          const count = totals?.purchaseCount ?? 0;
+          const buyer = totals.get(row.refereeParticipantId);
+          const count = buyer?.purchaseCount ?? 0;
           return {
             align: "end",
             primary: moneyText(
-              totalsMoney(totals?.paid ?? []),
-              purchasesComplete,
+              totalsMoney(buyer?.paid ?? []),
+              buyer?.known === true,
             ),
             secondary:
               count > 0
@@ -157,11 +153,9 @@ export function ReferralsTab({
       projectId,
       manyPrograms,
       people,
-      totalsOf,
-      stageOf,
+      totals,
       rewards,
       programName,
-      purchasesComplete,
       rewardsComplete,
     ],
   );

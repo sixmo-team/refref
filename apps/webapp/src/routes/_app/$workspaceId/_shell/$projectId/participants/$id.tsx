@@ -73,7 +73,6 @@ import {
   type Purchase,
   type Reward,
 } from "../../../../../../lib/customer-rows";
-import type { ReferralStage } from "../../../../../../lib/referral-rows";
 
 const tabs = ["overview", "referrals", "rewards", "activity", "partner"] as const;
 const PartnerCustomer = lazy(() =>
@@ -145,7 +144,6 @@ export const Route = createFileRoute(
 });
 
 type Detail = ConsoleResponse<"participants.getById">;
-type Referral = Detail["referrals"][number];
 
 function CustomerPage() {
   const workspaceId = useUrlWorkspaceId();
@@ -244,19 +242,9 @@ function CustomerPage() {
       : name;
 
   const allPurchases = purchases.data ?? [];
-  const purchasesComplete =
-    !purchaseTotals.isLoading && purchaseTotals.error === null;
-  const totalsOf = (participantId: string) =>
-    purchaseTotals.totals.get(participantId);
-  const own = totalsOf(customer.id);
+  const own = purchaseTotals.totals.get(customer.id);
   const referralCount = own?.referralCount ?? data.referrals.length;
-  // Until the totals load, a referral's stage is not known.
-  const stageOf = (referral: Referral): ReferralStage =>
-    !purchasesComplete
-      ? "Signed up or later"
-      : (totalsOf(referral.refereeParticipantId)?.purchaseCount ?? 0) > 0
-        ? "Purchased"
-        : "Signed up";
+  const unknownReferrals = referralCount - (own?.knownReferralCount ?? own?.paidReferralCount ?? 0);
   const rewards = rewardWindow.rows.filter(
     (reward) => reward.beneficiaryParticipantId === customer.id,
   );
@@ -423,11 +411,11 @@ function CustomerPage() {
             detail:
               referralCount === 0
                 ? "No referrals yet"
-                : purchasesComplete
-                  ? `${formatCount(own?.paidReferralCount ?? 0)} purchased`
-                  : purchaseTotals.error
-                    ? "Purchases did not load"
-                    : "Loading purchases",
+                : own
+                  ? `${formatCount(own.paidReferralCount)} purchased${unknownReferrals ? ` · ${formatCount(unknownReferrals)} unknown` : ""}`
+                  : purchaseTotals.isLoading
+                    ? "Loading purchases"
+                    : "Purchases did not load",
           },
           {
             id: "brought",
@@ -436,9 +424,9 @@ function CustomerPage() {
             accent: "chart-3",
             value: moneyText(
               totalsMoney(own?.referredPaid ?? []),
-              purchasesComplete,
+              !!own && !unknownReferrals,
             ),
-            detail: "Paid by people they referred",
+            detail: unknownReferrals ? "Incomplete purchase history" : "Paid by people they referred",
           },
           {
             id: "rewards",
@@ -453,8 +441,10 @@ function CustomerPage() {
             label: "Their own revenue",
             icon: <ShoppingBag />,
             accent: "chart-2",
-            value: moneyText(totalsMoney(own?.paid ?? []), purchasesComplete),
-            detail: `${formatCount(own?.purchaseCount ?? 0)} ${own?.purchaseCount === 1 ? "purchase" : "purchases"}`,
+            value: moneyText(totalsMoney(own?.paid ?? []), own?.known === true),
+            detail: own && (own.known || own.purchaseCount)
+              ? `${formatCount(own.purchaseCount)} ${own.purchaseCount === 1 ? "purchase" : "purchases"}`
+              : purchaseTotals.isLoading ? "Loading purchases" : "Purchase history unknown",
           },
         ]}
       />
@@ -532,12 +522,10 @@ function CustomerPage() {
             referredBy={data.referredBy}
             shortName={shortName}
             people={people}
-            totalsOf={totalsOf}
-            stageOf={stageOf}
+            totals={purchaseTotals.totals}
             rewards={rewards}
             programName={programName}
             nameOf={nameOf}
-            purchasesComplete={purchasesComplete}
             rewardsComplete={rewardsComplete}
           />
           {loadReferrals}

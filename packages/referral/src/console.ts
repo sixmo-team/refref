@@ -820,9 +820,16 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
     const r = schema.referral;
     const sum = sql<string>`sum(${p.paidAmountMinor})::text`;
     const purchases = sql<number>`count(${p.id})`.mapWith(Number);
+    const covered = principal.kind === "user"
+      ? await coveredBuyer(tx, body.projectId, sql`participant.id`)
+      : sql`false`;
+    // A repeat buyer contributes only one conversion, regardless of currency.
+    const paid = tx.select({ id: p.id }).from(p)
+      .where(and(eq(p.projectId, r.projectId), eq(p.participantId, r.refereeParticipantId)))
+      .limit(1).as("paid");
     const [participants, own, referred, referrals] = await Promise.all([
       tx
-        .select({ id: schema.participant.id })
+        .select({ id: schema.participant.id, covered: sql<boolean>`${covered}` })
         .from(schema.participant)
         .where(
           and(
@@ -860,19 +867,15 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
         .select({
           participantId: r.referrerParticipantId,
           referrals: count(),
-          paid: sql<number>`count(*) FILTER (WHERE ${exists(
-            tx
-              .select({ id: p.id })
-              .from(p)
-              .where(
-                and(
-                  eq(p.projectId, r.projectId),
-                  eq(p.participantId, r.refereeParticipantId),
-                ),
-              ),
-          )})`.mapWith(Number),
+          paid: count(paid.id),
+          known: sql<number>`count(*) filter (where ${paid.id} is not null or ${covered})`.mapWith(Number),
         })
         .from(r)
+        .innerJoin(schema.participant, and(
+          eq(schema.participant.projectId, r.projectId),
+          eq(schema.participant.id, r.refereeParticipantId),
+        ))
+        .leftJoinLateral(paid, sql`true`)
         .where(
           and(
             eq(r.projectId, body.projectId),
@@ -882,7 +885,7 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
         )
         .groupBy(r.referrerParticipantId),
     ]);
-    const known = new Set(participants.map((row) => row.id));
+    const coverage = new Map(participants.map((row) => [row.id, row.covered]));
     const byParticipant = <Row extends { participantId: string }>(
       rows: Row[],
     ) => {
@@ -908,7 +911,7 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
       })),
     });
     return [...new Set(ids)]
-      .filter((id) => known.has(id))
+      .filter((id) => coverage.has(id))
       .map((id) => {
         const mine = totalsOf(ownBy.get(id));
         const theirs = totalsOf(referredBy.get(id));
@@ -916,6 +919,10 @@ export function listPurchaseTotals(principal: Principal, input: unknown) {
         return {
           participantId: id,
           purchaseCount: mine.count,
+          ...(principal.kind === "user" && {
+            known: mine.count > 0 || coverage.get(id)!,
+            knownReferralCount: made?.known ?? 0,
+          }),
           paid: mine.money,
           referralCount: made?.referrals ?? 0,
           paidReferralCount: made?.paid ?? 0,
@@ -1016,17 +1023,33 @@ export function listRewards(principal: Principal, input: unknown) {
   });
 }
 
-/** `rewards.getById`: one `rewardLedger` row. */
+/** Read a reward and its supporting facts from the same ledger snapshot. */
 export function getReward(principal: Principal, input: unknown) {
-  return operation(byId, principal, input, async (tx, body) => {
+  return operation(byId, principal, input, async (tx, body): Promise<ConsoleResponse<"rewards.getById">> => {
     const [reward] = await rewardLedger(
       tx,
       body.projectId,
       eq(schema.earnedReward.id, body.id),
     );
     if (!reward) fail("not_found", "Reward not found.");
-    return reward;
-  });
+    if (principal.kind !== "user") return reward;
+    if (!reward.purchaseId)
+      return { ...reward, history: { purchase: null, adjustments: [], adjustmentsComplete: true } };
+
+    const p = schema.purchase;
+    const a = schema.rewardAdjustment;
+    const [purchase] = await tx.select().from(p).where(and(
+      eq(p.projectId, body.projectId), eq(p.id, reward.purchaseId),
+      eq(p.participantId, reward.participantId),
+    ));
+    if (!purchase) throw new Error("Missing reward purchase.");
+    const adjustments = await tx.select().from(a).where(and(
+      eq(a.projectId, body.projectId), eq(a.rewardId, reward.id), eq(a.purchaseId, purchase.id),
+    )).orderBy(desc(a.createdAt), a.id).limit(factPageSize + 1);
+    const adjustmentsComplete = adjustments.length <= factPageSize;
+    if (!adjustmentsComplete) adjustments.pop();
+    return { ...reward, history: { purchase, adjustments, adjustmentsComplete } };
+  }, snapshot);
 }
 
 /** `benefitRules.getByProgram`: the Program's benefit rules, oldest first. */

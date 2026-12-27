@@ -639,16 +639,20 @@ beforeEach(() => {
       const totals = {
         "participant-a": {
           purchaseCount: 0,
+          known: true,
           paid: [],
           referralCount: 1,
+          knownReferralCount: 1,
           paidReferralCount: 1,
           referredPurchaseCount: 1,
           referredPaid: [usd],
         },
         "participant-b": {
           purchaseCount: 1,
+          known: true,
           paid: [usd],
           referralCount: 0,
+          knownReferralCount: 0,
           paidReferralCount: 0,
           referredPurchaseCount: 0,
           referredPaid: [],
@@ -1782,10 +1786,43 @@ describe("Complete project directories", () => {
     expect(requests(route).map(row => row.query.page)).toEqual(["1", "26"]);
     click(button("reward-251"));
     await waitFor(() => expect(text()).toContain("12.34"));
+    expect(text()).toContain("Purchase details unavailable");
+    expect(text()).toContain("Adjustment history unavailable");
+    expect(text()).not.toContain("Mark paid");
     expect(router.state.location.search).toMatchObject({ page: 26, detail: "reward-251" });
     await act(async () => router.history.back());
     await waitFor(() => expect(router.state.location.search).not.toHaveProperty("detail"));
     expect(text()).toContain("reward-251");
+  });
+
+  it("shows a native reward's own purchase and offsetting adjustments even when its net is unchanged", async () => {
+    core[`GET ${acmePath}/rewards/directory`] = () => ({ total: 1, rows: [reward] });
+    core[`GET ${acmePath}/rewards/reward-a`] = () => ({
+      ...reward,
+      history: {
+        purchase, adjustmentsComplete: true,
+        adjustments: [{ ...adjustment, id: "restored", signedAmountMinor: "500" }, adjustment],
+      },
+    });
+    await open(`${base}/rewards?directory=native&detail=reward-a`);
+    await waitFor(() => expect(text()).toContain("$100.00 paid"));
+    expect(text()).toContain("$100.00 commissionable");
+    const changes = find("dt", "Adjustments").nextElementSibling!;
+    expect([...changes.querySelectorAll("li")].map(item => item.textContent)).toEqual([
+      expect.stringContaining("$5.00"), expect.stringContaining("-$5.00"),
+    ]);
+    expect(button("Mark paid")).toBeTruthy();
+  });
+
+  it("discloses a truncated native adjustment list even if the loaded adjustments net to zero", async () => {
+    core[`GET ${acmePath}/rewards/directory`] = () => ({ total: 1, rows: [reward] });
+    core[`GET ${acmePath}/rewards/reward-a`] = () => ({
+      ...reward, history: { purchase, adjustmentsComplete: false, adjustments: Array.from({ length: 100 }, (_, i) => ({
+        ...adjustment, id: `change-${i}`, signedAmountMinor: i % 2 ? "-500" : "500",
+      })) },
+    });
+    await open(`${base}/rewards?directory=native&detail=reward-a`);
+    await waitFor(() => expect(text()).toContain("Older adjustments may be missing"));
   });
 
   it("Строка 251: private predicates stay in POST, reset the page and survive retry without leaking into history", async () => {
@@ -2182,8 +2219,8 @@ describe("Customer profile", () => {
     expect(text()).toContain("GRACE1");
     expect(find("a", "http://localhost:3002/GRACE1")).toBeTruthy();
     expect(find("a", "http://localhost:3002/acme/grace")).toBeTruthy();
-    // An owner can enroll and end an enrollment.
-    expect(button("Enroll in a Program")).toBeTruthy();
+    // An owner can enroll and end an enrollment once the actions load.
+    await waitFor(() => expect(button("Enroll in a Program")).toBeTruthy());
     expect(button("End")).toBeTruthy();
     click(find("[role=tab]", "Referrals1"));
     await waitFor(() => expect(text()).toContain("Who did Grace refer?"));
@@ -2219,6 +2256,14 @@ describe("Customer profile", () => {
       referrals: referrals.slice(0, 100),
       events: events.slice(0, 100),
     });
+    core[`GET ${acmePath}/purchase-totals`] = (_, url) =>
+      url.searchParams.get("participantIds")!.split(",").map(participantId => ({
+        participantId, purchaseCount: 0, paid: [],
+        known: !["customer-200", "customer-100"].includes(participantId),
+        referralCount: participantId === referrer.id ? 101 : 0,
+        knownReferralCount: participantId === referrer.id ? 99 : 0,
+        paidReferralCount: 0, referredPurchaseCount: 0, referredPaid: [],
+      }));
     const eventRoute = `GET ${acmePath}/events`;
     const referralRoute = `GET ${acmePath}/referrals`;
     core[eventRoute] = () => events.slice(100);
@@ -2244,6 +2289,13 @@ describe("Customer profile", () => {
       expect(document.querySelector('a[href="/ws_a/prj_acme/participants/customer-100"]')).not.toBeNull(),
     );
     expect(text()).not.toContain("100 newest referrals");
+    const historyRow = (id: string) =>
+      find(`a[href="/ws_a/prj_acme/participants/${id}"]`).closest("tr")!.textContent;
+    await waitFor(() => expect(text()).toContain("2 unknown"));
+    expect(historyRow("customer-200")).toContain("or later");
+    expect(historyRow("customer-100")).toContain("or later");
+    await waitFor(() => expect(historyRow("customer-101")).not.toContain("or later"));
+    expect(historyRow("customer-199")).not.toContain("or later");
 
     // Same subject and cursor values: only Project scope separates the pages.
     const sandbox = "prj_acme_sandbox";
