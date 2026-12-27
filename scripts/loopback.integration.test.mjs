@@ -139,6 +139,49 @@ async function verifyWorker(context, user) {
   } finally { await client.close(); }
 }
 
+// Only synthetic identities are bulk-loaded. Authentication, search, role
+// changes, key creation and revocation use the real browser and services.
+async function verifyTeam(pg, stand, browser, page, workspace) {
+  const { coreRequest, workspaceTail } = await import("../apps/e2e/sanity/fixtures/journey.ts");
+  const { signup } = await import("../apps/e2e/sanity/fixtures/account.ts");
+  const directory = await coreRequest(page, stand, "/api/auth/organization/create", {
+    name: "Offline directory", slug: `ws-${randomUUID()}`,
+  });
+  await pg.using(pg.app, sql => sql`
+    WITH users AS (
+      INSERT INTO public."user" (id, name, email, email_verified)
+      SELECT 'zz' || lpad(i::text, 3, '0'), 'Directory ' || i, 'directory' || i || '@example.test', true
+      FROM generate_series(1,100) i RETURNING id
+    ) INSERT INTO public.workspace_member (id, workspace_id, user_id, role)
+      SELECT id, ${directory.id}, id, 'member' FROM users`);
+  await coreRequest(page, stand, "/api/auth/organization/set-active", { organizationId: workspace });
+  await page.goto(`${origins.app}/${directory.id}/settings/members`);
+  await page.getByText("101 members · 1 owners · 0 admins").waitFor();
+  await page.getByRole("button", { name: "Last page" }).first().click();
+  const contact = "directory100@example.test";
+  const tail = page.getByRole("row").filter({ hasText: contact });
+  await tail.waitFor();
+  await page.getByRole("searchbox").first().fill(contact);
+  await page.getByText("1–1 of 1", { exact: true }).waitFor();
+  assert.ok(!decodeURIComponent(page.url()).includes(contact));
+  await tail.getByRole("button", { name: "Change role" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Admin", { exact: true }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("101 members · 1 owners · 1 admins").waitFor();
+  await pg.using(pg.app, async sql => {
+    const [row] = await sql`SELECT role FROM workspace_member WHERE workspace_id=${directory.id} AND user_id='zz100'`;
+    assert.equal(row.role, "admin");
+  });
+  const owner = await browser.newPage({ locale: "en-US" });
+  const other = await browser.newPage({ locale: "en-US" });
+  try {
+    await signup(stand, owner, `${origins.auth}/callback`);
+    const invited = await signup(stand, other, `${origins.auth}/callback`);
+    await workspaceTail(stand, owner, other, invited.email);
+  } finally { await Promise.all([owner.close(), other.close()]); }
+}
+
 async function verifyStore(pg, browser, watch) {
   const { seedDemoData, demoLandingUrl } = await import("../packages/referral/dist/seed.js");
   const { drizzle } = require("drizzle-orm/postgres-js");
@@ -236,7 +279,7 @@ async function verifyStore(pg, browser, watch) {
     await closed;
   }
 }
-test("durable standalone deployment, worker and verified Console account with no Cloud route", { timeout: 180000 }, async () => {
+test("durable standalone deployment, worker and verified Console account with no Cloud route", { timeout: 270000 }, async () => {
   await denyOutside();
   const dir = mkdtempSync(join(tmpdir(), "refref-offline-"));
   const running = [];
@@ -267,7 +310,7 @@ test("durable standalone deployment, worker and verified Console account with no
       const { parseEnv } = await import(`../apps/${name}/dist/env.js`);
       const env = parseEnv({ DATABASE_URL: pg.app, BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET, NODE_ENV: "test", HOST: host,
         CORE_URL: origins.core, APP_URL: origins.app, AUTH_APP_URL: origins.auth, LOG_LEVEL: "silent",
-        ...(name === "core" && { REFREF_MAIL_TRANSPORT: "capture", REFERRAL_WORKER_ENABLED: "true" }) });
+        ...(name === "core" && { REFREF_MAIL_TRANSPORT: "capture", REFREF_TEAM_MEMBER_LIMIT: "101", REFERRAL_WORKER_ENABLED: "true" }) });
       const server = await buildApp({ env, ...(name === "core" && { sendEmail: async (_kind, message) => { messages.push(message); } }) });
       running.push(() => server.close());
       await server.listen({ host, port: +new URL(origins[name]).port });
@@ -329,6 +372,12 @@ test("durable standalone deployment, worker and verified Console account with no
         const line = /identity-journey\.mjs:(\d+)/.exec(error.stack)?.[1];
         throw new Error(`Account journey failed: ${journey.name}, line ${line ?? "unknown"}`);
       }
+    }
+    try { await verifyTeam(pg, stand, browser, page, workspace); }
+    catch (error) {
+      // A failed key comparison must not log the issued credential.
+      const location = /(?:loopback\.integration\.test\.mjs|journey\.ts|account\.ts):\d+/.exec(error.stack)?.[0];
+      throw new Error(`Team or key journey failed: ${location ?? "unknown"}`);
     }
     await verifyStore(pg, browser, watch);
     assert.deepEqual([...outside], []);

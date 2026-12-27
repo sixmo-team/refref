@@ -5,6 +5,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { get as http, type IncomingMessage } from "node:http";
 import { get as https } from "node:https";
 import { createRequire } from "node:module";
+import { setTimeout as pace } from "node:timers/promises";
 import { expect, type Page } from "@playwright/test";
 
 const { withIsolation } = createRequire(import.meta.url)("../../../../scripts/isolation.mjs");
@@ -170,7 +171,7 @@ export async function withJourney(profile: Profile, journey: Case, exercise: (st
 
 // APIRequestContext shares only this page's authenticated session. Never send
 // project keys to the browser or forward credentials through a redirect.
-export async function coreRequest(page: Page, stand: JourneyStand, path: string, data?: object) {
+export async function coreRequest(page: Page, stand: { origins: Pick<Origins, "app" | "core"> }, path: string, data?: object) {
   const { app, core } = stand.origins;
   requireProof(path.startsWith("/api/auth/") || path.startsWith("/apps/v1/workspaces/"));
   const response = await page.request.fetch(core + path, { method: data ? "POST" : "GET",
@@ -284,4 +285,91 @@ export async function installProgram(page: Page, origins: ConsoleOrigins, worksp
     await expect(page.locator("pre").filter({ hasText: "showReferralWidget" })).toContainText(origins.assets);
   }
   return program.id as string;
+}
+
+// Keep fixture creation below the real gateway's ten requests/s per IP. Never
+// retry a mutation after an unknown result or bypass Auth's own limits.
+async function populate100(create: (n: number) => Promise<unknown>) {
+  for (let i = 0; i < 100; i++) {
+    const start = performance.now();
+    await create(i);
+    const remaining = 125 - (performance.now() - start);
+    if (remaining > 0) await pace(remaining);
+  }
+}
+
+export async function workspaceTail(stand: { origins: Pick<Origins, "app" | "core" | "api"> }, page: Page, second: Page, email: string) {
+  const { app, api, core } = stand.origins;
+  const call = (path: string, data?: object) => coreRequest(page, stand, path, data);
+  const org = "/api/auth/organization/";
+  await populate100(async i => {
+    // Better Auth counts consecutive requests to this route across accounts
+    // on one IP. Its 100-request window resets only after 10 s of inactivity.
+    if (i === 50) await pace(10_100);
+    return call(org + "create", { name: `Workspace ${i}`, slug: `ws-${randomUUID()}` });
+  });
+  const list = "/api/auth/refref/workspaces?limit=100";
+  const first = await call(list);
+  expect(first.items).toHaveLength(100);
+  expect(first.nextCursor).toBeTruthy();
+  const tail = await call(`${list}&after=${encodeURIComponent(first.nextCursor)}`);
+  const workspace = tail.items[0].id;
+  expect(first.items.some((item: { id: string }) => item.id === workspace)).toBe(false);
+  const root = `/apps/v1/workspaces/${workspace}`;
+  const project = await call(root + "/projects", { name: "Tail project" });
+  const deepLink = `${app}/${workspace}/settings/api-keys`;
+  await page.goto(deepLink);
+  await page.getByRole("button", { name: "Create key" }).click();
+  const dialog = page.getByRole("dialog");
+  const name = `Two years ${randomUUID()}`;
+  await dialog.locator("#name").fill(name);
+  await dialog.getByRole("radio", { name: "Only these projects" }).click();
+  await dialog.getByRole("checkbox", { name: "Tail project" }).click();
+  await dialog.locator("#expiry").click();
+  await page.getByRole("option", { name: "2 years" }).click();
+  const issue = "/api/auth/refref/api-keys";
+  const [issued] = await Promise.all([
+    page.waitForResponse(r => r.url() === core + issue && r.request().method() === "POST"),
+    dialog.getByRole("button", { name: "Create key" }).click(),
+  ]);
+  expect(issued.status()).toBe(200);
+  const credential = await issued.json();
+  expect(Math.round((Date.parse(credential.expiresAt) - Date.parse(credential.createdAt)) / 1000)).toBe(63_072_000);
+  await expect(dialog.getByLabel("API key", { exact: true })).toHaveValue(credential.key);
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const readPrograms = async (id: string) => {
+    const response = await page.request.get(`${api}/v1/programs?projectId=${id}`, {
+      headers: { "x-api-key": credential.key }, maxRedirects: 0,
+    });
+    return response.status();
+  };
+  expect(await readPrograms(project.id)).toBe(200);
+  expect(await readPrograms(project.sandbox.id)).toBe(404);
+  await populate100(i => call(issue, { name: `Read ${i}`, organizationId: workspace,
+    configId: "live", preset: "read_only", projectIds: [project.id], expiresIn: 2_592_000 }));
+  await page.reload();
+  const revoke = page.getByRole("button", { name: `Revoke ${name}`, exact: true });
+  const more = page.getByRole("button", { name: "Load more API keys" });
+  await expect(page.locator("tr[data-row-id]")).toHaveCount(50);
+  await more.click();
+  await expect(page.locator("tr[data-row-id]")).toHaveCount(100);
+  await expect(revoke).toHaveCount(0);
+  await more.click();
+  await revoke.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Revoke key" }).click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
+  await expect(revoke).toHaveCount(0);
+  expect(await readPrograms(project.id)).toBe(401);
+
+  const invitation = await call(org + "invite-member", { organizationId: workspace, email, role: "member" });
+  await coreRequest(second, stand, org + "accept-invitation", { invitationId: invitation.id });
+  const team = await call(root + "/team");
+  const member = team.members.find((m: { email: string }) => m.email === email);
+  await call(root + "/team/role", { memberId: member.memberId, role: "owner" });
+  await call(root + "/leave", {});
+  await page.goto(deepLink);
+  await expect(page.getByRole("heading", { name: "404" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create key" })).toHaveCount(0);
+  const denied = await page.request.get(`${core}${issue}?organizationId=${workspace}`, { maxRedirects: 0 });
+  expect(denied.status()).toBe(403);
 }
