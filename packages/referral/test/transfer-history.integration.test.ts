@@ -45,13 +45,15 @@ async function fixture(key: string) {
     templateId: id === 'frozen' ? 'single-sided' : 'double-sided' }));
   const terms = ['old', 'new'].map((id, i) => ({ id, ...scope, version: i + 1, mode: 'frozen', fingerprint: String(i).repeat(64) }));
   const commission = { basis: null, rules: [] };
+  const rewardConfig = { firstPaidOnly: true, referee: { type: 'discount', currency: 'USD', valueType: 'percentage',
+    value: 20, minPurchaseAmount: 5, validityDays: 30 } };
   const snapshot = { schemaVersion: 1, calculationVersion: 1, acceptedAt: at, offerVersion: 'a'.repeat(64), firstPaidOnly: true,
     attribution: { productId: projectId, programId: 'frozen', codeId: 'one', codeValue: 'one', referrerParticipantId: 'owner' },
-    buyerDiscount: { kind: 'none' }, commission, pricing: { currency: 'USD', planCode: 'base', priceVersion: 'v1', baseAmountMinor: 123,
+    buyerDiscount: { kind: 'percent', percentDecimal: '20', minPurchaseAmountMinor: 500 }, commission, pricing: { currency: 'USD', planCode: 'base', priceVersion: 'v1', baseAmountMinor: 123,
       discountAmountMinor: 0, payableAmountMinor: 123, buyerDiscountApplicable: false, buyerDiscountReason: null } };
-  const economics = { calculationVersion: 1, currency: 'USD', firstPaidOnly: true, buyerDiscount: snapshot.buyerDiscount, commission, validityDays: null };
+  const economics = { calculationVersion: 1, currency: 'USD', firstPaidOnly: true, buyerDiscount: snapshot.buyerDiscount, commission, validityDays: 30 };
   const review = { version: 1, approvedAt: at, approvedBy: userId, startDate: at, endDate: null, digest: 'c'.repeat(64),
-    rewardConfig: { firstPaidOnly: true }, economics, effectiveRules: [], confirmation: { source: 'fixture' } };
+    rewardConfig, economics, effectiveRules: [], confirmation: { source: 'fixture' } };
   const outstanding = { ...scope, version: 1, orderId: 'unpaid', externalId: 'outside', snapshot, closedAt: later, evidence: 'synthetic-order' };
   const shared = { product_id: projectId, program_id: 'frozen' };
   const codes = ['one', 'two', 'three'];
@@ -59,7 +61,7 @@ async function fixture(key: string) {
     ...programs.map(({ id }) => record('program', id, { product_id: projectId, name: id, status: 'archived', config: null,
       program_template_id: id === 'frozen' ? 'single-sided' : 'double-sided', start_date: null, end_date: null })),
     ...terms.map(({ id, fingerprint }) => record('program_terms', id, { ...shared, created_at: id === 'old' ? at : later,
-      body: `  ${id} agreement `.repeat(24), terms_fingerprint: fingerprint, reward_config: JSON.stringify({ firstPaidOnly: true }),
+      body: `  ${id} agreement `.repeat(24), terms_fingerprint: fingerprint, reward_config: JSON.stringify(rewardConfig),
       commission: JSON.stringify(commission), start_date: at, end_date: null, published_by: userId })),
     record('program_acceptance', 'accepted', { ...shared, participant_id: 'owner', user_id: userId, terms_id: 'old' }),
     ...codes.map(code => record('refcode', code, { ...shared, participant_id: 'owner', code, is_active: 'false' })),
@@ -146,6 +148,24 @@ it('currentEdition: import an enrolled F seller without reissuing the edition or
   expect(await db.select({ id: p.acceptance.id, termsId: p.acceptance.termsId }).from(p.acceptance).orderBy(p.acceptance.id))
     .toEqual([{ id: 'accepted-1', termsId: 'revision1' }, { id: 'accepted-2', termsId: 'revision2' }]);
 });
+it('cannot replace published buyer economics even when the outstanding order agrees with the replacement', async () => {
+  const { db, run, batch } = await fixture('published');
+  const review = batch.mapping.programs.get('frozen')!.reviews[0]!;
+  const order = batch.mapping.orders[0]!;
+  const original = review.economics;
+  const discount = order.snapshot.buyerDiscount;
+  for (const change of [{ buyerDiscount: { ...discount, percentDecimal: '50' } },
+    { buyerDiscount: { ...discount, minPurchaseAmountMinor: 900 } }, { currency: 'EUR' },
+    { firstPaidOnly: false }, { validityDays: 300 }, { calculationVersion: 2 }]) {
+    review.economics = { ...original };
+    Object.assign(review.economics, change);
+    order.snapshot.buyerDiscount = change.buyerDiscount ?? discount;
+    await expect(run()).rejects.toThrow('Unresolved transfer history');
+    expect(await db.$count(p.programReview)).toBe(0);
+    expect(await db.$count(p.orderEvidence)).toBe(0);
+  }
+});
+
 it('oldTermsAndClaims: preserve the old acceptance, inactive codes, incomplete referral and flagged buyer-only claim', async () => {
   const { db, run, records, receipts, projectId, outstanding } = await fixture('history');
   await run();
@@ -203,6 +223,8 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
       ('other','buyer','program','rule0','unproven','discount',10,'USD','approved','{"couponCode":"REF-OLD002"}'),
       ('unowned','buyer','program','rule4','unproven','cash',6,'USD','approved',NULL),
       ('rejected','buyer','program','rule1','declined','discount',9,'USD','rejected',NULL)`;
+  await source`INSERT INTO public.reward(id,participant_id,program_id,reward_rule_id,event_id,reward_type,amount,currency,status,metadata,disbursed_at)
+    VALUES ('delivered','owner','program','rule2','proven','discount',8,'USD','disbursed','{"couponCode":"REF-OLD003"}',now())`;
   const evidence = { catalogs: { ...catalogs, target: await catalogDigest(target) }, sourceMarker: 'source', targetMarker: 'target' };
   const inspected = await inspect(source, target, evidence);
   const inventory: Inventory = { stage: 'F', timeBasis: 'UTC', blockers: [], source: inspected.source, target: inspected.target };
@@ -222,7 +244,7 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
   const coupon = { id: 'coupon', ruleId: 'rule0', participantId: 'owner', type: 'discount' };
   const cash = { id: 'cash', ruleId: 'rule4', participantId: 'owner', type: 'cash' };
   const proof = { ...scope, id: 'proven', profile: 'partner', transport: 'web', outcome: 'processed',
-    credits: [coupon, cash], evidence: 'independent-worker-record' };
+    credits: [coupon, cash, { ...coupon, id: 'delivered', ruleId: 'rule2' }], evidence: 'independent-worker-record' };
   const document = { ...origin, programs: [{ projectId: 'shop', id: 'program', templateId: 'single-sided',
     version: 2, revision: 3, mode: 'classic', reviews: [] }], rules, terms: [], links: [], custom: [],
     acknowledgements: [], orders: [], claims: [], classicProcessing: [proof] };
@@ -257,9 +279,10 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
         await importFinance(tx, { inventory, rows: financeRows(rows, utc), mapping: finance, record });
       await finalizeHistory(tx, mapping);
     });
-    for (const patch of [{ projectId: 'other' }, { id: 'absent' }, { transport: 'api' }, { credits: [coupon] },
+    for (const patch of [{ projectId: 'other' }, { id: 'absent' }, { transport: 'api' }, { credits: [coupon] }, { credits: [coupon, cash] },
       { id: 'declined', transport: 'api', credits: [{ ...coupon, id: 'rejected', ruleId: 'rule1', participantId: 'buyer' }] },
-      { credits: [{ ...coupon, id: 'other' }, cash] }, { credits: [{ ...coupon, ruleId: 'rule3' }, cash] },
+      { credits: [{ ...coupon, id: 'other' }, ...proof.credits.slice(1)] },
+      { credits: [{ ...coupon, ruleId: 'rule3' }, ...proof.credits.slice(1)] },
       { id: 'unproven', credits: [{ ...coupon, id: 'other', participantId: 'buyer' },
         { ...cash, id: 'unowned', participantId: 'buyer' }] }]) {
       await expect(load(parse({ classicProcessing: [{ ...proof, ...patch }] }))).rejects.toThrow('Unresolved transfer history');
@@ -283,13 +306,14 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
   const actor = { workspaceId: 'w', kind: 'user' as const, id: 'admin' };
   const deliver = (id: string) => db.transaction(tx => disburseLegacy(tx, actor, { projectId: 'shop', id }));
   for (const id of ['other', 'cash', 'unowned']) await expect(deliver(id)).rejects.toMatchObject({ code: 'forbidden' });
+  await expect(deliver('delivered')).rejects.toMatchObject({ code: 'conflict' });
   await deliver('coupon');
   await expect(deliver('coupon')).rejects.toMatchObject({ code: 'conflict' });
   expect(await db.transaction(tx => commissionResult(tx, { projectId: 'shop', id: 'coupon' }))).toMatchObject({ status: 'disbursed' });
   expect(await db.transaction(tx => wallet(tx, 'shop', 'owner', 'USD'))).toMatchObject({ availableMinor: 600n });
   expect(await db.select().from(p.commission).where(eq(p.commission.id, 'coupon')))
     .toMatchObject([{ ruleId: 'rule0', eventId: 'proven', metadata: { couponCode: 'REF-OLD001' } }]);
-  expect(await db.$count(p.commission)).toBe(5);
+  expect(await db.$count(p.commission)).toBe(6);
   expect(await db.$count(schema.rewardFulfillment)).toBe(0);
 });
 

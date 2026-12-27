@@ -5,7 +5,8 @@ import { partnerSchema as p } from '@refref/coredb';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { apiSource, type Transaction } from '../service.js';
-import { approvedEconomics } from '../partner/program-policy.js';
+import { partnerRewardConfig } from '@refref/api-contracts/apps/v1';
+import { approvedEconomics, buyerDiscount } from '../partner/program-policy.js';
 import { currentTermsId } from '../partner/membership.js';
 import { historicalKey, verifiedLandingPage } from '../partner/landing.js';
 import { utcInstant } from './identity-mapping.js';
@@ -96,6 +97,26 @@ const dates = (row: { startDate: string | null; endDate: string | null }) => ({ 
 const tracking = z.strictObject({ calculationVersion: z.literal(1), approvedBy: id, approvedAt: id, ownershipVerified: z.literal(true), termsFingerprint: digest });
 const enrollment = z.strictObject({ enabled: z.boolean(), termsId: id.optional() });
 
+// A signed supplement cannot change the buyer side of a published F
+// edition. Reconstruct it with the same exact conversion as live checkout.
+export function checkReviews(program: Document['programs'][number]) {
+  const versions = new Set<number>();
+  for (const item of program.reviews) {
+    const reward = partnerRewardConfig.safeParse(item.rewardConfig);
+    const parsed = frozenCommissionSchema.safeParse(item.economics.commission);
+    check(reward.success && parsed.success && !versions.has(item.version));
+    versions.add(item.version);
+    const { referee, referrer, firstPaidOnly = false } = reward.data;
+    const currency = referrer?.currency ?? referee?.currency;
+    const commission = parsed.data;
+    check(currency && (!referee || referee.currency === currency) && commission.basis === (referrer?.basis ?? null) &&
+      commission.rules.every(({ config }) => config.reward.currency === currency &&
+        (config.conditions?.firstPaidOnly ?? false) === firstPaidOnly) &&
+      isDeepStrictEqual(item.economics, { calculationVersion: 1, currency, firstPaidOnly, commission,
+        buyerDiscount: buyerDiscount(referee), validityDays: referee?.validityDays ?? null }));
+  }
+}
+
 // F referralTermsFingerprint v1 sorts object keys recursively. Its separate
 // publication fingerprint depends on original key order, not jsonb order;
 // preserve that signed value rather than hashing a modern UI projection.
@@ -121,6 +142,7 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
       case 'public.program': {
         const proof = map.programs.get(id);
         check(proof && proof.projectId === row.projectId && proof.templateId === row.templateId);
+        checkReviews(proof);
         const current = proof.reviews.find(r => r.version === proof.version);
         const server = row.config?.serverTracking === undefined ? null : tracking.parse(row.config.serverTracking);
         const self = row.config?.selfService === undefined ? null : enrollment.parse(row.config.selfService);
@@ -292,13 +314,18 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
       .limit(proof.credits.length + 1);
     check(rows.length === proof.credits.length);
     const byId = index(rows);
+    let outstanding = false;
     for (const credit of proof.credits) {
       const row = byId.get(credit.id);
       check(row && row.type === credit.type && row.ruleId === credit.ruleId && row.participantId === credit.participantId);
       if (credit.type === 'cash') check(row.owner);
-      else check(row.status === 'approved' && !row.delivered &&
-        (proof.transport === 'web' ? typeof row.coupon === 'string' && row.coupon.trim() : row.coupon === null));
+      else {
+        check(proof.transport === 'web' ? typeof row.coupon === 'string' && row.coupon.trim() : row.coupon === null);
+        if (row.status === 'approved' && !row.delivered) outstanding = true;
+        else check(row.status === 'disbursed' && row.delivered);
+      }
     }
+    check(outstanding);
   }
   for (const custom of map.custom.values())
     check(await tx.$count(p.eventDefinition, eq(p.eventDefinition.id, custom.id)) === 1);

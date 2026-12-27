@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  identityRows, accountLinks, userAccess, memberAccess, participantBinding, keyLifetime,
+  identityRows, accountLinks, userAccess, memberAccess, participantBinding, keyLifetime, requireOrderDomains,
 } from '../packages/referral/src/transfer/identity-mapping.ts';
 
 const at = '2025-01-01T00:00:00.123456Z';
@@ -12,6 +12,22 @@ const party = {
 };
 const tenant = { id: 'party', productId: 'live', externalId: 'opaque', origin: 'tenant', ownerUserId: null };
 const project = { id: 'live', customerKind: 'group', console: false };
+
+test('mixed activation preserves a distinct partner buyer for every outstanding frozen order', () => {
+  const snapshot = { attribution: { referrerParticipantId: 'ref' }, firstPaidOnly: true };
+  const order = { projectId: 'live', externalId: 'opaque', snapshot };
+  const check = (engine, participantIds, claims = [], subject = tenant) => {
+    const domains = [{ id: 'group', engine, participantIds }];
+    const projects = new Map([['live', { ...project, ingress: 'mixed', domains }]]);
+    const participants = new Map(participantIds.map(id => [id, id === 'party' ? subject : { ...tenant, id, externalId: id }]));
+    requireOrderDomains({ projects, participants }, { orders: [order], claims });
+  };
+  check('partner', ['party']);
+  for (const args of [['native', ['party']], ['partner', ['other']], ['partner', ['party', 'ref']],
+    ['partner', ['party', 'alias'], [{ projectId: 'live', buyerId: 'alias' }]],
+    ['partner', ['party'], [], { ...tenant, origin: 'classic' }]])
+    assert.throws(() => check(...args), /Unresolved transfer identity/);
+});
 
 test('doNotInferOwner: a matching address grants nothing; the attested project and subject choose the kind', () => {
   const result = participantBinding(party, tenant, project, false);

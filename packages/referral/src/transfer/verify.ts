@@ -6,7 +6,7 @@ import type { Evidence, Inventory, SourcePages, SourceRecord } from './preflight
 import type { VerifiedMapping } from './identities.js';
 import type { HistoryMapping } from './history.js';
 import { auditMoney, financeTables, type FinanceMapping } from './finance.js';
-import { identityRows, identityTables, keyLifetime, utcInstant } from './identity-mapping.js';
+import { identityRows, identityTables, keyLifetime, requireOrderDomains, utcInstant } from './identity-mapping.js';
 import { historyRows, historyTables } from './history-mapping.js';
 
 const sourceTables = [...identityTables, ...historyTables, ...financeTables];
@@ -233,7 +233,9 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   // Keep the standalone digest and recovery tools independent of workspace
   // loading. These modules resolve beside verify in the admitted dist tree.
   const { sourceClock } = await import('./source-time.js');
+  const { checkReviews } = await import('./history.js');
   const { identities: ids, history, finance, source, target, snapshot } = input;
+  requireOrderDomains(ids, history);
   const utc = sourceClock(ids.timeBasis);
   requireMatch(isDeepStrictEqual(Object.keys(source).sort(), [...sourceTables].sort()));
   const hasher = sourceHasher(source);
@@ -243,6 +245,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   const custom = new Map<string, string[]>();
   let purchaseDefinition: string | null = null;
   let received = 0, acknowledgements = 0, classicEvents = 0, actions = 0;
+  const unpaidCoupons = new Set<string>();
   const classicCredits = new Map<string, { eventId: string; participantId: string; ruleId: string; type: string }>();
   for (const proof of history.classicProcessing.values()) for (const credit of proof.credits) {
     requireMatch(!classicCredits.has(credit.id));
@@ -403,6 +406,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
             case 'public.program': {
               const proof = history.programs.get(id);
               requireMatch(proof && proof.projectId === row.projectId && proof.templateId === row.templateId);
+              checkReviews(proof);
               const review = proof.reviews.find(r => r.version === proof.version);
               const enrollment = row.config?.selfService as { enabled?: boolean } | undefined;
               add('partner.program', { ...base, project_id: row.projectId, template_id: row.templateId, name: row.name,
@@ -539,8 +543,9 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
                 requireMatch(owner && owner.origin !== 'archive-unused' && owner.productId === program.projectId && owner.ownerUserId);
               } else {
                 const coupon = row.values.metadata && JSON.parse(row.values.metadata)?.couponCode;
-                requireMatch(row.values.status === 'approved' && row.values.disbursed_at === null &&
-                  (classic.transport === 'web' ? typeof coupon === 'string' && coupon.trim() : coupon == null));
+                requireMatch(classic.transport === 'web' ? typeof coupon === 'string' && coupon.trim() : coupon == null);
+                if (row.values.status === 'approved' && row.values.disbursed_at === null) unpaidCoupons.add(classic.id);
+                else requireMatch(row.values.status === 'disbursed' && row.values.disbursed_at != null);
               }
               classicCredits.delete(row.id);
             }
@@ -561,7 +566,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   }
   const [journal] = await tx`SELECT count(*)::text AS n FROM ONLY refref_guard.transfer_receipt`;
   requireMatch(journal!.n === String(received) && acknowledgements === history.acknowledgements.size &&
-    classicEvents === history.classicProcessing.size && !classicCredits.size);
+    classicEvents === history.classicProcessing.size && unpaidCoupons.size === classicEvents && !classicCredits.size);
   for (const project of ids.projects.values()) {
     const project_id = project.id;
     add('partner.project_policy', { project_id, customer_kind: project.customerKind, ingress: project.ingress,

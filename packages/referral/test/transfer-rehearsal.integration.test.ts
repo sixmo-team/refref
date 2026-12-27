@@ -115,7 +115,7 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
           await importFinance(tx, { inventory, rows: financeRows(page, utc), record, mapping: finance });
         }
         if (interrupt === 'finance') throw new Error('interrupted');
-        await finalizeIdentityPolicies(tx, inventory, policy);
+        await finalizeIdentityPolicies(tx, inventory, policy, mapping);
         await finalizeHistory(tx, mapping);
         await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
         const sealed = await targetDigest(tx);

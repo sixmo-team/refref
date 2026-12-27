@@ -7,8 +7,9 @@ import { z } from 'zod';
 import { insertProject } from '../programs.js';
 import type { Transaction } from '../service.js';
 import type { Inventory } from './preflight.js';
+import type { HistoryMapping } from './history.js';
 import {
-  accountLinks, keyLifetime, memberAccess, participantBinding, requireIdentity, userAccess, utcInstant,
+  accountLinks, keyLifetime, memberAccess, participantBinding, requireIdentity, requireOrderDomains, userAccess, utcInstant,
   type IdentityRows,
 } from './identity-mapping.js';
 export { identityRows, identityTables, type IdentityRows } from './identity-mapping.js';
@@ -277,8 +278,9 @@ export async function importIdentities(tx: Transaction, batch: IdentityBatch, ma
 /** Run once after participant, referral and purchase history. The DB
  * activation trigger independently checks the two populations and locks
  * the financial tables. Never create an account to satisfy that trigger. */
-export async function finalizeIdentityPolicies(tx: Transaction, inventory: Inventory, map: VerifiedMapping) {
+export async function finalizeIdentityPolicies(tx: Transaction, inventory: Inventory, map: VerifiedMapping, history: HistoryMapping) {
   matchInventory(inventory, map);
+  requireOrderDomains(map, history);
   for (const project of map.projects.values()) {
     if (project.ingress !== 'mixed') continue;
     const projectId = project.id;

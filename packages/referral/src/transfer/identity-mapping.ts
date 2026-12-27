@@ -1,5 +1,6 @@
 import type { SourceRecord } from './preflight.js';
 import type { VerifiedMapping } from './identities.js';
+import type { HistoryMapping } from './history.js';
 
 export function requireIdentity(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unresolved transfer identity');
@@ -204,6 +205,33 @@ export function participantBinding(row: Row<'public.participant'>, proof: Entry<
   }
   const kind = origin === 'tenant' ? 'group' as const : 'individual' as const;
   return { kind, origin, externalId, owner };
+}
+
+// Unlike completed sales, accepted but unpaid orders need not have an F
+// participant FK. Mixed checkout cannot create a buyer or change their engine.
+export function requireOrderDomains(ids: VerifiedMapping, history: HistoryMapping) {
+  if (!history.orders.length) return;
+  const claimed = new Set(history.claims.map(c => c.buyerId));
+  const buyers = new Map<string, { members: Set<string>; hasClaim: boolean }>();
+  for (const project of ids.projects.values()) {
+    if (project.ingress !== 'mixed') continue;
+    for (const domain of project.domains) {
+      if (domain.engine !== 'partner') continue;
+      const subject = { members: new Set(domain.participantIds), hasClaim: domain.participantIds.some(id => claimed.has(id)) };
+      for (const id of subject.members) {
+        const party = ids.participants.get(id);
+        requireIdentity(party && party.productId === project.id && party.origin !== 'archive-unused');
+        if ((party.origin === 'tenant') !== (project.customerKind === 'group')) continue;
+        buyers.set(`${project.id}\0${party.externalId}`, subject);
+      }
+    }
+  }
+  for (const { projectId, externalId, snapshot } of history.orders) {
+    if (ids.projects.get(projectId)?.ingress !== 'mixed') continue;
+    const buyer = buyers.get(`${projectId}\0${externalId}`);
+    requireIdentity(buyer && !buyer.members.has(snapshot.attribution.referrerParticipantId) &&
+      (!snapshot.firstPaidOnly || !buyer.hasClaim));
+  }
 }
 
 export function keyLifetime(row: Pick<Row<'public.apikey'>, 'enabled' | 'expiresAt'>, cutoverAt: string) {
