@@ -3,7 +3,7 @@ import { randomUUID, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { action, organizations, request, programReturn, invitationRecovery } from "./identity-journey.mjs";
+import { action, organizations, request, programReturn, invitationRecovery, personalSettings, leaveWorkspace, switchPerson } from "./identity-journey.mjs";
 import { withIsolation } from "../../../scripts/isolation.mjs";
 
 // P02 provides the disposable local Chromium trust store, SMTP inbox and
@@ -73,4 +73,16 @@ test("methodMatrix smtpRoundTrip checkedReturn: confirmation signs in only its b
 
 test("inviteLifecycle cleanReset: verification and recovery return to a pending card; only Accept joins the team", async () => {
   await withOwner(invitationRecovery);
+});
+
+test("profileImage: save and clear, invalid invitation alert and a clean sign-out between people", async () => {
+  await withOwner(switchPerson);
+});
+
+test("accountWithoutWorkspace: direct settings, theme, name and password recovery stay personal", async () => {
+  await withOwner(personalSettings);
+});
+
+test("teamScope: either visible Leave action drops the role without querying any disabled team or invitation API", async () => {
+  await withOwner(leaveWorkspace);
 });

@@ -45,7 +45,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     VITE_REFREF_API_ENDPOINT: "http://localhost:3001", VITE_API_URL: "http://localhost:3001",
     VITE_ASSETS_URL: "http://localhost:3005",
   };
-  const run = (binary, ...args) => execFileSync(binary, args, { cwd: root, env, stdio: "inherit" });
+  const json = process.argv[2] === "--jsonl";
+  assert.equal(process.argv.length, json ? 3 : 2, "Expected loopback.mjs [--jsonl]");
+  const run = (binary, ...args) => execFileSync(binary, args, {
+    cwd: root, env, stdio: json && binary !== process.execPath ? ["ignore", 2, 2] : "inherit",
+  });
   run("pnpm", "install", "--ignore-scripts", "--frozen-lockfile", "--offline");
   const build = (script, names) => run("pnpm", "--workspace-concurrency=2",
     ...names.map(name => `--filter=@refref/${name}`), "run", script);
@@ -56,7 +60,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   run("env", "HOME=/tmp", "pnpm", "--filter=@refref/acme", "run", "build");
   // Assets builds both producers itself, then verifies their release bytes.
   build("build:release", ["assets"]);
-  run(process.execPath, "--test", "--test-concurrency=1", "scripts/sdk-consumer.test.mjs",
+  const reporters = json ? ["--test-reporter=spec", "--test-reporter-destination=stderr",
+    "--test-reporter=./scripts/local-parity.mjs", "--test-reporter-destination=stdout"] : [];
+  run(process.execPath, "--test", "--test-concurrency=1", ...reporters, "scripts/sdk-consumer.test.mjs",
     "scripts/attribution-consumer.test.mjs", "packages/widget/test/consumer.node.mjs",
     "packages/widget/src/classic/installation.node.mjs", "scripts/loopback.integration.test.mjs");
 }

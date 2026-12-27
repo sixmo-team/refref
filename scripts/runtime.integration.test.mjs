@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, watch } from "node:fs";
 import { resolve } from "node:path";
 
 function authorizeTestEngine(installation, bytes, engine, marker) {
@@ -38,7 +38,7 @@ test("testEngine: private images do not authorize a disposable run on another so
 // Only the explicitly disposable private VM, never the default engine or a
 // developer's existing stack. Provisioner creates the empty installation,
 // its TLS certificate and a fresh engine/lease; it destroys the VM on exit.
-test("operatorCli: singleProcessAndBootstrap keeps one owner and the durable volume after down and up", () => {
+test("operatorCli: singleProcessAndBootstrap keeps one owner and the durable volume after down and up", async () => {
   const root = resolve(import.meta.dirname, "..");
   const local = resolve(root, "../.local");
   const node = "/opt/refref/bin/node";
@@ -66,6 +66,18 @@ test("operatorCli: singleProcessAndBootstrap keeps one owner and the durable vol
     return out.trimEnd().split("\n").at(-1);
   }
   const cli = command => JSON.parse(run(node, ["scripts/dev.mjs", command]));
+  const operator = { env: { ...env, DATABASE_URL: "not-an-authorized-dsn", BETTER_AUTH_TELEMETRY: "true" },
+    cwd: root, timeout: 600_000 };
+  const bootstrap = () => new Promise((resolve, reject) => {
+    execFile(node, ["scripts/dev.mjs", "bootstrap"], operator, (error, stdout, stderr) => {
+      if (error) {
+        if (error.code === 1 && /Private operation refused/.test(stderr)) return resolve(false);
+        return reject(new Error("Unexpected bootstrap failure"));
+      }
+      try { resolve(JSON.parse(stdout.trimEnd().split("\n").at(-1)).verifiedOwner); }
+      catch { reject(new Error("Malformed bootstrap result")); }
+    });
+  });
   assert.deepEqual(cli("status").services, []);
   run(node, ["scripts/dev.mjs", "init"]);
   assert.equal(credentials, fingerprint(`${local}/credentials.txt`));
@@ -75,16 +87,60 @@ test("operatorCli: singleProcessAndBootstrap keeps one owner and the durable vol
       const stack = cli("up");
       assert.deepEqual(stack.services.map(row => row.service).sort(), ["assets", "backend", "database", "gateway"]);
       assert.ok(stack.services.every(row => row.health === "healthy"));
-      assert.equal(cli("bootstrap").verifiedOwner, true);
+      if (i === 0) {
+        const results = await Promise.all([bootstrap(), bootstrap()]);
+        assert.ok(results.includes(true));
+        assert.equal(lstatSync(owner).mode & 0o777, 0o600);
+      } else assert.equal(cli("bootstrap").verifiedOwner, true);
       first ??= fingerprint(owner);
       assert.equal(cli("bootstrap").verifiedOwner, true);
       assert.equal(first, fingerprint(owner));
       const result = run("/admission/tools/pnpm", ["dev:local", "status"]);
       assert.equal(JSON.parse(result).version, release.report);
       assert.ok(cli("logs").length <= 100);
+      if (i === 0) {
+        const active = `${local}/active.json`;
+        const original = fingerprint(active);
+        assert.throws(() => run(node, ["scripts/dev.mjs", "up", "--update"]), { status: 1 });
+        await interruptBuild(node, local, operator);
+        assert.equal(fingerprint(active), original);
+        assert.equal(fingerprint(owner), first);
+        assert.equal(cli("up").version, release.report);
+      }
     } finally { cli("down"); }
     assert.deepEqual(cli("status").services, []);
     assert.equal(first, fingerprint(owner));
     assert.equal(credentials, fingerprint(`${local}/credentials.txt`));
   }
 });
+
+// Requires the VM's admitted BuildKit socket as well as its disposable engine.
+// Interrupt only our CLI, after BuildKit has written the first target.
+async function interruptBuild(node, local, options) {
+  const candidates = () => readdirSync(local).filter(name => name.startsWith("candidate-")).sort();
+  const previous = candidates();
+  const neighbor = spawn(node, ["-e", "setInterval(() => {}, 60000)"], { ...options, stdio: "ignore" });
+  const neighborDone = new Promise(resolve => neighbor.once("close", resolve));
+  let interrupted = false;
+  const observer = watch(local, { recursive: true }, (_, path) => {
+    if (!interrupted && /^candidate-[^/]+\/migrate\.json$/.test(path) && !previous.includes(path.split("/")[0]))
+      interrupted = build.kill("SIGINT");
+  });
+  const build = spawn(node, ["scripts/dev.mjs", "build"], { ...options, stdio: "ignore" });
+  try {
+    const status = await new Promise((resolve, reject) => {
+      build.once("error", reject);
+      build.once("close", resolve);
+    });
+    assert.ok(interrupted, "No active candidate build was observed");
+    assert.equal(status, 1);
+    assert.deepEqual(candidates(), previous);
+    assert.equal(neighbor.exitCode, null);
+    assert.equal(neighbor.signalCode, null);
+    assert.ok(neighbor.kill(0));
+  } finally {
+    observer.close();
+    neighbor.kill("SIGTERM");
+    await neighborDone;
+  }
+}

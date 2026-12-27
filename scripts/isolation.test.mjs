@@ -104,7 +104,7 @@ test("private mail: both authorities and every delivery must match the one pinne
     const trace = { ...record(), ...scope, attempts: [attempt] };
     const filter = { ...enforcement(), ...scope };
     assert.deepEqual(validateTrace(trace, scope, filter).attempts, [attempt]);
-    for (const change of [{ mailDestination: undefined }, { mailDestination: { ...route, tls: "plain" } },
+    for (const change of [{ lease: randomUUID() }, { mailDestination: undefined }, { mailDestination: { ...route, tls: "plain" } },
       { mailDestination: { ...route, host: "proxy.example.test" } }, { mailDestination: { ...route, address: "10.0.0.9" } }]) {
       assert.throws(() => validateTrace({ ...trace, ...change }, scope, filter));
       assert.throws(() => validateTrace(trace, scope, { ...filter, ...change }));

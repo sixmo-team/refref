@@ -40,6 +40,7 @@ test("runner image approval cannot cross a report refresh or replace the admitte
   try {
     assert.throws(() => scope.compose("private"), /Invalid database profile/);
     assert.equal(statSync(scope.dir).mode & 0o777, 0o700);
+    assert.deepEqual(readdirSync(scope.dir).sort(), ["refref_test", "refref_test_admin"]);
     for (const role of ["refref_test_admin", "refref_test"])
       assert.equal(statSync(join(scope.dir, role)).mode & 0o777, 0o444);
     for (const role of ["refref_migrator", "refref_admin", "refref_app"]) assert.equal(existsSync(join(scope.dir, role)), false);
@@ -111,9 +112,12 @@ test("init keeps the original installation, credentials and independent role sec
   assert.match(load("credentials.txt"), /@refref\.invalid\nPASSWORD=\S{32,}\n$/);
   initEnvironment(dir);
   assert.deepEqual(all.map(load), original);
-  chmodSync(join(dir, "refref_migrator"), 0o640);
-  assert.throws(() => initEnvironment(dir), /permissions/);
-  assert.deepEqual(all.map(load), original);
+  for (const [file, mode] of [["refref_migrator", 0o640], ["refref_app", 0o644], ["credentials.txt", 0o644]]) {
+    chmodSync(join(dir, file), mode);
+    assert.throws(() => initEnvironment(dir), /permissions/);
+    assert.deepEqual(all.map(load), original);
+    chmodSync(join(dir, file), 0o600);
+  }
 });
 
 test("init does not repair or adopt a partial, aliased or exposed installation", (t) => {

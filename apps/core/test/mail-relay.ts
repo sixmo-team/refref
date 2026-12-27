@@ -15,6 +15,7 @@ export async function withRelay(
   mode: "accept" | "unauthenticated" | "reject" | "no-upgrade" | "stall" | "expired" | "wrong-name",
   run: (relay: {
     mail: MailConfig;
+    profile: { destination: object; settings: object };
     messages: string[];
     envelope: string[];
     plaintextSecrets: boolean;
@@ -90,15 +91,16 @@ export async function withRelay(
     await once(server, "listening");
     const bound = server.address();
     if (!bound || typeof bound === "string") throw new Error("Missing test relay port");
-    const mail = parseMail({
+    const profile = {
       destination: { transport: "smtp", host, address: "127.0.0.1", port: bound.port, tls },
       settings: {
         REFREF_MAIL_TRANSPORT: "smtp", REFREF_SMTP_HOST: host, REFREF_SMTP_FROM: "sender@example.test",
         REFREF_SMTP_PORT: String(bound.port), REFREF_SMTP_TLS: tls,
         ...(mode === "unauthenticated" ? {} : { REFREF_SMTP_USER: "fixture", REFREF_SMTP_PASSWORD: "synthetic-only" }),
       },
-    });
-    await run({ mail, messages: inbox.messages, envelope: inbox.envelope, get plaintextSecrets() { return inbox.plaintextSecrets; } });
+    };
+    await run({ profile, mail: parseMail(profile), messages: inbox.messages, envelope: inbox.envelope,
+      get plaintextSecrets() { return inbox.plaintextSecrets; } });
   } finally {
     for (const socket of sockets) socket.destroy();
     if (server.listening) await server[Symbol.asyncDispose]();

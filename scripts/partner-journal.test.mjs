@@ -17,7 +17,9 @@ test("partner registration requires all registered steps, in order, before migra
       ...journal, entries: [entries[0], { ...entries[1], ...change }, entries[2]],
     }), /0001_partner_guards/);
   }
-  for (const malformed of [null, {}, { ...journal, dialect: "sqlite" }, { ...journal, entries: [...entries, entries[2]] }]) {
+  const swapped = entries.with(0, entries[1]).with(1, entries[0]);
+  for (const malformed of [null, {}, { ...journal, dialect: "sqlite" }, { ...journal, entries: swapped },
+    { ...journal, entries: [...entries, entries[2]] }]) {
     assert.throws(() => runner.assertRegistration("partner-drizzle", malformed), /partner-drizzle/);
   }
   runner.assertRegistration("partner-drizzle", journal);

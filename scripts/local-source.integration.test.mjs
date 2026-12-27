@@ -33,9 +33,9 @@ const privateFile = (file, value, mode = 0o600) => writeFileSync(file, value, { 
 // kill target from a port, a name, an old pid file or another checkout.
 function commands(cwd, env, signal) {
   const live = new Set();
-  function start(binary, args, extra, diagnostic = false) {
+  function start(binary, args, extra, diagnostic = false, directory = cwd) {
     signal.throwIfAborted();
-    const child = spawn(binary, args, { cwd, env: { ...env, ...extra }, detached: true,
+    const child = spawn(binary, args, { cwd: directory, env: { ...env, ...extra }, detached: true,
       stdio: ["ignore", "ignore", diagnostic ? "pipe" : "ignore"] });
     let output = "";
     if (diagnostic) child.stderr.on("data", bytes => { if (output.length < 4096) output += bytes; });
@@ -227,6 +227,7 @@ function checkBundles(root, credentials, apps) {
 async function http(port, path) {
   const response = await fetch(`http://${host}:${port}${path}`, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200, `HTTP ${port}${path}`);
+  if (port === 3005) assert.equal(response.headers.get("access-control-allow-origin"), "*");
   return Buffer.from(await response.arrayBuffer());
 }
 
@@ -393,7 +394,17 @@ test("localSourceLoop: occupied port, local account, hot reload, rebuild, API re
         mkdirSync(env[key], { mode: 0o700 });
         process.env[key] = env[key];
       }
-      await prepareWorkspace(root, signal);
+      const cleanBuild = async (target, jobs) => {
+        await prepareWorkspace(target, signal);
+        await jobs.run(pnpm, ["exec", "turbo", "run", "build", "--force",
+          "--filter=@refref/api...", "--filter=@refref/core...", "--filter=@refref/refer..."]);
+        return ["core/dist/index.js", "api/dist/index.js", "refer/dist/index.js", "api/openapi.yaml",
+          "api/partner-openapi.yaml", "api/classic-openapi.yaml"].map(file => digest(readFileSync(join(target, "apps", file))));
+      };
+      const first = join(dir, "first");
+      const baseline = await cleanBuild(first, commands(first, env, signal));
+      rmSync(first, { recursive: true });
+      assert.deepEqual(await cleanBuild(root, cmd), baseline);
       await cmd.run(node, ["scripts/dev.mjs", "check-ports"]);
       db = postgres(dir, env, credentials);
       db.start();
@@ -405,6 +416,7 @@ test("localSourceLoop: occupied port, local account, hot reload, rebuild, API re
       await cmd.run(pnpm, ["-F", "@refref/assets", "build"]);
       checkBundles(root, credentials, [["assets/public", stand.origins.api]]);
       configure(root, dir, db, credentials, stand);
+      await standaloneDeploy(root, dir, db, credentials, cmd, signal);
       await journey(root, env, db, cmd, stand, signal, credentials);
       await cmd.stop();
       await portsReleased(cmd.run, signal);
@@ -425,3 +437,31 @@ test("localSourceLoop: occupied port, local account, hot reload, rebuild, API re
     }
   });
 });
+
+async function standaloneDeploy(root, dir, db, credentials, cmd, signal) {
+  const { cleanDeployment } = await import("./runtime-files.mjs");
+  for (const [service, port] of [["api", 3001], ["refer", 3002], ["core", 3004]]) {
+    const target = join(dir, service);
+    await cmd.run(pnpm, ["--filter", `@refref/${service}`, "deploy", "--offline", "--prod",
+      "--ignore-scripts", "--store-dir=/admission/store", target]);
+    cleanDeployment(target, service);
+    const job = cmd.start(node, ["dist/index.js"], {
+      NODE_ENV: "production", DATABASE_URL: db.url("app"), REFERRAL_HOST_URL: "https://refer.refref.test:4310",
+      ...(service !== "refer" && { BETTER_AUTH_SECRET: credentials.auth, CORE_URL: "https://core.refref.test:4310",
+        APP_URL: "https://app.refref.test:4310", AUTH_APP_URL: "https://auth.refref.test:4310", DISABLE_SIGN_UP: "true" }),
+      ...(service === "core" && { REFERRAL_WORKER_ENABLED: "false", REFREF_MAIL_FILE: join(dir, "mail.json") }),
+    }, false, target);
+    try {
+      await ready([job], signal, async () => {
+        const health = JSON.parse(await http(port, "/health"));
+        assert.equal(health.service, service === "refer" ? "refer" : `refref-${service}`);
+        assert.equal(service === "refer" ? health.status : health.ok, service === "refer" ? "ok" : true);
+        return true;
+      });
+      loopbackListener(port);
+      if (service === "api") assert.equal(digest(await http(port, "/openapi")), digest(readFileSync(join(root, "apps/api/openapi.yaml"))));
+    } finally { await job.stop(); }
+    assert.equal(await job.done, 0, `${service} did not drain on SIGTERM`);
+    await portsReleased(cmd.run, signal);
+  }
+}

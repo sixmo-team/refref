@@ -200,3 +200,195 @@ export async function invitationRecovery(browser, stand, owner, organizationId) 
   assert.equal(await login.getByRole("heading", { name: /invitations/i }).count(), 0);
   assert.equal(listRequests, 0);
 }
+
+const avatarFile = {
+  name: "portrait.png", mimeType: "image/png",
+  buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+};
+
+// Exercise the real file input, local conversion, Core write and both avatar renderers.
+async function profileImage(page, stand) {
+  const { app, core } = stand.origins;
+  const profile = `${app}/settings/account/profile`;
+  await page.goto(profile);
+  const [workspace] = await organizations(page, core);
+  const projects = `${app}/${workspace.id}/projects`;
+  const name = page.locator("#name");
+  const original = (await session(page, core)).user.name;
+  const form = page.locator("form").filter({ has: name });
+  const update = async action => {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === `${core}/api/auth/update-user` && r.request().method() === "POST"),
+      action(),
+    ]);
+    assert.equal(response.status(), 200);
+    await response.finished();
+  };
+  const rename = async value => {
+    await name.fill(value);
+    await update(() => form.locator('button[type="submit"]').click());
+  };
+  await rename("Owner portrait");
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#name")?.value === "Owner portrait");
+  const file = form.locator('input[type="file"]');
+  await update(() => file.setInputFiles(avatarFile));
+  await page.reload();
+  const image = (await session(page, core)).user.image;
+  assert.ok(/^data:image\/(png|jpeg|webp);base64,/.test(image));
+  const photo = 'img[src^="data:image/"]';
+  await form.locator(photo).waitFor();
+  await page.goto(projects);
+  const menu = page.getByRole("button", { name: /Owner portrait/ });
+  await menu.locator(photo).waitFor();
+  assert.ok(await menu.locator(photo).getAttribute("src") === image);
+  await page.goto(profile);
+  await form.locator(photo).waitFor();
+  await form.getByRole("button", { name: "Change avatar" }).click();
+  await update(() => page.getByRole("menuitem", { name: "Delete avatar" }).click());
+  await page.reload();
+  await name.waitFor();
+  assert.equal((await session(page, core)).user.image, null);
+  assert.equal(await form.locator(photo).count(), 0);
+  await rename(original);
+  await page.goto(projects);
+  const restored = page.getByRole("button").filter({ hasText: original });
+  await restored.waitFor();
+  assert.equal(await restored.locator(photo).count(), 0);
+  return image;
+}
+
+export async function switchPerson(_browser, stand, owner, workspaceId) {
+  const { app, core, auth } = stand.origins;
+  const original = (await session(owner, core)).user.name;
+  const image = await profileImage(owner, stand);
+  const invalid = `ivt_${randomUUID()}`;
+  let exposed = false;
+  owner.on("console", message => { exposed ||= message.text().includes(invalid); });
+  owner.on("pageerror", error => { exposed ||= error.message.includes(invalid); });
+  await owner.goto(`${auth}/accept-invitation/${invalid}`);
+  const alert = owner.getByRole("alert").filter({ hasText: /has expired/ });
+  await alert.waitFor();
+  assert.ok(!(await alert.innerText()).includes(invalid));
+  assert.equal(exposed, false);
+  const profile = `${app}/settings/account/profile`;
+  await request(owner, `${core}/api/auth/update-user`, { image });
+  await owner.goto(`${app}/${workspaceId}/projects`);
+  const actor = owner.getByRole("button", { name: original });
+  await actor.locator('img[src^="data:image/"]').waitFor();
+  await actor.click();
+  await owner.getByRole("menuitem", { name: "Sign out" }).click();
+  await owner.waitForURL(url => url.origin === auth && url.pathname === "/sign-in");
+  assert.equal(await request(owner, `${core}/api/auth/get-session`), null);
+  const email = `${randomUUID()}@example.test`;
+  await request(owner, `${core}/api/auth/sign-up/email`, { name: "New person", email, password: randomUUID() });
+  const token = (await action(stand, email, "/verify-email")).searchParams.get("token");
+  await request(owner, `${core}/api/auth/verify-email?token=${encodeURIComponent(token)}`);
+  await owner.addInitScript(({ image, original }) => {
+    new MutationObserver(() => {
+      if (document.body?.textContent?.includes(original) || [...document.images].some(img => img.src === image))
+        window.oldProfileSeen = true;
+    }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+  }, { image, original });
+  await owner.goto(profile);
+  await owner.waitForFunction(() => document.querySelector("#name")?.value === "New person");
+  assert.equal(await owner.locator('form img[src^="data:image/"]').count(), 0);
+  assert.equal(await owner.evaluate(() => Boolean(window.oldProfileSeen)), false);
+}
+
+export async function personalSettings(browser, stand) {
+  const { app, core, auth } = stand.origins;
+  const person = await browser.newPage();
+  const email = `${randomUUID()}@example.test`;
+  const password = randomUUID();
+  await person.goto(`${auth}/check-email`);
+  await request(person, `${core}/api/auth/sign-up/email`, {
+    name: "Participant", email, password, callbackURL: `${app}/participant-portal`,
+  });
+  const token = (await action(stand, email, "/verify-email")).searchParams.get("token");
+  await request(person, `${core}/api/auth/verify-email?token=${encodeURIComponent(token)}`);
+  const profile = `${app}/settings/account/profile`;
+  await person.goto(`${auth}/sign-in?redirectTo=${encodeURIComponent(profile)}`);
+  await person.waitForURL(profile);
+  const name = person.locator("#name");
+  await name.fill("Participant corrected");
+  const [saved] = await Promise.all([
+    person.waitForResponse(r => r.url() === `${core}/api/auth/update-user` && r.request().method() === "POST"),
+    person.locator("form").filter({ has: name }).locator('button[type="submit"]').click(),
+  ]);
+  assert.equal(saved.status(), 200);
+  await person.reload();
+  await person.waitForFunction(() => document.querySelector("#name")?.value === "Participant corrected");
+  await person.getByRole("link", { name: "Back to partner portal" }).waitFor();
+  const links = await person.locator("a").evaluateAll(anchors => anchors.map(a => a.getAttribute("href")));
+  assert.ok(!links.some(path => /(?:null|undefined|\/)\/settings|\/settings\/(members|api-keys|general)/.test(path)));
+  assert.deepEqual(await organizations(person, core), []);
+  await person.goto(`${app}/settings/account/appearance`);
+  const theme = person.getByRole("button", { name: /^(system|dark|light)$/i }).first();
+  await theme.click();
+  await person.getByRole("menuitem", { name: "Dark" }).click();
+  await person.locator("html.dark").waitFor({ state: "attached" });
+  await person.reload();
+  await person.locator("html.dark").waitFor({ state: "attached" });
+  await person.getByRole("button", { name: /^dark$/i }).first().waitFor();
+  const observer = await browser.newPage();
+  await observer.goto(`${auth}/check-email`);
+  await request(observer, `${core}/api/auth/sign-in/email`, { email, password });
+  await person.goto(`${app}/settings/account/security`);
+  const next = randomUUID();
+  for (const [current, expected] of [[randomUUID(), 400], [password, 200]]) {
+    await person.locator("#current-password").fill(current);
+    await person.locator("#new-password").fill(next);
+    const [response] = await Promise.all([
+      person.waitForResponse(r => r.url() === `${core}/api/auth/change-password` && r.request().method() === "POST"),
+      person.locator('form button[type="submit"]').click(),
+    ]);
+    assert.equal(response.status(), expected);
+    const session = await request(observer, `${core}/api/auth/get-session`);
+    if (expected === 200) assert.equal(session, null);
+    else assert.ok(session.user.email === email);
+  }
+  assert.ok((await request(person, `${core}/api/auth/get-session`)).user.email === email);
+  assert.deepEqual(await organizations(person, core), []);
+}
+
+export async function leaveWorkspace(browser, stand, owner, organizationId) {
+  const { app, core, auth } = stand.origins;
+  const person = await browser.newPage();
+  const email = `${randomUUID()}@example.test`;
+  await person.goto(`${auth}/check-email`);
+  await request(person, `${core}/api/auth/sign-up/email`, {
+    name: "Ordinary member", email, password: randomUUID(), callbackURL: `${auth}/callback`,
+  });
+  const token = (await action(stand, email, "/verify-email")).searchParams.get("token");
+  await request(person, `${core}/api/auth/verify-email?token=${encodeURIComponent(token)}`);
+  const [personal] = await organizations(person, core);
+  const unexpected = [];
+  person.on("request", req => {
+    const { pathname, origin } = new URL(req.url());
+    if (origin === core && /^\/api\/auth\/(?:refref\/invitations|organization\/(?:list-invitations|[^/]*team))/.test(pathname))
+      unexpected.push(pathname);
+  });
+  const leave = { name: "Leave Workspace", exact: true };
+  for (const source of ["row", "card"]) {
+    const { id } = await request(owner, `${core}/api/auth/organization/invite-member`, {
+      organizationId, email, role: "member",
+    });
+    await request(person, `${core}/api/auth/organization/accept-invitation`, { invitationId: id });
+    await person.goto(`${app}/${organizationId}/settings/members`);
+    const row = person.getByRole("row").filter({ hasText: email });
+    await row.waitFor();
+    assert.equal(await person.getByRole("button", { name: /(?:create|add|new) (?:a )?team/i }).count(), 0);
+    assert.equal(await person.getByRole("button", leave).count(), 2);
+    const trigger = source === "row" ? row.getByRole("button", leave) : person.getByRole("button", leave).last();
+    await trigger.click();
+    const [response] = await Promise.all([
+      person.waitForResponse(r => r.url() === `${core}/apps/v1/workspaces/${organizationId}/leave` && r.request().method() === "POST"),
+      person.getByRole("alertdialog").getByRole("button", leave).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    await person.waitForURL(url => url.origin === app && url.pathname.startsWith(`/${personal.id}`));
+    assert.deepEqual((await organizations(person, core)).map(w => w.id), [personal.id]);
+    assert.deepEqual(unexpected, []);
+  }
+}

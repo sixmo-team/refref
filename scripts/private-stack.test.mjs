@@ -253,6 +253,15 @@ test("operatorCli: only an isolated bounded builder may write a candidate, never
     memory: 2 ** 31, swap: 0, cpus: 1, pids: 384, parallelism: 1, logBytes: 10 << 20,
     logFiles: 3, privileged: false, exclusive: true, freeBytes: 8 * 1024 ** 3 };
   const args = buildOptions(builder, installation, report, "gateway", "/tmp/operator");
+  const source = join(import.meta.dirname, "..");
+  const canary = digest();
+  for (const target of ["migrate", "backend", "assets", "gateway"]) {
+    const command = buildOptions({ ...builder, BETTER_AUTH_SECRET: canary, DATABASE_URL: canary },
+      installation, report, target, "/tmp/operator");
+    const inputs = command.flatMap((arg, index) => arg === "--local" ? [command[index + 1]] : []);
+    assert.deepEqual(inputs.sort(), ["admission=/admission", `context=${source}`, `dockerfile=${source}`]);
+    assert.ok(!command.some(arg => arg.includes(canary) || /^--(?:secret|ssh|import-cache|export-cache)(?:=|$)/.test(arg)));
+  }
   assert.ok(args.includes("force-network-mode=none"));
   assert.ok(args.includes("build-arg:VITE_DISABLE_SIGN_UP=true"));
   assert.ok(args.includes("build-arg:VITE_REFREF_SOURCE_OFFER=false"));

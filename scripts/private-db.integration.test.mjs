@@ -5,8 +5,9 @@ import { test } from "node:test";
 import { fixture } from "./private-db-fixture.mjs";
 
 test("offline Compose config: pinned images, no published database or inherited DSN", (t) => {
-  const { compose, env } = fixture(t, true);
-  const privateDB = compose("private").config().services;
+  const { compose, env, run } = fixture(t, true);
+  const privateDB = JSON.parse(run(["compose", "--env-file", "/dev/null", "-p", "rr-boundary",
+    "--profile", "private", "-f", "compose.private.yml", "config", "--format", "json"])).services;
   const isolated = compose("test").config().services;
   for (const service of [privateDB.database, isolated.database, privateDB.migrate, isolated.runner]) {
     assert.match(service.image, /@sha256:[a-f0-9]{64}$/);
@@ -26,6 +27,8 @@ test("offline Compose config: pinned images, no published database or inherited 
   for (const service of Object.values(privateDB))
     assert.ok(!service.volumes?.some(volume => volume.target === "/inputs"));
   assert.equal(privateDB.migrate.depends_on.database.condition, "service_healthy");
+  assert.equal(privateDB.backend.depends_on.migrate.condition, "service_completed_successfully");
+  assert.equal(privateDB.gateway.depends_on.backend.condition, "service_healthy");
   assert.equal(isolated.runner.depends_on.database.condition, "service_healthy");
   assert.deepEqual(privateDB.migrate.secrets.map((s) => s.source), ["refref_migrator"]);
   delete env.REFREF_POSTGRES_SHA256;
@@ -70,7 +73,7 @@ test("privateDbBoundary: reject foreign lineage, serialize first migration, repl
     NOT has_column_privilege('partner.console_admission','user_id','UPDATE') AND
     NOT has_table_privilege('partner.account_state','UPDATE') AND
     NOT has_table_privilege('partner.project_policy','INSERT')`), "t");
-  assert.equal(app('SELECT count(*) FROM "user";'), "0");
+  assert.equal(app('SELECT (SELECT count(*) FROM "user"), (SELECT count(*) FROM workspace), (SELECT count(*) FROM project);'), "0|0|0");
   assert.equal(app("SHOW statement_timeout; SHOW lock_timeout; SHOW idle_in_transaction_session_timeout;"), "5s\n2s\n10s");
   assert.equal(app("INSERT INTO workspace (id,name) VALUES ('synthetic','test') RETURNING id;"), "synthetic");
   for (const query of ["CREATE TABLE public.denied (id int);", "CREATE TEMP TABLE denied(id int);", journal, partnerJournal,

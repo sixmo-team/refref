@@ -1,7 +1,7 @@
 // Local regression, not an operator admission. Run only inside a fresh Linux
 // network namespace. The runner must not supply a DB URL or service credentials.
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,79 +13,20 @@ import test from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
-import { invitationRecovery, programReturn } from "../apps/core/test/identity-journey.mjs";
+import { invitationRecovery, programReturn, personalSettings, leaveWorkspace, switchPerson } from "../apps/core/test/identity-journey.mjs";
 import { register, session } from "./local-account.mjs";
 import { intakeSale } from "./standalone-rewards.mjs";
 import { denyOutside } from "./loopback.mjs";
-import { migrationChains } from "../packages/coredb/scripts/migrate.mjs";
+import { database } from "./loopback-postgres.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const require = createRequire(join(root, "packages/coredb/package.json"));
-const postgres = require("postgres");
-const { readMigrationFiles } = require("drizzle-orm/migrator");
 const host = "127.0.0.1";
 const origins = {
   app: "http://localhost:3000", api: "http://localhost:3001", refer: "http://localhost:3002",
   store: "http://localhost:3003", core: "http://localhost:3004", assets: "http://localhost:3005", auth: "http://localhost:3006",
 };
 const secret = () => randomBytes(32).toString("hex");
-
-// No host PostgreSQL, psql, Docker socket or existing data directory. Exercise
-// the same two public migrations and least-privilege app role used in development.
-async function database(dir) {
-  const data = join(dir, "data"), pass = join(dir, "pw"), port = 55432;
-  const adminPassword = secret(), migrationPassword = secret(), applicationPassword = secret();
-  const pg = (cmd, ...args) => execFileSync(join(process.env.REFREF_PG_BIN, cmd), args, {
-    cwd: dir, timeout: 45000, encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C.UTF-8",
-      ...(process.env.REFREF_PG_LIB && { LD_LIBRARY_PATH: process.env.REFREF_PG_LIB }) },
-  });
-  assert.match(pg("initdb", "--version"), /PostgreSQL\) 16\./);
-  writeFileSync(pass, adminPassword, { flag: "wx", mode: 0o600 });
-  pg("initdb", "-D", data, "-A", "scram-sha-256", "-U", "local_admin", "--pwfile", pass, "-E", "UTF8", "--locale=C");
-  pg("pg_ctl", "-D", data, "-l", join(dir, "postgres.log"), "-o", `-k ${dir} -p ${port} -h ${host} -c log_min_error_statement=panic`, "-w", "start");
-  const stop = () => pg("pg_ctl", "-D", data, "-w", "-m", "fast", "stop");
-  const url = (role, pw, db = "local_source") => `postgres://local_${role}:${pw}@${host}:${port}/${db}`;
-  const ownerUrl = url("migrator", migrationPassword);
-  const options = { max: 1, onnotice() {}, connect_timeout: 3 };
-  async function using(uri, fn) {
-    const sql = postgres(uri, options);
-    try { return await fn(sql); } finally { await sql.end(); }
-  }
-  try {
-    await using(url("admin", adminPassword, "postgres"), async sql => {
-      const [row] = await sql`SELECT current_setting('data_directory') AS path`;
-      assert.equal(row.path, data);
-      await sql.unsafe(`CREATE ROLE local_migrator LOGIN PASSWORD '${migrationPassword}'`);
-      await sql.unsafe(`CREATE ROLE local_app LOGIN PASSWORD '${applicationPassword}'`);
-      await sql`CREATE DATABASE local_source OWNER local_migrator`;
-    });
-    await using(url("admin", adminPassword), async sql => {
-      await sql`ALTER SCHEMA public OWNER TO local_migrator`;
-      await sql`REVOKE ALL ON SCHEMA public FROM PUBLIC`;
-    });
-    const migrate = () => execFileSync("pnpm", ["db:migrate"], { cwd: root, timeout: 35000,
-      env: { ...process.env, DATABASE_URL: ownerUrl }, stdio: "inherit" });
-    migrate();
-    migrate();
-    await using(ownerUrl, async sql => {
-      for (const chain of migrationChains) {
-        const rows = await sql`SELECT hash,created_at FROM drizzle.${sql(chain.migrationsTable)} ORDER BY id`;
-        assert.deepEqual(rows.map(r => [r.hash, +r.created_at]), readMigrationFiles(chain).map(r => [r.hash, r.folderMillis]));
-      }
-      await sql`GRANT USAGE ON SCHEMA public TO local_app`;
-      await sql`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO local_app`;
-      await sql`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO local_app`;
-    });
-    const app = url("app", applicationPassword);
-    await using(app, async sql => {
-      const [rights] = await sql`SELECT NOT has_schema_privilege('drizzle','USAGE') AND NOT has_schema_privilege('public','CREATE')
-        AND has_column_privilege('partner.console_admission','enabled','UPDATE')
-        AND NOT has_table_privilege('partner.project_policy','UPDATE') AS valid`;
-      assert.equal(rights.valid, true);
-    });
-    return { app, stop, using };
-  } catch (error) { stop(); throw error; }
-}
 
 async function verifyWorker(context, user) {
   async function send(origin, path, headers, data, method = data === undefined ? "GET" : "POST") {
@@ -228,7 +169,6 @@ async function verifyStore(pg, browser, watch) {
     assert.equal(new URL(link).origin, origins.refer);
     await page.getByTestId("refref-widget-trigger").click();
     assert.equal(await page.getByRole("dialog").getByLabel("Your referral link").inputValue(), link);
-    await shopper.close();
     const buyer = await browser.newContext({ serviceWorkers: "block" });
     buyer.on("request", watch);
     const landing = await buyer.newPage();
@@ -278,14 +218,76 @@ async function verifyStore(pg, browser, watch) {
     }
     await landing.getByTestId("acme-dashboard-content").waitFor();
     assert.ok(!new URL(landing.url()).searchParams.has("refref_handoff"));
+    await landing.getByTestId("purchase-link").click();
+    const endpoint = `${origins.store}/api/purchase`;
+    landing.once("dialog", dialog => dialog.accept());
+    const [payment] = await Promise.all([
+      landing.waitForResponse(r => r.url() === endpoint && r.request().method() === "POST"),
+      landing.getByTestId("purchase-pro").click(),
+    ]);
+    assert.equal(payment.status(), 200);
+    const data = payment.request().postDataJSON();
+    assert.deepEqual(data, { planId: "pro", requestId: data.requestId });
+    const paid = await payment.json();
+    assert.equal(paid.invoiceId, `acme-invoice:${data.requestId}`);
+    assert.equal(paid.amountMinor, "2999");
+    assert.equal(paid.currency, "USD");
+    const retry = body => buyer.request.post(endpoint, { data: body, maxRedirects: 0 });
+    assert.equal((await retry({ ...data, amountMinor: "1" })).status(), 400);
+    assert.equal((await retry({ ...data, planId: "basic" })).status(), 409);
+    const replay = await retry(data);
+    assert.equal(replay.status(), 200);
+    assert.deepEqual(await replay.json(), paid);
+    const until = Date.now() + 20000;
+    let reward;
+    while (!reward) {
+      const response = await fetch(`${origins.api}/v1/rewards?projectId=${projectId}`, {
+        headers: { "x-api-key": apiKey }, redirect: "error",
+      });
+      assert.equal(response.status, 200);
+      const { rewards } = await response.json();
+      // demo-check ran a different real purchase on this project. Scope
+      // uniqueness to the event returned by this buyer's invoice.
+      const matching = rewards.filter(item => item.eventId === paid.eventId);
+      assert.ok(matching.length <= 1, "Duplicate ACME credit");
+      [reward] = matching;
+      if (!reward) {
+        assert.ok(Date.now() < until, "Missing ACME credit after purchase");
+        await pause(250);
+      }
+    }
+    assert.equal(reward.eventId, paid.eventId);
+    assert.equal(reward.beneficiary.participantId, widget.participantId);
+    assert.equal(reward.money.netAmountMinor, "600");
+    assert.equal(reward.money.currency, "USD");
+    const [wallet] = await Promise.all([
+      page.waitForResponse(r => r.url() === `${origins.api}/v1/widget/rewards` && r.request().method() === "GET"),
+      page.reload(),
+    ]);
+    assert.equal(wallet.status(), 200);
+    const { items, summary } = await wallet.json();
+    assert.equal(summary.rewardCount, 1);
+    assert.deepEqual(items.map(item => [item.id, item.money.netAmountMinor]), [[reward.id, "600"]]);
+    await page.getByTestId("refref-widget-trigger").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("tab", { name: /^Rewards/ }).click();
+    await dialog.getByText("$6.00 cash", { exact: false }).waitFor();
+    await shopper.close();
     await buyer.close();
   } finally {
     store.kill();
     await closed;
   }
 }
-test("durable standalone deployment, worker and verified Console account with no Cloud route", { timeout: 270000 }, async () => {
+test("durable standalone deployment, SMTP, worker and ACME payment with no Cloud route", { timeout: 420000 }, async () => {
   await denyOutside();
+  const { tsImport } = createRequire(join(root, "apps/core/package.json"))("tsx/esm/api");
+  const { withRelay, htmlPart } = await tsImport("../apps/core/test/mail-relay.ts", import.meta.url);
+  const { publishFixture } = await tsImport("../packages/referral/test/partner-portal-fixture.ts", import.meta.url);
+  await withRelay("starttls", "accept", relay => exercise(relay, htmlPart, publishFixture));
+});
+
+async function exercise(relay, htmlPart, publishFixture) {
   const dir = mkdtempSync(join(tmpdir(), "refref-offline-"));
   const running = [];
   try {
@@ -307,7 +309,8 @@ test("durable standalone deployment, worker and verified Console account with no
         preview: { host, port: name === "auth" ? 3006 : 3000, strictPort: true } });
       running.push(() => server.close());
     }
-    const messages = [];
+    const profile = join(dir, "mail.json");
+    writeFileSync(profile, JSON.stringify(relay.profile), { mode: 0o400, flag: "wx" });
     process.env.BETTER_AUTH_SECRET = secret();
     running.push(() => { delete process.env.BETTER_AUTH_SECRET; });
     for (const name of ["core", "api", "refer"]) {
@@ -315,8 +318,8 @@ test("durable standalone deployment, worker and verified Console account with no
       const { parseEnv } = await import(`../apps/${name}/dist/env.js`);
       const env = parseEnv({ DATABASE_URL: pg.app, BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET, NODE_ENV: "test", HOST: host,
         CORE_URL: origins.core, APP_URL: origins.app, AUTH_APP_URL: origins.auth, LOG_LEVEL: "silent",
-        ...(name === "core" && { REFREF_MAIL_TRANSPORT: "capture", REFREF_TEAM_MEMBER_LIMIT: "101", REFERRAL_WORKER_ENABLED: "true" }) });
-      const server = await buildApp({ env, ...(name === "core" && { sendEmail: async (_kind, message) => { messages.push(message); } }) });
+        ...(name === "core" && { REFREF_MAIL_FILE: profile, REFREF_TEAM_MEMBER_LIMIT: "101", REFERRAL_WORKER_ENABLED: "true" }) });
+      const server = await buildApp({ env });
       running.push(() => server.close());
       await server.listen({ host, port: +new URL(origins[name]).port });
       assert.equal((await fetch(`${origins[name]}/health`)).status, 200);
@@ -339,8 +342,11 @@ test("durable standalone deployment, worker and verified Console account with no
     const email = `${randomUUID()}@example.test`;
     const stand = { origins, async readMail(to) {
       for (let n = 0; n < 100; n++) {
-        const index = messages.findIndex(message => message.to === to);
-        if (index >= 0) return messages.splice(index, 1)[0];
+        const index = relay.messages.findIndex(raw => raw.split("\r\n\r\n", 1)[0].split("\r\n").includes(`To: ${to}`));
+        if (index >= 0) {
+          assert.ok(relay.envelope.includes(`RCPT TO:<${to}>`));
+          return { to, html: htmlPart(relay.messages.splice(index, 1)[0]) };
+        }
         await pause(50);
       }
       throw new Error("Missing account mail");
@@ -369,8 +375,9 @@ test("durable standalone deployment, worker and verified Console account with no
       assert.deepEqual(rows.map(row => row.id).sort(), ids.sort());
       assert.ok(rows.every(row => row.project_id === projectId));
     });
+    await verifyDirectory(context, workspace, projectId);
     await verifyWorker(context, user);
-    for (const journey of [programReturn, invitationRecovery]) {
+    async function identity(journey) {
       try { await journey(browser, stand, page, workspace); }
       catch (error) {
         // Playwright's call log can contain credentials. Keep a safe source location only.
@@ -378,16 +385,154 @@ test("durable standalone deployment, worker and verified Console account with no
         throw new Error(`Account journey failed: ${journey.name}, line ${line ?? "unknown"}`);
       }
     }
+    await identity(programReturn);
+    await identity(invitationRecovery);
     try { await verifyTeam(pg, stand, browser, page, workspace); }
     catch (error) {
       // A failed key comparison must not log the issued credential.
       const location = /(?:loopback\.integration\.test\.mjs|journey\.ts|account\.ts):\d+/.exec(error.stack)?.[0];
       throw new Error(`Team or key journey failed: ${location ?? "unknown"}`);
     }
+    await verifyPortal(pg, stand, browser, page, workspace, user, publishFixture);
     await verifyStore(pg, browser, watch);
+    // Three more real registrations from the same IP, without resetting the limiter.
+    await pause(10_100);
+    await identity(personalSettings);
+    await identity(leaveWorkspace);
+    // This signs the merchant out; no owner actions may follow it.
+    await identity(switchPerson);
+    assert.equal(relay.plaintextSecrets, false);
     assert.deepEqual([...outside], []);
   } finally {
     for (const close of running.reverse()) await close();
     if (!existsSync(join(dir, "data/postmaster.pid"))) rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+async function verifyPortal(pg, stand, browser, owner, workspace, actor, publishFixture) {
+  const { coreRequest } = await import("../apps/e2e/sanity/fixtures/journey.ts");
+  const { drizzle } = require("drizzle-orm/postgres-js");
+  const portal = `${origins.app}/participant-portal`;
+  const client = await browser.newContext({ locale: "ru-RU", viewport: { width: 375, height: 812 }, serviceWorkers: "block" });
+  try {
+    await register(client, stand, `${randomUUID()}@example.test`, secret()).catch(() => {
+      throw new Error("Portal account could not verify its email");
+    });
+    const page = await client.newPage();
+    await page.goto(portal);
+    await page.getByText(/^Нет подключённых проектов/).waitFor();
+    const projects = [];
+    for (const code of ["sky761", "ocean234"]) {
+      const project = await coreRequest(owner, stand, `/apps/v1/workspaces/${workspace}/projects`, { name: code, url: origins.app });
+      const program = randomUUID();
+      // Only the published terms and admission policy are fixtures. The buyer
+      // has no merchant role and must claim each code through the real portal.
+      await pg.provision(sql => publishFixture(drizzle(sql), project.id, program, actor));
+      await page.goto(`${portal}/join/${program}`);
+      await page.getByRole("heading", { name: "Readers" }).waitFor();
+      const input = page.getByLabel("Промокод", { exact: true });
+      await input.fill(code);
+      await page.getByText(/^Код доступен/).waitFor();
+      const accept = page.getByRole("checkbox");
+      const join = page.getByRole("button", { name: "Подключиться и получить код" });
+      assert.equal(await join.isDisabled(), true);
+      await input.press("Tab");
+      assert.ok(await accept.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Tab");
+      assert.ok(await join.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Enter");
+      await page.waitForURL(`${portal}?productId=${project.id}`);
+      await page.locator("section code").filter({ hasText: code }).first().waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      projects.push({ id: project.id, code });
+    }
+    const [a, b] = projects;
+    const second = await client.newPage();
+    await second.goto(`${portal}?productId=${a.id}`);
+    const codes = tab => tab.locator('section[aria-label="Readers"] code').first();
+    await codes(second).waitFor();
+    assert.equal(await codes(second).innerText(), a.code);
+    assert.equal(await codes(page).innerText(), b.code);
+    // Hold the real response for B. A navigation must either abort the old
+    // read or discard its result; the other tab can still use B.
+    const queued = Promise.withResolvers(), resume = Promise.withResolvers();
+    const path = `**/partner/projects/${b.id}/summary*`;
+    await page.route(path, async route => {
+      const response = await route.fetch({ maxRedirects: 0 });
+      queued.resolve(response.status());
+      await resume.promise;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.reload();
+      assert.equal(await Promise.race([queued.promise, pause(15000, 0, { ref: false })]), 200);
+      await page.locator("#partner-project").selectOption(a.id);
+      await page.waitForURL(`${portal}?productId=${a.id}`);
+      await second.locator("#partner-project").selectOption(b.id);
+      await second.waitForURL(`${portal}?productId=${b.id}`);
+      await codes(page).waitFor();
+    } finally {
+      resume.resolve();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+    for (const [tab, own, other] of [[page, a, b], [second, b, a]]) {
+      await codes(tab).waitFor();
+      assert.equal(await codes(tab).innerText(), own.code);
+      assert.equal(await tab.locator("code").filter({ hasText: other.code }).count(), 0);
+    }
+  } finally { await client.close(); }
+}
+
+async function verifyDirectory(context, workspace, projectId) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const path = `${origins.app}/${workspace}/${projectId}/participants?directory=native`;
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(path);
+      await page.locator(`html.${colorScheme}`).waitFor({ state: "attached" });
+      const email = page.locator('input[name="email"]');
+      const apply = page.getByRole("button", { name: "Apply filters", exact: true });
+      const summary = page.locator("summary").filter({ hasText: "Columns" });
+      await summary.waitFor();
+      if (await email.isHidden()) {
+        await summary.press("Enter");
+        await page.getByRole("button", { name: "Reset columns" }).click();
+        await summary.press("Escape");
+      }
+      await email.fill("directory@example.test");
+      await apply.press("Enter");
+      const remove = page.getByRole("button", { name: "Remove filter: Email" });
+      await remove.waitFor();
+      assert.ok(!page.url().includes("example.test"));
+      await summary.press("Enter");
+      await page.keyboard.press("Tab");
+      assert.ok(await summary.locator("..").evaluate(details => details.contains(document.activeElement)));
+      const check = page.getByRole("checkbox", { name: "Email", exact: true });
+      if (await check.isChecked()) await check.press("Space");
+      await check.press("Escape");
+      await check.waitFor({ state: "hidden" });
+      assert.ok(await summary.evaluate(el => el === document.activeElement));
+      assert.ok(await remove.isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await remove.press("Enter");
+      await remove.waitFor({ state: "hidden" });
+      assert.ok(await apply.evaluate(el => el === document.activeElement));
+      const sort = page.getByRole("combobox", { name: "Sort by" });
+      const before = await sort.inputValue();
+      const other = await sort.evaluate(el => [...el.options].find(option => option.value && option.value !== el.value)?.value);
+      assert.ok(other);
+      await sort.selectOption(other);
+      await page.waitForURL(url => url.searchParams.get("order") === other);
+      await page.reload();
+      assert.equal(await sort.inputValue(), other);
+      await page.getByRole("button", { name: "Reset sort" }).click();
+      await page.waitForURL(url => !url.searchParams.has("order"));
+      await page.goBack();
+      await page.waitForFunction(value => document.querySelector('[aria-label="Sort by"]')?.value === value, other);
+      assert.ok(!page.url().includes("example.test"));
+    }
+  } finally { await page.close(); }
+}

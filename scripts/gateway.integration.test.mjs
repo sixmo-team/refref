@@ -42,11 +42,11 @@ test("originsAndPrefixes: cold gateway and private services over real TLS", { ti
     project: `gateway-${randomUUID()}`, mail: "smtp", webhook: false, classic,
   }, async (stand) => {
     const ca = readFileSync(stand.caFile);
-    function get(name, path, headers = {}, servername) {
+    function get(name, path, headers = {}, servername, payload) {
       const target = new URL(path, stand.origins[name]);
       assert.equal(target.origin, stand.origins[name]);
       return new Promise((resolve, reject) => {
-        const req = request(target, { ca, agent: false, headers, servername: servername ?? target.hostname,
+        const req = request(target, { ca, agent: false, headers, method: payload ? "POST" : "GET", servername: servername ?? target.hostname,
           signal: AbortSignal.timeout(10_000) }, async res => {
           try {
             let body = "";
@@ -59,13 +59,22 @@ test("originsAndPrefixes: cold gateway and private services over real TLS", { ti
           } catch (error) { reject(error); }
         });
         req.on("error", reject);
-        req.end();
+        req.end(payload);
       });
     }
     function json(response) {
       assert.match(response.headers["content-type"], /^application\/json(?:;|$)/i);
       return JSON.parse(response.body);
     }
+    const canary = `mail-${randomUUID()}`;
+    const verification = `/verify-email?token=${canary}`;
+    const pageLink = await get("auth", verification);
+    assert.equal(pageLink.status, 200);
+    assert.equal(pageLink.headers["referrer-policy"], "no-referrer");
+    const refusal = await get("core", `/api/auth${verification}`, { Cookie: `refref.session_token=${canary}` });
+    assert.ok([302, 400, 401, 403].includes(refusal.status));
+    for (const response of [pageLink, refusal])
+      assert.ok(!JSON.stringify(response).includes(canary), "Sensitive verification input reflected by the gateway");
     if (!classic) {
       // Connect to the admitted listener even when disabled names have no DNS.
       for (const name of ["api", "refer", "assets"]) {
@@ -163,6 +172,10 @@ test("originsAndPrefixes: cold gateway and private services over real TLS", { ti
     assert.match(direct.body, /\/track\/purchase/);
     assert.doesNotMatch(direct.body, /\/offer\/|\/landing-context|\/referrals\/resolve/);
     assert.equal((await get("api", "/tracking/v1/track/purchase")).status, 404);
+    const oversized = Buffer.alloc(256 * 1024 + 1, 0x61);
+    const rejected = await get("partner", "/tracking/v1/track/signup",
+      { "content-type": "application/json", "content-length": oversized.length }, undefined, oversized);
+    assert.equal(rejected.status, 413);
     const redirect = await get("partner", "/participant-portal/test?step=2");
     assert.equal(redirect.status, 308);
     assert.equal(redirect.headers.location, `${stand.origins.app}/participant-portal/test?step=2`);

@@ -83,6 +83,7 @@ async function sale(stand, webhook) {
   const { programId, endpoint, first, fact, order, payment } = await intakeSale(stand, { project, console, api }, webhook);
   const dormant = await stand.autonomy("inspect", {});
   assert.ok(!dormant.worker.enabled && dormant.worker.passes === 0);
+  assert.ok(!(await stand.trace()).attempts.some(a => a.destinationClass === "webhook"));
   await stand.autonomy("restart", { worker: true, allowWebhook: webhook, ...(webhook && { receiverSecret: endpoint.secret }) });
   const advance = () => stand.autonomy("advance", { milliseconds: 60_000 });
   await advance();
@@ -108,13 +109,14 @@ async function sale(stand, webhook) {
   await advance();
   assert.deepEqual((await console("/rewards")).map(r => [r.id, r.fulfillmentStatus]), [[reward.id, "fulfilled"]]);
   if (webhook) {
+    assert.deepEqual((await console("/webhook-deliveries")).map(d => [d.subjectId, d.lastStatusCode]), [[reward.id, 202]]);
     await console(`/webhooks/${endpoint.id}/remove`, {});
     await console(`/webhooks/${endpoint.id}/test`, { eventType: "reward.earned" }, { status: [404] });
   }
 }
 
 for (const profile of profiles) {
-  const check = (name, work) => test(`${profile}: ${name}`, { timeout: 1_000_000 }, () => journey(profile, name, work));
+  const options = { timeout: 1_000_000 };
   if (profile !== "fresh") test(`${profile}: sdkReplay`, { timeout: 1_000_000 }, t =>
     journey(profile, "sdkReplay", async (stand, { history }) => {
       const { legacyCjs, legacyEsm, nativeCjs, nativeEsm } = await packedSDKs(t);
@@ -151,19 +153,22 @@ for (const profile of profiles) {
         assert.ok(nativeReplay.success && nativeReplay.eventId === second.eventId);
       } finally { setDefaultCACertificates(original); }
     }));
-  check("noBlindProbe", async (stand, before) => {
+  test(`${profile}: noBlindProbe`, options, () => journey(profile, "noBlindProbe", async (stand, before) => {
     const send = client(stand);
     for (const [service, path] of [["api", "/health"], ["classic-api", "/health"], ["partner", "/tracking/health"], ["core", "/health"]])
       assert.equal((await send(service, path)).ok, true);
     assert.match(await send("classic-api", "/openapi"), /\/track\/signup/);
     assert.match(await send("partner", "/tracking/openapi"), /\/offer\/reserve/);
+    for (const host of ["app", "auth", "site"])
+      for (const path of ["/ingest", "/ingest/v1", "/ingest/static/x.js"])
+        await send(host, path, undefined, { status: [404] });
     if (before.history) {
       for (const [name, path] of [["partner", "/r/"], ["classic-refer", "/"]])
         await send(name, path + before.history.code, undefined, { status: [302, 307] });
     }
     assert.deepEqual((await stand.autonomy("inspect", {})).db, before.db);
-  });
-  check("localLimits", async stand => {
+  }));
+  test(`${profile}: localLimits`, options, () => journey(profile, "localLimits", async stand => {
     const { workspaceId, project, core, console, send } = await account(stand);
     // These are request bounds, not a limit on the merchant's program size.
     const rules = Array.from({ length: 21 }, (_, i) => ({ name: `Bonus ${i + 1}`, eventType: "signup",
@@ -194,8 +199,8 @@ for (const profile of profiles) {
       await send("api", `/v1/participants?projectId=${own}`, undefined, { key });
       await send("api", `/v1/participants?projectId=${foreign}`, undefined, { key, status: [403, 404] });
     }
-  });
-  check("merchantReplay", async stand => {
+  }));
+  test(`${profile}: merchantReplay`, options, () => journey(profile, "merchantReplay", async stand => {
     const a = await account(stand), b = await account(stand);
     await b.core(a.base, undefined, { status: [404] });
     const data = { type: "signup", projectId: a.project.id, sourceEventId: randomUUID(), participant: { kind: "individual", externalId: randomUUID() } };
@@ -205,15 +210,15 @@ for (const profile of profiles) {
     for (const projectId of [a.project.sandbox.id, b.project.id]) await a.api("track/events", { ...data, projectId }, [403, 404]);
     await a.auth("sign-out", {});
     await a.core(a.base, undefined, { status: [401] });
-  });
-  check("badCertificate", async stand => {
+  }));
+  test(`${profile}: badCertificate`, options, () => journey(profile, "badCertificate", async stand => {
     await stand.autonomy("smtp", { certificate: "wrong-host" });
     await client(stand)("core", "/api/auth/sign-up/email", { name: "TLS rejection", email: `${randomUUID()}@example.test`, password: randomUUID() });
     const refused = await stand.autonomy("inspect", {});
     assert.ok(refused.smtp.rejected > 0 && !refused.smtp.captured && !refused.smtp.plaintext);
     await stand.autonomy("smtp", { certificate: "valid" });
     await account(stand);
-  });
-  check("workerReplay", stand => sale(stand, false));
-  check("isolatedRecipients", stand => sale(stand, true));
+  }));
+  test(`${profile}: workerReplay`, options, () => journey(profile, "workerReplay", stand => sale(stand, false)));
+  test(`${profile}: isolatedRecipients`, options, () => journey(profile, "isolatedRecipients", stand => sale(stand, true)));
 }

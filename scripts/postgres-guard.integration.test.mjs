@@ -9,8 +9,9 @@ const guard = fileURLToPath(new URL("../infra/postgres-guard.sh", import.meta.ur
 
 for (const mode of ["slow init", "measurement error", "normal stop"]) {
   test(`PostgreSQL disk guard: ${mode}`, (t) => {
-    const { run, dir, env, cleanup } = fixture(t);
+    const { run, dir, env, cleanup, compose } = fixture(t);
     const slow = mode === "slow init";
+    const neighbor = slow && compose("test").start();
     const sql = join(dir, "slow.sql");
     writeFileSync(sql, "SELECT pg_sleep(60);\n", { mode: 0o644 });
     const id = run([
@@ -39,6 +40,10 @@ for (const mode of ["slow init", "measurement error", "normal stop"]) {
     assert.equal(run(["wait", id]), mode === "normal stop" ? "0" : "78");
     const state = JSON.parse(run(["inspect", "--format", "{{json .State}}", id]));
     assert.equal(state.Running, false);
-    if (slow) assert.ok(state.Health.Log.some((entry) => entry.ExitCode === 0), "temporary server was never reachable");
+    if (slow) {
+      assert.ok(state.Health.Log.some((entry) => entry.ExitCode === 0), "temporary server was never reachable");
+      assert.equal(run(["inspect", "--format", "{{.State.Health.Status}}", neighbor]), "healthy");
+      run(["exec", neighbor, "pg_isready", "-h", "127.0.0.1", "-U", "refref_test_admin", "-d", "refref_test"]);
+    }
   });
 }

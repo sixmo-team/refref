@@ -55,6 +55,16 @@ test("demoTargetGuard: direct service selection, foreign database, email and key
   assert.equal(sql('SELECT count(*) FROM public."user";'), "0");
   run([...demo, ...once, "demo-setup"]);
   assert.equal(sql('SELECT count(*) FROM public."user" WHERE email_verified;'), "1");
+  // Sign-in can legitimately change timestamps and sessions, not identity or credentials.
+  const credentials = () => sql(`SELECT md5(jsonb_build_array(
+    (SELECT jsonb_agg(ROW(id,email_verified) ORDER BY id) FROM public."user"),
+    (SELECT jsonb_agg(ROW(id,password) ORDER BY id) FROM public.account),
+    (SELECT jsonb_agg(ROW(id,key) ORDER BY id) FROM public.apikey),
+    (SELECT jsonb_agg(ROW(project_id,client_id,client_secret) ORDER BY project_id) FROM public.project_secret),
+    (SELECT jsonb_agg(to_jsonb(o)) FROM refref_guard.demo_owner o))::text)`);
+  const original = credentials();
+  run([...demo, ...once, "demo-setup"]);
+  assert.equal(credentials(), original);
   refuse("REFREF_SEED_API_KEY", secret(), "Demo setup failed");
   sql('UPDATE public."user" SET email_verified=false;');
   refuse("REFREF_DEMO_EMAIL", "other@refref.invalid", "Demo setup failed");
