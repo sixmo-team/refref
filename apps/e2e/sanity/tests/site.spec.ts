@@ -258,3 +258,13 @@ test('home examples never submit events or copy on selection',async ({site,page,
   await expect(page.getByText('Copied',{exact:true}).filter({visible:true})).toBeVisible();
   expect(submissions).toEqual([]);
 });
+
+test('docsSearch: a query typed before the module arrives is not lost', async ({site, page}) => {
+  let resume!: () => void;
+  const ready = new Promise<void>(resolve => { resume = resolve; });
+  await page.route(site.origin + '/site.mjs', async route => { await ready; await route.continue(); });
+  await page.goto(site.origin + '/docs/platform', { waitUntil: 'commit' });
+  try { await page.getByRole('searchbox').fill('Restore a backup'); }
+  finally { resume(); }
+  await expect(page.locator('#results').getByText('Restore a backup', { exact: true }).first()).toBeVisible();
+});

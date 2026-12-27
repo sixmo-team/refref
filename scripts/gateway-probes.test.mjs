@@ -10,6 +10,9 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import test from "node:test";
+import { hash } from "../apps/www/lib/io.mjs";
+import { serve } from "../apps/www/scripts/serve.mjs";
+import { isolated, run } from "../apps/www/scripts/test-utils.mjs";
 import { gatewayHosts } from "./gateway-config.mjs";
 import { denyOutside } from "./loopback.mjs";
 import { database } from "./loopback-postgres.mjs";
@@ -48,7 +51,7 @@ async function gateway(dir) {
       headers: { host: url.host }, signal: AbortSignal.timeout(12_000) }, async res => {
       try {
         let body = "";
-        for await (const chunk of res) body += chunk;
+        for await (const chunk of res.setEncoding("utf8")) body += chunk;
         accept({ status: res.statusCode, headers: res.headers, body });
       } catch (error) { reject(error); }
     }).on("error", reject).end();
@@ -122,7 +125,7 @@ async function readiness(get, ok) {
 
 // The two engines reserve a common code namespace. Never disable that guard
 // to test the same historical code: each profile starts with an empty PGDATA.
-for (const partner of [false, true]) test(`issued ingest42 on ${partner ? "B/F" : "U"}, billing boundary and PG outage`, { timeout: 125_000 }, async () => {
+for (const partner of [false, true]) test(`issued ingest42 on ${partner ? "B/F" : "U"}, billing boundary and PG outage`, { timeout: 125_000 }, async t => {
   await denyOutside();
   const { tsImport } = createRequire(join(root, "apps/core/package.json"))("tsx/esm/api");
   const { withRelay } = await tsImport("../apps/core/test/mail-relay.ts", import.meta.url);
@@ -173,6 +176,7 @@ for (const partner of [false, true]) test(`issued ingest42 on ${partner ? "B/F" 
         const [row] = await sql`SELECT count(*)::int AS total FROM public.touch`;
         assert.equal(row.total, partner ? 0 : 1);
       });
+      if (partner) await t.test("apiProfiles: compare served YAML to every rendered endpoint, access rule and body", child => servedDocs(child, get));
       await billingOnly();
       await readiness(get, true);
       pg.stop();
@@ -184,3 +188,66 @@ for (const partner of [false, true]) test(`issued ingest42 on ${partner ? "B/F" 
     }
   });
 });
+
+// Build a temporary site from the bytes actually served at each authority.
+// This is an unsigned local test input, not a release manifest. Use an
+// independent YAML parser, not the site's projection, for expected operations.
+async function servedDocs(t, get) {
+  const require = createRequire(join(root, "apps/api/package.json"));
+  const { parse } = require("yaml");
+  const { chromium } = require("playwright");
+  const site = isolated(t);
+  const manifest = {}, expected = new Map();
+  for (const [profile, host, file, prefix] of [
+    ["native", "api", "openapi.yaml", ""], ["direct", "classic-api", "classic-openapi.yaml", ""],
+    ["partner", "partner", "partner-openapi.yaml", "/tracking"],
+  ]) {
+    const { status, body } = await get(host, prefix + "/openapi");
+    assert.equal(status, 200);
+    assert.equal(hash(body), hash(read("apps/api/" + file)));
+    const schema = parse(body);
+    const operations = [];
+    for (const [path, methods] of Object.entries(schema.paths)) {
+      for (const [verb, operation] of Object.entries(methods)) {
+        const auth = Object.keys(operation.security?.[0] ?? {})[0] ?? "public";
+        const label = `${verb.toUpperCase()} ${path} ${auth}`;
+        operations.push(label);
+        expected.set(profile + ":" + label, { verb, operation, endpoint: `${verb.toUpperCase()} ${prefix}${path}` });
+      }
+    }
+    manifest[profile] = { server: schema.servers[0].url, version: schema.info.version, operations: operations.sort(), sha256: hash(body) };
+    writeFileSync(join(site, file), body);
+  }
+  const data = JSON.stringify(manifest);
+  writeFileSync(join(site, "profiles.json"), data);
+  const built = run(site, "build", { SITE_SPECS_DIR: site, SITE_PROFILES_SHA256: hash(data) }, "--docs");
+  assert.equal(built.status, 0, built.stderr);
+  const host = await serve(site, 0);
+  t.after(() => { host.close(); host.closeAllConnections(); });
+  const origin = `http://127.0.0.1:${host.address().port}`;
+  const browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ serviceWorkers: "block" });
+  const outside = [];
+  await page.route("**/*", route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    outside.push(route.request().resourceType());
+    return route.abort();
+  });
+  for (const [profile, { operations }] of Object.entries(manifest)) {
+    const base = `${origin}/docs/api/${profile}`;
+    assert.equal((await page.goto(base)).status(), 200);
+    const links = await page.locator("a[data-operation]").evaluateAll(nodes => nodes.map(a => [a.dataset.operation, a.href]));
+    assert.deepEqual(links.map(([name]) => name).sort(), operations);
+    for (const [name, url] of links) {
+      assert.ok(url.startsWith(base + "/"));
+      assert.equal((await page.goto(url)).status(), 200);
+      const { verb, operation, endpoint } = expected.get(profile + ":" + name);
+      assert.equal(await page.locator("article p > code").first().textContent(), endpoint);
+      const raw = await page.locator("article details pre code").textContent();
+      const [block] = raw.split(/\n\n(?=\S)/);
+      assert.deepEqual(parse(block)[verb], operation, profile + ":" + name);
+    }
+  }
+  assert.deepEqual(outside, []);
+}

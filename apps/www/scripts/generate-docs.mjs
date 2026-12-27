@@ -15,7 +15,12 @@ function generatedYaml(source) {
   const sections=new Set();
   let section,methods,operation,group,component,securityBlock;
   for(const raw of source.split('\n')){
-    if(!raw.trim())continue;
+    if(!raw.trim()){
+      // Empty lines carry meaning inside a YAML block scalar.
+      if(section==='paths' && operation)operation.raw+='\n';
+      if(section==='components' && component && group!=='securitySchemes')component.raw+='\n';
+      continue;
+    }
     const line=raw.replace(/"([^"\\]+)"(?=:|$)/g,'$1');
     if(section==='paths' && operation && raw.startsWith('      '))operation.raw+='\n'+raw.slice(4);
     if(securityBlock){

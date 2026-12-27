@@ -21,7 +21,7 @@ const search=document.querySelector('[type=search]');
 if(search){
   const results=document.querySelector('#results');
   let index;
-  search.oninput=async()=>{
+  const update=async()=>{
     const query=search.value.trim().toLowerCase();results.replaceChildren();
     if(!query)return;
     try {
@@ -52,4 +52,6 @@ if(search){
       if(query===search.value.trim().toLowerCase())results.textContent='Search unavailable. Browse the guide list.';
     }
   };
+  search.oninput=update;
+  if(search.value.trim())void update();
 }
