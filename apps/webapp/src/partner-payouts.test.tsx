@@ -1,28 +1,17 @@
 // @vitest-environment jsdom
-import { act, useSyncExternalStore } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { PayoutRequests } from "./components/partner/payout-requests";
 import { App, createAppRouter } from "./router";
+import { authClient } from "./lib/auth-client";
 import { formatPartnerAmount } from "./lib/partner-language";
 import { queryClient } from "./lib/query-client";
 
-const session = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
-  let id: string | null = "owner";
-  return {
-    current: () => id,
-    change(value: string | null) { id = value; listeners.forEach(fn => fn()); },
-    subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
-  };
-});
-vi.mock("./lib/auth-client", () => ({ authClient: {
-  useSession() {
-    const id = useSyncExternalStore(session.subscribe, session.current);
-    return { data: id ? { user: { id, emailVerified: true } } : null, isPending: !id };
-  },
-} }));
+const session = (id = "original", userId = "owner", name = "Owner") =>
+  Response.json({ session: { id, userId }, user: { id: userId, name, emailVerified: true } });
+let readSession: () => Response | Promise<Response>;
 const network = vi.fn<typeof fetch>();
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 const path = (input: Parameters<typeof fetch>[0]) => new URL(input instanceof Request ? input.url : input);
@@ -43,7 +32,7 @@ beforeAll(() => {
   window.scrollTo = () => {};
 });
 beforeEach(() => {
-  session.change("owner");
+  readSession = session;
   vi.stubGlobal("fetch", network);
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
@@ -67,6 +56,7 @@ const button = (name: string) => container.querySelector<HTMLButtonElement>(`but
 async function openWallet(fetchWallet: (url: URL, init?: RequestInit) => Promise<Response>) {
   network.mockImplementation(async (input, init) => {
     const url = path(input);
+    if (url.pathname === "/api/auth/get-session") return readSession();
     if (url.pathname.endsWith("/memberships")) return response([{ projectId, projectName: "Shop", environment: "live", verifiedAt: date }]);
     if (url.pathname.endsWith("/summary")) return response({ projectId, programs: [] });
     if (url.pathname.endsWith("/commissions") || (url.pathname.endsWith("/payouts") && init?.method === "GET"))
@@ -74,7 +64,10 @@ async function openWallet(fetchWallet: (url: URL, init?: RequestInit) => Promise
     return fetchWallet(url, init);
   });
   const router = createAppRouter(createMemoryHistory({ initialEntries: ["/participant-portal"] }));
-  await act(async () => root.render(<App router={router} />));
+  await act(async () => {
+    authClient.$store.notify("$sessionSignal");
+    root.render(<App router={router} />);
+  });
   await until(() => expect(button("wallet")).not.toBeNull());
   await act(async () => button("wallet")!.click());
 }
@@ -105,7 +98,8 @@ it("payoutVisibility: opening the editor is explicit and logout discards a late 
   expect(signal).toBeUndefined();
   await act(async () => button("withdraw")!.click());
   await until(() => expect(signal?.aborted).toBe(false));
-  await act(async () => session.change(null));
+  readSession = () => Response.json({ message: "Signed out" }, { status: 401 });
+  await act(async () => authClient.$store.notify("$sessionSignal"));
   expect(signal?.aborted).toBe(true);
   await act(async () => resolve(response({ balances: [balance], categories: [], recipient })));
   expect(container.innerHTML).not.toContain(recipient.details);
@@ -113,14 +107,14 @@ it("payoutVisibility: opening the editor is explicit and logout discards a late 
   expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
 });
 
-it("payoutVisibility: double submit and uncertain response preserve the exact amount, recipient and key", async () => {
+async function loseWithdrawalResponse(retry: () => Response = () => response(payout)) {
   const attempts: object[] = [];
   await openWallet(async (url, init) => {
     if (url.pathname.endsWith("/wallet")) return response({ balances: [balance], categories: [],
       ...(url.searchParams.has("editRecipient") && { recipient }) });
     attempts.push(JSON.parse(String(init?.body)));
     if (attempts.length === 1) throw new TypeError("connection lost");
-    return response(payout);
+    return retry();
   });
   await until(() => expect(button("withdraw")).not.toBeNull());
   await act(async () => button("withdraw")!.click());
@@ -132,8 +126,55 @@ it("payoutVisibility: double submit and uncertain response preserve the exact am
   await act(async () => { submit(); submit(); });
   await until(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
   expect(attempts).toEqual([{ amountMinor: payout.amountMinor, currency: "RUB", recipient, idempotencyKey: expect.any(String) }]);
-  await act(async () => { submit(); });
-  await until(() => expect(container.querySelector("textarea")).toBeNull());
+  return attempts;
+}
+
+const retryButton = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Retry request");
+
+it("payoutVisibility: double submit and a real focus refresh preserve the exact amount, recipient and key", async () => {
+  const attempts = await loseWithdrawalResponse();
+  const refresh = Promise.withResolvers<Response>();
+  readSession = () => refresh.promise;
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(container.textContent).toContain("Checking access");
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(retryButton()).toBeUndefined();
+  await act(async () => refresh.resolve(session("original", "owner", "Updated profile")));
+  await until(() => expect(retryButton()?.disabled).toBe(false));
+  expect(button("withdraw")).toBeNull();
+  expect(container.textContent).toContain(recipient.details);
+  expect(attempts).toHaveLength(1);
+  await act(async () => retryButton()!.click());
+  await until(() => expect(container.textContent).toContain("Request recorded"));
+  expect(attempts).toEqual([attempts[0], attempts[0]]);
+});
+
+it.each([
+  ["a new session for the same owner", () => session("next")],
+  ["a different owner", () => session("next", "other")],
+  ["a failed session check", () => Response.json({ message: "Unavailable" }, { status: 503 })],
+] as const)("payoutVisibility: %s discards the uncertain withdrawal", async (_, next) => {
+  const attempts = await loseWithdrawalResponse();
+  readSession = next;
+  await act(async () => authClient.$store.notify("$sessionSignal"));
+  await until(() => expect(container.textContent).not.toContain("Checking access"));
+  expect(container.innerHTML).not.toContain(recipient.details);
+  expect(retryButton()).toBeUndefined();
+  readSession = session;
+  await act(async () => authClient.$store.notify("$sessionSignal"));
+  await until(() => expect(button("wallet")?.getAttribute("aria-expanded")).toBe("false"));
+  expect(retryButton()).toBeUndefined();
+  expect(attempts).toHaveLength(1);
+});
+
+it("payoutVisibility: an access refusal clears a pending retry even if the session still verifies", async () => {
+  const attempts = await loseWithdrawalResponse(() => response({ error: { code: "FORBIDDEN", message: "Access changed" } }, 403));
+  await act(async () => retryButton()!.click());
+  await until(() => expect(container.textContent).toContain("Access changed"));
+  expect(container.innerHTML).not.toContain(recipient.details);
+  await act(async () => container.querySelector<HTMLButtonElement>("[role=alert] button")!.click());
+  await until(() => expect(button("wallet")?.getAttribute("aria-expanded")).toBe("false"));
+  expect(retryButton()).toBeUndefined();
   expect(attempts).toEqual([attempts[0], attempts[0]]);
 });
 

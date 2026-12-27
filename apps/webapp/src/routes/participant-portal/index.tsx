@@ -11,7 +11,7 @@ export const Route = createFileRoute("/participant-portal/")({
     const { productId } = Route.useSearch();
     return <PortalSession>{userId => (
       <PartnerDashboard key={productId} userId={userId} productId={productId}>
-        {projectId => <Wallet key={projectId} userId={userId} projectId={projectId} />}
+        {projectId => <Wallet key={`wallet:${projectId}`} userId={userId} projectId={projectId} />}
       </PartnerDashboard>
     )}</PortalSession>;
   },

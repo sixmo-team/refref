@@ -1,6 +1,5 @@
-// Search matches a page's name or its path. Workspace settings are pages of
-// the Workspace, and Project settings pages of the Project, so their href
-// adds those IDs to the path.
+// Match legacy Product/Organization names and paths, but always navigate
+// to the current Project or Workspace.
 const settingsPages = [
   {
     id: "profile-settings",
@@ -20,18 +19,21 @@ const settingsPages = [
   {
     id: "workspace-settings",
     name: "Workspace",
+    aliases: ["organization", "/settings/organization/general"],
     path: "/settings/general",
     workspacePage: true,
   },
   {
     id: "workspace-members-settings",
     name: "Workspace Members",
+    aliases: ["organization members", "/settings/organization/members"],
     path: "/settings/members",
     workspacePage: true,
   },
   {
     id: "project-settings",
     name: "Project",
+    aliases: ["product", "/settings/product/general"],
     path: "/settings/general",
     projectPage: true,
   },
@@ -39,6 +41,7 @@ const settingsPages = [
     id: "project-secrets-settings",
     admin: true,
     name: "Project Secrets",
+    aliases: ["product secrets", "/settings/product/secrets"],
     path: "/settings/secrets",
     projectPage: true,
   },
@@ -52,6 +55,7 @@ const settingsPages = [
     id: "api-settings",
     admin: true,
     name: "API",
+    aliases: ["/settings/organization/api-keys"],
     path: "/settings/api-keys",
     workspacePage: true,
   },
@@ -73,7 +77,10 @@ export function searchSettingsPages(
   return settingsPages
     .filter(
       (page) =>
-        (!page.admin || admin) && (page.name.toLowerCase().includes(match) || page.path.includes(match)),
+        (!page.admin || admin) &&
+        (page.name.toLowerCase().includes(match) ||
+          page.path.includes(match) ||
+          page.aliases?.some((alias) => alias.includes(match))),
     )
     .map((page) => ({
       id: page.id,

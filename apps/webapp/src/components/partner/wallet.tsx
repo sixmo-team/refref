@@ -9,7 +9,7 @@ import { formatPartnerAmount, formatPartnerDate, tr } from "../../lib/partner-la
 import { PortalRead } from "./codes";
 import { partnerMoney } from "./directory";
 import { PayoutRequests } from "./payout-requests";
-import { usePortalRefusal } from "./portal-session";
+import { usePortalAccess } from "./portal-session";
 
 type Scope = { userId: string; projectId: string };
 type Statement = PortalResponse<"wallet">;
@@ -24,7 +24,8 @@ const statusLabel = (status: Category["status"]) => ({
 const typeLabel = (type: string) => type === "cash" ? tr("Деньги", "Cash") : type === "discount" ? tr("Скидка", "Discount") : type;
 
 export function Wallet({ userId, projectId }: Scope) {
-  const [open, setOpen] = useState(false);
+  const { withdrawal } = usePortalAccess();
+  const [open, setOpen] = useState(withdrawal?.projectId === projectId);
   const input = useMemo(() => ({ projectId }), [projectId]);
   return <section className="min-w-0 space-y-4 border-y py-4 [overflow-wrap:anywhere]">
     <Button type="button" name="wallet" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -37,7 +38,8 @@ export function Wallet({ userId, projectId }: Scope) {
 }
 
 function StatementView({ userId, projectId, statement, reload }: Scope & { statement: Statement; reload: (message?: string) => void }) {
-  const refuse = usePortalRefusal();
+  const { deny: refuse, withdrawal } = usePortalAccess();
+  const retry = withdrawal?.projectId === projectId ? withdrawal : undefined;
   const [currency, setCurrency] = useState<Balance["currency"]>();
   const edit = useMemo(() => ({ projectId, editRecipient: "true" as const }), [projectId]);
   return <>
@@ -47,6 +49,7 @@ function StatementView({ userId, projectId, statement, reload }: Scope & { state
     </div>
     <p>{tr("Выплаты относятся ко всему проекту. Одобрение комиссии не означает перевод денег.",
       "Payouts cover the entire project. Commission approval is not payment.")}</p>
+    {retry && !currency && <Withdrawal userId={userId} projectId={projectId} retry={retry} reload={reload} />}
     <ul className="divide-y border-y tabular-nums">{statement.balances.map(row => {
       const { currency: unit, eligibleMinor, reservedMinor, completedMinor, availableMinor, reviewHold, setoffHold } = row;
       const held = reviewHold || setoffHold;
@@ -54,7 +57,7 @@ function StatementView({ userId, projectId, statement, reload }: Scope & { state
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <h3 className="font-semibold">{unit}</h3>
           <strong className="mr-auto">{availableMinor < 0n ? tr("Долг", "Debt") : held ? tr("Удержано", "On hold") : tr("К выводу", "Available")}: {formatPartnerAmount(availableMinor, unit)}</strong>
-          {canWithdraw(row) && !currency && <Button name="withdraw" onClick={() => setCurrency(unit)}>
+          {canWithdraw(row) && !currency && !retry && <Button name="withdraw" onClick={() => setCurrency(unit)}>
             {tr("Запросить выплату", "Request payout")} {unit}
           </Button>}
         </div>
@@ -69,8 +72,8 @@ function StatementView({ userId, projectId, statement, reload }: Scope & { state
         {currency === unit && <PortalRead userId={userId} operation="wallet" input={edit}>{fresh => {
           const balance = fresh.balances.find(value => value.currency === unit);
           if (!balance || !canWithdraw(balance)) return <p role="alert">{tr("Баланс изменился. Обновите его перед выводом.", "Balance changed. Refresh before withdrawing.")}</p>;
-          return <Withdrawal userId={userId} projectId={projectId} balance={balance} recipient={fresh.recipient}
-            close={() => setCurrency(undefined)} reload={reload} />;
+          return <Withdrawal userId={userId} projectId={projectId} retry={retry} reload={reload}
+            editor={{ balance, recipient: fresh.recipient, close: () => setCurrency(undefined) }} />;
         }}</PortalRead>}
       </li>;
     })}</ul>
@@ -79,22 +82,28 @@ function StatementView({ userId, projectId, statement, reload }: Scope & { state
   </>;
 }
 
-function Withdrawal({ userId, projectId, balance, recipient, close, reload }: Scope & {
-  balance: Balance; recipient: Statement["recipient"]; close: () => void; reload: (message?: string) => void;
+function Withdrawal({ userId, projectId, editor, retry, reload }: Scope & {
+  editor?: { balance: Balance; recipient: Statement["recipient"]; close: () => void };
+  retry?: Request;
+  reload: (message?: string) => void;
 }) {
-  const { currency, availableMinor } = balance;
-  const refuse = usePortalRefusal();
+  const { deny: refuse, setWithdrawal } = usePortalAccess();
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
-  const [retry, setRetry] = useState<Request>();
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  function finish(message?: string) {
+    setWithdrawal(undefined);
+    reload(message);
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!confirmed || active.current) return;
+    if (active.current) return;
     let input = retry;
     if (!input) {
+      if (!confirmed || !editor) return;
+      const { currency, availableMinor } = editor.balance;
       const fields = new FormData(event.currentTarget);
       const amountMinor = majorToMinor(String(fields.get("amount")).replace(",", "."), 2);
       const name = String(fields.get("name")).trim(), details = String(fields.get("details")).trim();
@@ -107,44 +116,49 @@ function Withdrawal({ userId, projectId, balance, recipient, close, reload }: Sc
     }
     const controller = new AbortController();
     active.current = controller;
+    setWithdrawal(input);
     setPending(true);
     setError("");
     try {
       const saved = await partnerClient("requestPayout", input, controller.signal, userId);
-      if (!controller.signal.aborted) reload(`${tr("Заявка зарегистрирована", "Request recorded")}: ${saved.id}`);
+      if (controller.signal.aborted) return;
+      finish(`${tr("Заявка зарегистрирована", "Request recorded")}: ${saved.id}`);
     } catch (reason) {
       if (controller.signal.aborted || refuse(reason)) return;
       if (reason instanceof ConsoleError && reason.status === 409) {
-        reload(tr("Заявка не принята. Проверьте сумму, резерв и историю.", "Request not accepted. Check the balance, reserve and history."));
+        finish(tr("Заявка не принята. Проверьте сумму, резерв и историю.", "Request not accepted. Check the balance, reserve and history."));
         return;
       }
       active.current = null;
       setPending(false);
       if (reason instanceof ConsoleError && reason.status === 400) {
-        setError(tr("Проверьте сумму и реквизиты.", "Check the amount and recipient details."));
-      } else {
-        setRetry(input);
-        setError(tr("Ответ не получен. Не создавайте новую заявку. Повторите исходный запрос или проверьте историю.",
-          "No confirmation. Do not start a new request. Retry the original request or check history."));
+        const message = tr("Проверьте сумму и реквизиты.", "Check the amount and recipient details.");
+        if (!editor) return finish(message);
+        setWithdrawal(undefined);
+        setError(message);
       }
     }
   }
   return <form className="max-w-prose space-y-3 border-l-2 border-primary pl-4" autoComplete="off" onSubmit={submit}>
-    <fieldset className="space-y-3" disabled={pending || !!retry}>
-      <label className="block">{tr("Сумма", "Amount")} {currency} ({tr("не более", "up to")} {formatPartnerAmount(availableMinor, currency)})
+    {editor ? <fieldset className="space-y-3" disabled={pending || !!retry}>
+      <label className="block">{tr("Сумма", "Amount")} {editor.balance.currency} ({tr("не более", "up to")} {formatPartnerAmount(editor.balance.availableMinor, editor.balance.currency)})
         <Input required name="amount" inputMode="decimal" maxLength={22} />
       </label>
-      <label className="block">{tr("Имя получателя", "Recipient name")}<Input name="name" required maxLength={200} defaultValue={recipient?.name} /></label>
+      <label className="block">{tr("Имя получателя", "Recipient name")}<Input name="name" required maxLength={200} defaultValue={editor.recipient?.name} /></label>
       <label className="block">{tr("Реквизиты для перевода", "Transfer details")}
         <textarea className="block w-full rounded-lg border p-2" name="details" required rows={3} maxLength={1000}
-          spellCheck={false} defaultValue={recipient?.details} />
+          spellCheck={false} defaultValue={editor.recipient?.details} />
       </label>
       <label className="block"><input type="checkbox" required name="confirmed" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> {tr("Я проверил сумму и реквизиты. Изменения не затронут прежние заявки.", "I checked the amount and details. Earlier requests will not change.")}</label>
-    </fieldset>
+    </fieldset> : retry && <p className="whitespace-pre-wrap">
+      {formatPartnerAmount(BigInt(retry.amountMinor), retry.currency)} {retry.currency} · {retry.recipient.name} · {retry.recipient.details}
+    </p>}
     {error && <p role="alert">{error}</p>}
+    {retry && !pending && <p role="alert">{tr("Ответ не получен. Не создавайте новую заявку. Повторите исходный запрос или проверьте историю.",
+      "No confirmation. Do not start a new request. Retry the original request or check history.")}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button type="submit" disabled={pending || !confirmed}>{retry ? tr("Повторить запрос", "Retry request") : tr("Подтвердить заявку", "Confirm request")}</Button>
-      <Button type="button" variant="outline" disabled={pending} onClick={retry ? () => reload() : close}>
+      <Button type="submit" disabled={pending || (!retry && !confirmed)}>{retry ? tr("Повторить запрос", "Retry request") : tr("Подтвердить заявку", "Confirm request")}</Button>
+      <Button type="button" variant="outline" disabled={pending} onClick={retry ? () => finish() : editor?.close}>
         {retry ? tr("Проверить историю", "Check history") : tr("Отмена", "Cancel")}
       </Button>
     </div>

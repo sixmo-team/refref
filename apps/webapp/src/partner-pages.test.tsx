@@ -11,7 +11,7 @@ import { formatPartnerAmount } from "./lib/partner-language";
 
 const session = vi.hoisted(() => {
   const listeners = new Set<() => void>();
-  const create = (id: string) => ({ data: { user: { id, emailVerified: true } }, isPending: false, error: null });
+  const create = (id: string) => ({ data: { session: { id: `session-${id}` }, user: { id, emailVerified: true } }, isPending: false, error: null });
   let value = create("alice");
   return {
     current: () => value,
