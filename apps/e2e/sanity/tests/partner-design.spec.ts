@@ -40,6 +40,24 @@ for (const profile of ["from-B", "from-F"] as const) {
         const changed = program.widgetConfig.title === "Приглашение" ? "Пригласить друзей" : "Приглашение";
         const button = (name: string) => page.getByRole("button", { name, exact: true });
         await button("Design").click();
+        const trigger = page.getByTestId("refref-widget-trigger");
+        const long = "Invite a friend and share your reward today";
+        await page.locator("#classic-triggerText").fill(long);
+        for (const side of ["left", "right"]) {
+          await page.getByLabel("Position", { exact: true }).selectOption(`top-${side}`);
+          await expect(trigger).toHaveText(long);
+          await expect(trigger).toHaveCSS("top", "24px");
+          await expect(trigger).toHaveCSS(side, "24px");
+          await trigger.click();
+          await expect(page.locator("[data-refref-portal]").getByRole("dialog")).toBeVisible();
+          await page.locator("[data-refref-portal]").getByRole("button", { name: "Close", exact: true }).click();
+        }
+        const colors = page.getByRole("group", { name: "Widget colors" }).getByRole("textbox");
+        await expect(colors).toHaveCount(6);
+        await colors.first().fill("url(https://outside.invalid/image)");
+        await expect(button("Save design")).toBeDisabled();
+        await button("Discard design").click();
+        await expect(trigger).toHaveText(program.widgetConfig.triggerText);
         await page.locator("#classic-title").fill(changed);
         const response = page.waitForResponse(r => r.url() === endpoint && r.request().method() === "PATCH");
         await button("Save design").click();
@@ -58,6 +76,19 @@ for (const profile of ["from-B", "from-F"] as const) {
         await expect(preview.getByRole("heading", { name: changed })).toBeVisible();
         await expect(preview.getByLabel("Your referral link", { exact: true })).toHaveValue("");
         await preview.getByRole("button", { name: "Close", exact: true }).click();
+        const channel = page.getByRole("group", { name: "Sharing channels" }).getByRole("checkbox").first();
+        const enabled = await channel.isChecked();
+        await channel.click();
+        const palette = ["#321456", "#fefefe", "#987654", "#111111", "#abcdef", "#123456"];
+        for (const [i, color] of palette.entries()) await colors.nth(i).fill(color);
+        const update = page.waitForResponse(r => r.url() === endpoint && r.request().method() === "PATCH");
+        await button("Save design").click();
+        expect((await update).status()).toBe(200);
+        await page.reload();
+        await button("Design").click();
+        await expect(channel).toBeChecked({ checked: !enabled });
+        for (const [i, color] of palette.entries()) await expect(colors.nth(i)).toHaveValue(color);
+        await expect(page.locator("#classic-title")).toHaveValue(changed);
         await button("Installation").click();
         const browserCode = page.locator("pre").filter({ hasText: "window.RefRef.init" });
         await expect(browserCode).toContainText(`${partner}/tracking`);

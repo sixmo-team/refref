@@ -186,6 +186,9 @@ test('merchant sends a server fact to exactly one origin with no query keys, red
   assert.equal(requests.length,10);
   response={participantId:'hidden',email:'private@example.test',displayName:'Alias'};
   assert.equal(await landingAlias(config,'abc'),'Alias');
+  response.displayName="John O'Brien & Co.";
+  const {escape}=await import('../lib/io.mjs');
+  assert.equal(escape(await landingAlias(config,'abc')),'John O&#39;Brien &amp; Co.');
   assert.deepEqual(requests.at(-1),['POST','/tracking/v1/landing-context','store',{programId:'shop',code:'abc'}]);
   delete response.displayName;
   assert.equal(await landingAlias(config,'abc'),null);

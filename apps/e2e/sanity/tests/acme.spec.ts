@@ -60,6 +60,8 @@ async function storeForm(page: Page, user: Account, action: "signup" | "login", 
   if (status >= 400) {
     expect(await response.headerValue("set-cookie")).toBeNull();
     await expect(field("error")).toBeVisible();
+    if (status === 401) await expect(field("error")).toHaveText("Invalid email or password");
+    if (status === 400 && action === "signup") await expect(field("error")).toContainText("already exists");
     return;
   }
   const dashboard = page.getByTestId("acme-dashboard-content");
@@ -195,7 +197,11 @@ test("storeSession: incomplete signup cannot log in, retry completes one identit
       await page.goto(`${store}/${route}`);
       await expect(page).toHaveURL(`${store}/login`);
     }
+    await expect(page.getByRole("heading", { name: "ACME Login" })).toBeVisible();
+    for (const field of ["email", "password", "submit"])
+      await expect(page.getByTestId(`acme-login-${field}`)).toBeVisible();
     await storeForm(page, user, "login", 401);
+    expect((await page.request.get(`${store}/api/me`)).status()).toBe(401);
     await page.goto(`${store}/signup`);
     await stand.journey("fault", { target: "signup-intake", phase: "before-accept" });
     try { await storeForm(page, user, "signup", 503); }
@@ -314,7 +320,7 @@ async function buy(page: Page, stand: JourneyStand, planId: Plan, fail = false) 
 test("planPrices: exact displayed and billed prices, no browser-supplied amount", async ({ browser }) => {
   await demo(browser, "native", async (stand, page) => {
     await page.goto(`${stand.origins.store}/signup`);
-    await register(page, stand);
+    const shopper = await register(page, stand);
     await page.getByTestId("purchase-link").click();
     for (const data of [{ planId: "pro", amount: 29.991 }, { planId: "unknown" }, { planId: 29.991 }])
       await storePost(page, stand, "purchase", { ...data, requestId: randomUUID() }, 400);
@@ -324,6 +330,7 @@ test("planPrices: exact displayed and billed prices, no browser-supplied amount"
       if (plan !== "basic") await page.getByTestId("purchase-link").click();
       await expect(page.getByTestId(`product-${plan}`).locator("p")).toHaveText(`$${price}/mo`);
       const receipt = await buy(page, stand, plan);
+      await expect(page.getByTestId("acme-dashboard-content")).toContainText(shopper.id);
       expect((await read(stand, "purchases")).data).toContainEqual(expect.objectContaining({ eventId: receipt.eventId,
         paidAmountMinor: plans[plan], currency: "USD", externalResourceId: receipt.invoiceId }));
     }

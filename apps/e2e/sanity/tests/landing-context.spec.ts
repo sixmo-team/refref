@@ -25,6 +25,8 @@ for (const profile of ["from-B", "from-F"] as const) {
           const result = await page.goto(alias);
           expect(result?.status()).toBe(200);
           expect(page.url()).toBe(target.href);
+          expect(await result!.request().headerValue("referer")).toBeNull();
+          expect(await page.evaluate(() => document.referrer)).toBe("");
           expect(await page.context().cookies()).toEqual([]);
         }
         const context = `${origins.partner}/tracking/v1/landing-context`;

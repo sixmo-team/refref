@@ -18,6 +18,7 @@ test("neither browser protocol sends credentials to a repaired or ambiguous base
   for (const value of ["", "//host", "https:////evil.example", "http://public.example", "http://192.168.0.1", "https://u@host", "https://a/b", "https://a/b/..", "https://a/?", "https://a#", "https://a\\@b", "https://a\n", "https://a/tracking?q=oops"]) {
     assert.throws(() => apiOrigin(value), value);
     assert.throws(() => classicBase(value, "https://old-api.example", "https://shop.example", null), value);
+    assert.throws(() => classicBase(undefined, value, "https://shop.example", null), value);
   }
   assert.throws(() => classicBase("https://a//tracking", undefined, "https://shop.example", null));
   assert.throws(() => apiOrigin(undefined));

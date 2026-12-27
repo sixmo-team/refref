@@ -123,7 +123,12 @@ test("native reinitialization moves the widget to the current inline target and 
 test("classic ESM refuses an unknown recipient and distinguishes explicit F and B destinations", async (t) => {
   const api = await receiver(t);
   const { page, shop } = await install(t, '<script type="module" src="/widget.es.js"></script>');
+  await page.evaluate(() => { document.cookie = "refref-refcode=stale"; });
   await assert.rejects(init(page), /apiUrl/);
+  for (const suffix of ["/tracking?", "/tracking#", "/other/../tracking", "//tracking"]) {
+    await assert.rejects(init(page, { ...params, apiUrl: api.origin + suffix }), /trusted API origin/);
+  }
+  assert.deepEqual(api.posts, []);
   assert.deepEqual(shop.posts, []);
   await init(page, { ...params, apiUrl: `${api.origin}/tracking` });
   await page.evaluate(() => {
@@ -148,6 +153,10 @@ test("classic invalid IDs supersede live and pending links; rejected designs sta
   await init(page);
   const launcher = page.getByTestId("refref-widget-trigger");
   await launcher.waitFor();
+  assert.deepEqual(await snapshot(), design);
+  await page.evaluate(() => window.RefRef.open());
+  await page.getByRole("heading", { name: design.title }).waitFor();
+  assert.equal(await page.getByLabel("Your referral link").inputValue(), design.referralLink);
   await assert.rejects(init(page, { ...params, participantId: " " }), /Invalid classic/);
   assert.equal(await launcher.count(), 0);
   assert.deepEqual(await snapshot(), { ...design, referralLink: "" });
@@ -164,6 +173,7 @@ test("classic invalid IDs supersede live and pending links; rejected designs sta
   const incomplete = { ...params, token: "incomplete" };
   await assert.rejects(init(page, incomplete), /Invalid classic widget response/);
   assert.deepEqual(await snapshot(), { ...design, referralLink: "" });
+  assert.equal(await page.getByRole("dialog").count(), 0);
   await assert.rejects(init(page, { ...incomplete, productId: "other" }), /Invalid classic widget response/);
   assert.notEqual((await snapshot()).title, design.title);
   await init(page);

@@ -88,15 +88,16 @@ describe("@refref/id", () => {
     });
 
     it("should create unique IDs", () => {
-      const ids = new Set<string>();
-      for (let i = 0; i < 10_000; i++) ids.add(createId("program"));
-      expect(ids.size).toBe(10_000);
+      for (const [type, draws] of [["user", 1_000], ["program", 10_000]] as const) {
+        const ids = new Set<string>();
+        for (let i = 0; i < draws; i++) ids.add(createId(type));
+        expect(ids.size).toBe(draws);
+      }
     });
 
     it("should throw InvalidEntityError for invalid entity types", () => {
-      expect(() => createId("invalid" as EntityType)).toThrow(
-        InvalidEntityError,
-      );
+      for (const type of ["invalid", "unknown", "", "User", "product", "reward"])
+        expect(() => createId(type as EntityType)).toThrow(InvalidEntityError);
       // An inherited property is not an entity type.
       for (const inherited of ["toString", "constructor", "__proto__"])
         expect(() => createId(inherited as EntityType)).toThrow(
@@ -116,8 +117,8 @@ describe("@refref/id", () => {
 
     it("should list all valid entity types in error message", () => {
       const error = new InvalidEntityError("test");
-      for (const type of Object.keys(expected))
-        expect(error.message).toContain(type);
+      const catalog = error.message.split("Valid types are: ")[1]?.split(", ");
+      expect(catalog?.sort()).toEqual(Object.keys(expected).sort());
     });
   });
 });

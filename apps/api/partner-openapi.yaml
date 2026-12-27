@@ -9,6 +9,8 @@ paths:
   /:
     get:
       operationId: getRootHealth
+      tags:
+        - Health
       security: []
       responses:
         "200":
@@ -26,6 +28,8 @@ paths:
   /health:
     get:
       operationId: getHealth
+      tags:
+        - Health
       security: []
       responses:
         "200":

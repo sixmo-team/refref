@@ -115,6 +115,9 @@ async function sdkBoundaries(t, { legacyCjs, legacyEsm, nativeCjs, nativeEsm }) 
   const classic = new legacyEsm.RefRefAPIClient(apiKey, `${first.origin}/tracking/`);
   const native = new nativeCjs.RefRefAPIClient(apiKey, `${first.origin}/tenant/`);
   const signup = { timestamp, productId: "shop", payload: { userId: "buyer" } };
+  assert.equal((await classic.trackSignup({ projectId: "shop", participant })).success, false);
+  await assert.rejects(native.trackSignup(signup));
+  assert.deepEqual(first.calls, []);
   const major = { timestamp, productId: "shop", payload: { userId: "buyer", orderId: "order", orderAmount: 0.05 } };
   assert.deepEqual(await direct.trackPurchase(major), { success: true, data: { eventId: "event" } });
   assert.equal(first.calls.pop().path, "/v1/track/purchase");
@@ -167,6 +170,16 @@ async function sdkBoundaries(t, { legacyCjs, legacyEsm, nativeCjs, nativeEsm }) 
   };
   first.reply = () => ({ json: nativeOK });
   const esm = new nativeEsm.RefRefAPIClient(apiKey, first.origin);
+  const nativeSignup = { projectId: "shop", participant };
+  assert.deepEqual(await esm.trackSignup(nativeSignup), nativeOK);
+  const [created] = first.calls.splice(0, 1);
+  assert.equal(created.path, "/v1/track/events");
+  assert.equal(created.key, apiKey);
+  assert.deepEqual(JSON.parse(created.body), { ...nativeSignup, type: "signup" });
+  first.reply = () => ({ json: { ...nativeOK, success: false } });
+  await assert.rejects(esm.trackSignup(nativeSignup), nativeEsm.RefRefAPIError);
+  assert.deepEqual(first.calls.splice(0).map(call => call.path), ["/v1/track/events"]);
+  first.reply = () => ({ json: nativeOK });
   assert.deepEqual(await esm.trackPurchase(purchase), nativeOK);
   const sale = first.calls.pop();
   assert.equal(sale.path, "/v1/track/events");

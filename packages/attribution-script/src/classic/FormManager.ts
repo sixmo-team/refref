@@ -36,9 +36,11 @@ export class FormManager {
   }
 
   private safe(form: HTMLFormElement): boolean {
-    if (form.ownerDocument !== document || !this.permits(form.getAttribute("action"))) return false;
+    // A control's name can shadow even inherited properties of HTMLFormElement.
+    if (Reflect.get(Node.prototype, "ownerDocument", form) !== document ||
+      !this.permits(Element.prototype.getAttribute.call(form, "action"))) return false;
     // Include external submitters (form=...) and image inputs absent from form.elements.
-    const root = form.getRootNode() as ParentNode;
+    const root = Node.prototype.getRootNode.call(form) as ParentNode;
     for (const control of root.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button[formaction],input[formaction]")) {
       if (control.form === form && !this.permits(control.getAttribute("formaction"))) return false;
     }
@@ -65,8 +67,9 @@ export class FormManager {
   attachToAll(mode: AutoAttachMode, code: string | undefined, root: ParentNode = document): void {
     if (mode === "false") return;
     const selector = mode === "all" ? "form" : "form[data-refref]";
-    if (root instanceof HTMLFormElement && root.matches(selector)) this.attachTo(root, code);
-    for (const form of root.querySelectorAll<HTMLFormElement>(selector)) this.attachTo(form, code);
+    if (root instanceof HTMLFormElement && Element.prototype.matches.call(root, selector)) this.attachTo(root, code);
+    const forms = root instanceof HTMLFormElement ? Element.prototype.querySelectorAll.call(root, selector) : root.querySelectorAll(selector);
+    for (const form of forms) if (form instanceof HTMLFormElement) this.attachTo(form, code);
   }
 
   attachTo(form: HTMLFormElement, code: string | undefined): void {
@@ -78,11 +81,12 @@ export class FormManager {
     let field = this.attached.get(form);
     // A manually attached, detached form can be inserted and submitted in
     // the same turn. Guard its document even before the observer sees it.
-    const tree = form.getRootNode();
+    const tree = Node.prototype.getRootNode.call(form);
     const root = tree.nodeType === Node.DOCUMENT_FRAGMENT_NODE && "host" in tree ? tree : document;
     // A parser or framework may add its own input after we attached ours.
     let existing: HTMLInputElement | undefined;
-    for (const control of form.elements) {
+    const controls: HTMLFormControlsCollection = Reflect.get(HTMLFormElement.prototype, "elements", form);
+    for (const control of controls) {
       if (control instanceof HTMLInputElement && control.name === FIELD && control !== field?.input) {
         existing = control;
         break;
@@ -97,7 +101,7 @@ export class FormManager {
       if (!existing) {
         input.type = "hidden";
         input.name = FIELD;
-        form.append(input);
+        Element.prototype.append.call(form, input);
       }
       field = { root, input, original: existing?.value, written: undefined };
       this.attached.set(form, field);
@@ -112,6 +116,16 @@ export class FormManager {
       field.input.value = code;
       field.written = code;
     }
+  }
+
+  releaseMovedInput(input: HTMLInputElement): HTMLFormElement | null {
+    for (const [owner, field] of this.attached) {
+      if (field.input === input && input.form !== owner) {
+        this.detach(owner);
+        return owner;
+      }
+    }
+    return null;
   }
 
   detach(form: HTMLFormElement): void {

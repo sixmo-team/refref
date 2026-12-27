@@ -127,6 +127,10 @@ test('sampleCards',async ({site,page,context})=>{
 
 test('providerBoundary',async ({site,page})=>{
   await page.goto(site.origin);
+  await expect(page.getByText(/not built-in payment connections/)).toBeVisible();
+  await expect(page.getByText(/examples, not RefRef plans/)).toBeVisible();
+  await page.getByText('Are payouts automatic?').click();
+  await expect(page.getByText(/Separate an earned reward from an actual payment/)).toBeVisible();
   for(const name of ['Stripe','Chargebee','LemonSqueezy','Paddle','PayPal','Tango']){
     await page.getByRole('link',{name,exact:true}).click();
     await page.locator('article p').getByRole('link',{name:/server contract|manual fulfillment/}).click();
@@ -185,8 +189,12 @@ test('blogSnapshot',async ({site,page})=>{
   expect(built.status,built.stderr.toString()).toBe(0);
   await page.reload();expect(await page.locator('article h2').allTextContents()).toEqual(['Приоритет','Новая','Архив']);
   await page.getByText('Архив').click();await expect(page.getByText(/2023-02-02/)).toBeVisible();
-  await expect(page.locator('article img')).toHaveJSProperty('complete',true);
-  await page.getByText('Back to blog').click();await page.goto(site.origin+'/docs/platform');
+  await expect.poll(()=>page.locator('article img').evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.getByRole('navigation',{name:'On this page'}).getByRole('link',{name:'BlogOnlyTerm'}).click();
+  await expect(page.locator(new URL(page.url()).hash)).toHaveText('BlogOnlyTerm');
+  await page.getByText('Back to blog').click();
+  await expect(page).toHaveURL(site.origin+'/blog');
+  await page.goto(site.origin+'/docs/platform');
   await page.getByRole('searchbox').fill('BlogOnlyTerm');await expect(page.getByText('No results')).toBeVisible();
 });
 
@@ -218,6 +226,8 @@ test('contactReceipt',async ({site,page,browser})=>{
 
 test('subscriptionSources',async ({site,page})=>{
   site.build(false,true);await page.goto(site.origin+'/contact');await expect(page.locator('main form')).toHaveCount(0);
+  const urls:string[]=[];
+  page.on('request',request=>urls.push(request.url()));
   for(const [i,name] of ['blog','footer','changelog'].entries()){
     if(i===2)site.build(true,true);
     await page.goto(site.origin+'/'+(name==='footer'?'contact':name)+'?submission=true&form_type=subscribe');
@@ -227,5 +237,24 @@ test('subscriptionSources',async ({site,page})=>{
     await expect(page.getByText('Request accepted')).toHaveCount(1);
     expect(site.receiver.saved).toHaveLength(i+1);
     expect(site.receiver.saved[i]).toEqual({form_name:name+'_subscription',email:'private@example.test',terms:true});
+    expect([...urls,...site.receiver.requests].join(' ')).not.toMatch(/private(?:@|%40)example\.test/i);
   }
+});
+
+test('home examples never submit events or copy on selection',async ({site,page,context})=>{
+  const submissions:string[]=[];
+  page.on('request',request=>{
+    if(request.method()!=='GET'||new URL(request.url()).pathname.startsWith('/api/')) submissions.push(request.url());
+  });
+  await context.grantPermissions(['clipboard-write','clipboard-read'],{origin:site.origin});
+  await page.goto(site.origin);
+  await expect.poll(()=>page.getByRole('img',{name:'RefRef'}).evaluate(el=>(el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await page.evaluate(()=>navigator.clipboard.writeText('unchanged'));
+  for(const name of ['Milestones','Give 20% Off','Refer & Earn']){
+    await page.getByRole('button',{name,exact:true}).click();
+    expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('unchanged');
+  }
+  await page.getByText('Copy referral link').filter({visible:true}).click();
+  await expect(page.getByText('Copied',{exact:true}).filter({visible:true})).toBeVisible();
+  expect(submissions).toEqual([]);
 });

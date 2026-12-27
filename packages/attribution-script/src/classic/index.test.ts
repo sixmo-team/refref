@@ -328,7 +328,8 @@ describe("classic storage and consent", () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     const writes = vi.spyOn(document, "cookie", "set");
     await load({ cookieOptions: "{broken" });
-    expect(warning.mock.calls.flat().join(" ")).not.toContain("broken");
+    expect(warning.mock.calls).toEqual([[expect.stringContaining("data-cookie-options")]]);
+    expect(warning.mock.calls.flat().join(" ")).not.toMatch(/broken|one|two/);
     expect(new Set(writes.mock.calls[0]?.[0].split("; "))).toEqual(new Set(["refref-refcode=one%3Btwo", "Path=/", "Max-Age=7776000", "SameSite=Lax"]));
   });
 
@@ -422,4 +423,41 @@ describe("classic storage and consent", () => {
     expect(document.cookie).toBe("");
     expect(values(tagged)).toEqual([]);
   });
+});
+
+it.each([
+  { mode: undefined, marked: ["fresh"], plain: [] },
+  { mode: "all", marked: ["fresh"], plain: ["fresh"] },
+  { mode: "false", marked: [], plain: [] },
+])("applies mode $mode to existing forms and a batch of five new forms", async ({ mode, marked, plain }) => {
+  const tagged = form();
+  const untagged = form(false);
+  if (mode) configure({ autoAttach: mode });
+  // The side-effect entry must first load after the host has set its tags.
+  api = (await import("./index")).default;
+  expect(document.cookie).toBe("refref-refcode=fresh");
+  expect(values(tagged)).toEqual(marked);
+  expect(values(untagged)).toEqual(plain);
+  const late = Array.from({ length: 5 }, (_, i) => form(i % 2 === 0));
+  await Promise.resolve();
+  for (const [i, element] of late.entries()) {
+    const expected = i % 2 === 0 ? marked : plain;
+    expect(values(element)).toEqual(expected);
+    expect(element.querySelector("input")?.type).toBe(expected.length ? "hidden" : undefined);
+  }
+  api.attachTo(untagged);
+  expect(values(untagged)).toEqual(["fresh"]);
+  expect(values(tagged)).toEqual(marked);
+});
+
+it("keeps both forms empty when neither the URL nor storage supplies a code", async () => {
+  history.replaceState(null, "", page);
+  const tagged = form();
+  const plain = form(false);
+  const attribution = await load();
+  expect(window.RefRefAttribution).toBe(attribution);
+  expect(attribution.getCode()).toBeUndefined();
+  expect(values(tagged)).toEqual([]);
+  expect(values(plain)).toEqual([]);
+  expect(document.cookie).toBe("");
 });

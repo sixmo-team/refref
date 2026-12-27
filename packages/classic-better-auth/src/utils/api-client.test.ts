@@ -177,9 +177,11 @@ it("rejects a signup redirect without sending credentials to its target", async 
     res.end('{"eventId":"wrong"}');
   });
   const client = await receiver((_, res) => {
-    res.writeHead(302, { location: `${target}/other` }).end();
+    res.writeHead(302, { location: `${target}/other` }).end(sensitive);
   });
-  expect((await client.trackSignup(signup)).success).toBe(false);
+  const result = await client.trackSignup(signup);
+  expect(result.success).toBe(false);
+  expect(inspect(result)).not.toContain(sensitive);
   expect(received).toBe(0);
 });
 
@@ -197,12 +199,15 @@ it("checks the normalized code and both scope IDs on resolve", async () => {
 it("aborts a live resolve once, without retrying it", async () => {
   const controller = new AbortController();
   const paths: string[] = [];
+  let closed: Promise<unknown> | undefined;
   const client = await receiver((req, res) => {
     paths.push(req.url!);
+    closed = once(res, "close");
     res.writeHead(200).write("{");
     controller.abort();
   });
   expect((await client.resolveReferral(resolve, { signal: controller.signal })).success).toBe(false);
+  await closed;
   expect(paths).toEqual(["/tracking/v1/referrals/resolve"]);
 });
 
@@ -221,6 +226,7 @@ it("aborts a stalled signup response at the five-second SDK deadline", async () 
   expect(result.success).toBe(false);
   expect(elapsed).toBeGreaterThanOrEqual(4900);
   expect(elapsed).toBeLessThan(6500);
+  expect(inspect(result, { depth: null })).not.toContain("test-key");
   await closed;
   expect(paths).toEqual(["/tracking/v1/track/signup"]);
 }, 7000);
@@ -278,6 +284,9 @@ it("matches frozen amounts, basis, rule configs, recipients and unique IDs, incl
   response = { ...ack, rewards: [], rewardIds: [] };
   expect((await client.trackPurchase(order)).success).toBe(false);
   order.payload.referralSnapshot.commission = { basis: null, rules: [] };
-  response = { ...ack, duplicate: true, rewardIds: [], rewards: [] };
+  order.payload.orderId = "buyer-only";
+  order.payload.userId = "other-buyer";
+  expect((await client.trackPurchase(order)).success).toBe(false);
+  response = { ...ack, orderId: "buyer-only", customerExternalId: "other-buyer", duplicate: true, rewardIds: [], rewards: [] };
   expect(await client.trackPurchase(order)).toEqual({ success: true, data: response });
 });

@@ -14,10 +14,13 @@ test("journeyGuard: refuse foreign targets, stale schema and unavailable service
     for (const change of [
       { database: "postgres://foreign.invalid/production-test" }, { volume: crypto.randomUUID() },
       { migrations: "0".repeat(64) }, { migratorExit: 1 }, { fixtureVerified: false },
-      { workerEventId: null }, { healthy: false }, { demoRows: 1 },
+      { workerEventId: null }, { workerProcessed: false }, { healthy: false }, { demoRows: 1 },
     ]) expect(() => checkTarget("private", stand, { ...before, ...change })).toThrow();
     // Real Console HTML must not satisfy the JSON health contract, even at 200.
     await expect(health(stand, "api", stand.origins.app + "/")).rejects.toThrow();
+    await expect(health(stand, "app", stand.origins.auth + "/")).rejects.toThrow();
+    await expect(health(stand, "refer", stand.origins.api + "/health")).rejects.toThrow();
+    await expect(health(stand, "api", stand.origins.refer + "/health")).rejects.toThrow();
     await stand.journey("fault", { target: "assets" });
     try {
       await expect(requireJourney("private")).rejects.toThrow();

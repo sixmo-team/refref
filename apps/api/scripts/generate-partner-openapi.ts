@@ -55,7 +55,7 @@ export function classicDocument(profile: ClassicProfile) {
   const checkResult = json("HealthResponse", health);
   for (const [path, operationId] of [["/", "getRootHealth"], ["/health", "getHealth"]] as const) {
     paths[path] = { get: {
-      operationId, security: [],
+      operationId, tags: ["Health"], security: [],
       responses: {
         200: { description: "Healthy", content: checkResult },
         503: { description: "Database unavailable", content: checkResult },

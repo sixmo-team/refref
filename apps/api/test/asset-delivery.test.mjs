@@ -118,7 +118,7 @@ async function browserContracts(browser, { assets, api, partner, "classic-assets
   const posts = [];
   const blocked = [];
   const tokens = ["fixture-classic-jwt", "fixture-native-jwt", "fixture-refresh-jwt"];
-  let html;
+  let html, nativeInit;
   // A fulfilled navigation has no local peer. Chromium then blocks the
   // real loopback scripts as a public → local network transition.
   const shop = createServer((req, res) => {
@@ -146,6 +146,14 @@ async function browserContracts(browser, { assets, api, partner, "classic-assets
     if (req.method() === "GET" && ([assets, direct].includes(url.origin) ||
       (url.origin === partner && url.pathname.startsWith("/assets/")))) return route.continue();
     const classic = req.url() === `${partner}/tracking/v1/widget/init` || req.url() === `${directApi}/v1/widget/init`;
+    if (nativeInit && url.origin === api && ["/v1/widget/referrals", "/v1/widget/rewards"].includes(url.pathname)) {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization" };
+      if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      assert.equal(req.method(), "GET");
+      assert.equal(authorization, `Bearer ${tokens[1]}`);
+      return route.fulfill({ headers, json: { items: [], nextCursor: null,
+        summary: { referralCount: 0, rewardCount: 0, earned: [], latestRewardAt: null } } });
+    }
     if (!classic && ![`${api}/v1/widget/init`, `${api}/v1/capture`].includes(req.url())) {
       blocked.push("unapproved destination");
       return route.abort();
@@ -159,7 +167,8 @@ async function browserContracts(browser, { assets, api, partner, "classic-assets
       if (retryCapture) { retryCapture = false; return route.fulfill({ status: 429, headers: cors }); }
       return route.fulfill({ headers: cors, json: { handle: "hdl_phone", app: { androidRedirect: true, playPackageName: "test.refref" } } });
     }
-    if (!classic) return route.fulfill({ status: 401, headers: cors, json: {} });
+    if (!classic) return nativeInit ? route.fulfill({ headers: cors, json: nativeInit }) :
+      route.fulfill({ status: 401, headers: cors, json: {} });
     if (body.productId === "first") await delayed.promise;
     return route.fulfill({ headers: cors, json: { ...config, title: body.productId } });
   }
@@ -181,6 +190,10 @@ async function browserContracts(browser, { assets, api, partner, "classic-assets
       return queuedOpen && !window.RefRef.isOpen && window.RefRef.getConfig().title === "store";
     }, { apiUrl, token: tokens[0] }), true);
     assert.deepEqual(posts.splice(0), [{ url: `${apiUrl ?? directApi}/v1/widget/init`, authorization: `Bearer ${tokens[0]}`, body: { productId: "store", refcode: "fresh" } }]);
+    await page.evaluate(() => window.RefRef.open());
+    await page.getByRole("dialog").waitFor();
+    assert.equal(await page.getByRole("link", { name: "Powered by RefRef" }).count(), 0);
+    await page.evaluate(() => window.RefRef.close());
   }
   const pending = page.waitForRequest((r) => r.method() === "POST" && r.postDataJSON().productId === "first");
   const first = page.evaluate(() => window.RefRef.init({ productId: "first", participantId: "one" }));
@@ -210,6 +223,37 @@ async function browserContracts(browser, { assets, api, partner, "classic-assets
   assert.equal(new URL(page.url()).hash, "");
   assert.deepEqual(await page.evaluate(() => window.bridgeRequests), ["refref:token"]);
   assert.deepEqual(posts.splice(0), tokens.slice(1).map((token) => ({ url: `${api}/v1/widget/init`, authorization: `Bearer ${token}`, body: null })));
+
+  await page.goto(`${app}/fixture`);
+  await page.evaluate(() => window.RefRef.init({ token: "unused", demo: true }));
+  const defaults = await page.evaluate(() => window.RefRef.getConfig());
+  for (const history of [false, true]) for (const showBranding of [false, true]) {
+    const identity = { projectId: "store", participantId: "buyer", referralLinks: [] };
+    const shown = { programId: "friends", latestRewardAt: null, showBranding,
+      brand: { name: "Tea", logoUrl: null, logoDarkUrl: null, iconUrl: null, color: null },
+      widgetConfig: { ...defaults, showBadge: showBranding, referralLink: history ? "" : `${app}/invite` } };
+    nativeInit = history ? { ...identity, status: "not_enrolled", history: shown } :
+      { ...identity, ...shown, status: "enrolled", enrollmentId: "member", offer: { referrer: [], referee: [] },
+        referralLinks: [{ refCodeId: "one", refCode: "tea", url: shown.widgetConfig.referralLink }] };
+    for (const webView of [false, true]) {
+      if (webView) await page.goto(`${assets}/app/widget#token=${tokens[1]}`);
+      else {
+        await page.goto(`${app}/fixture`);
+        await page.evaluate(async token => { await window.RefRef.init({ token }); window.RefRef.open(); }, tokens[1]);
+      }
+      await page.getByText("Tea", { exact: true }).first().waitFor();
+      const badge = page.getByRole("link", { name: "Powered by RefRef" });
+      assert.equal(await badge.count(), Number(showBranding));
+      if (showBranding) {
+        assert.equal(await badge.getAttribute("href"), "https://refref.ai/?utm_source=widget&utm_medium=badge");
+        assert.equal(await badge.getAttribute("rel"), "noreferrer");
+        assert.equal(await badge.getAttribute("target"), webView ? null : "_blank");
+      }
+      assert.equal(await page.locator('link[rel=preconnect][href*="refref.ai"]').count(), 0);
+      assert.deepEqual(posts.splice(0), [{ url: `${api}/v1/widget/init`, authorization: `Bearer ${tokens[1]}`, body: null }]);
+    }
+  }
+  nativeInit = undefined;
 
   const mobile = await browser.newPage({ ...android, serviceWorkers: "block" });
   await mobile.route("**/*", intercept);
@@ -274,7 +318,7 @@ async function nativeRecipients(browser, { assets }, iphone) {
     foreign.push([req.method, req.url]);
     res.writeHead(204, { "Access-Control-Allow-Origin": "*" }).end();
   });
-  let base, status = 307, brand;
+  let base, status = 307, brand, showBranding = false;
   const merchant = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.url === "/landing") {
@@ -290,7 +334,7 @@ async function nativeRecipients(browser, { assets }, iphone) {
     captures.push({ body, referer: req.headers.referer, cookie: req.headers.cookie });
     if (status !== 200) return res.writeHead(status, { Location: `${destination}/redirect` }).end();
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-      handle: "hdl_ios", app: { iosInterstitial: true, appStoreId: "12345", showBranding: false, brand },
+      handle: "hdl_ios", app: { iosInterstitial: true, appStoreId: "12345", showBranding, brand },
     }));
   });
   const listen = async server => {
@@ -309,10 +353,14 @@ async function nativeRecipients(browser, { assets }, iphone) {
         await window.RefRefAttribution.capture();
         return new URL(location.href).search;
       });
-      base = "";
-      await page.goto(`${origin}/landing`);
-      assert.equal(await capture(), "?refref_handoff=handoff");
-      assert.deepEqual(captures, []);
+      page.on("request", req => {
+        if (![origin, assets].includes(new URL(req.url()).origin)) unexpected.push([req.method(), req.url()]);
+      });
+      for (base of ["", `${destination}/private`, "javascript:alert(1)"]) {
+        await page.goto(`${origin}/landing`);
+        assert.equal(await capture(), "?refref_handoff=handoff");
+        assert.deepEqual(captures, []);
+      }
       base = origin;
       await page.goto(`${origin}/landing`);
       await page.evaluate(() => { document.cookie = "merchant=private; Path=/"; });
@@ -352,6 +400,18 @@ async function nativeRecipients(browser, { assets }, iphone) {
       const remaining = await page.context().cookies(origin);
       assert.ok(!remaining.some(c => c.name === "refref_handle"));
       assert.ok(remaining.some(c => c.name === "merchant" && c.value === "private"));
+      brand = { name: "Tea" };
+      for (showBranding of [true, false]) {
+        assert.equal(await capture(), "");
+        await prompt.waitFor();
+        const badge = prompt.getByRole("link", { name: "Powered by RefRef" });
+        assert.equal(await badge.count(), Number(showBranding));
+        if (showBranding) {
+          assert.equal(await badge.getAttribute("href"), "https://refref.ai");
+          assert.match(await badge.getAttribute("rel"), /\bnoreferrer\b/);
+        }
+        await prompt.getByText("Continue on the website").click();
+      }
     } finally { await page.close(); }
     assert.deepEqual(unexpected, []);
     assert.deepEqual(foreign, []);

@@ -206,3 +206,25 @@ describe("openapiByOrigin", () => {
     }
   });
 });
+
+it.each([direct, partner])("public %s YAML exposes distinct live Health operations on a warm read", async host => {
+  await getSpec(host);
+  const start = performance.now();
+  const response = await getSpec(host);
+  expect(performance.now() - start).toBeLessThan(100);
+  expect(response.statusCode).toBe(200);
+  expect(response.headers["content-type"]).toMatch(/^text\/yaml/);
+  const spec = parse(response.body);
+  expect(spec).toMatchObject({ openapi: "3.1.0", info: {
+    title: host === direct ? "RefRef Classic API" : "RefRef Partner API", version: "0.1.0",
+  } });
+  for (const [path, operationId] of [["/", "getRootHealth"], ["/health", "getHealth"]] as const) {
+    const operation = spec.paths[path].get;
+    expect(operation).toMatchObject({ operationId, tags: ["Health"] });
+    for (const status of [200, 503]) {
+      const schema = operation.responses[status].content["application/json"].schema;
+      expect(schema).toEqual({ $ref: "#/components/schemas/HealthResponse" });
+      expect(spec.components.schemas.HealthResponse.required).toEqual(expect.arrayContaining(["service", "ok", "checks"]));
+    }
+  }
+});

@@ -334,3 +334,60 @@ test("formExtensions: parser-loaded UMD, real Chromium submission and last-momen
   }
   assert.deepEqual(unexpected, []);
 });
+
+test("reassigned merchant controls submit once; native leaves forms and classic storage alone", async (t) => {
+  const { chromium } = createRequire(join(root, "apps/api/package.json"))("playwright");
+  const browser = await chromium.launch({ executablePath: process.env.REFREF_BROWSER });
+  t.after(() => browser.close());
+  const classic = await readFile(join(source, "dist/classic/attribution-script.umd.js"));
+  const native = await readFile(join(source, "dist/attribution-script.umd.js"));
+  const received = [];
+  const origin = await listen(t, async (req, res) => {
+    if (req.url === "/classic.js" || req.url === "/native.js") {
+      return res.writeHead(200, { "content-type": "text/javascript" }).end(req.url === "/classic.js" ? classic : native);
+    }
+    if (req.method === "POST") {
+      received.push([req.url, [...new URLSearchParams(await body(req))]]);
+      return res.writeHead(204).end();
+    }
+    const script = req.url.startsWith("/classic?") ? "classic" : "native";
+    res.writeHead(200, { "content-type": "text/html", "set-cookie": "refref-refcode=old; Path=/" }).end(`<!doctype html>
+      <link rel="icon" href="data:,"><script src="/${script}.js" data-api-url="${origin}"></script>
+      <form data-refref method="post" id="a" action="/a"><input name="elements" disabled>
+        <input name="getAttribute" disabled><input name="append" disabled>
+        <input name="hasAttribute" disabled><input name="querySelectorAll" disabled><input name="closest" disabled></form>
+      <form data-refref method="post" id="b" action="/b"></form>
+      <input type="hidden" form="a" name="refcode" value="merchant">`);
+  });
+  for (const profile of ["native", "classic"]) {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    await page.goto(`${origin}/${profile}?refcode=fresh`);
+    const [cookie] = await page.context().cookies();
+    const isClassic = profile === "classic";
+    assert.equal(cookie.name, "refref-refcode");
+    assert.equal(cookie.value, isClassic ? "fresh" : "old");
+    if (isClassic) assert.ok(cookie.expires > Date.now() / 1000 + 89 * 86400);
+    else assert.equal(cookie.expires, -1);
+    async function submit(id, expected) {
+      const response = page.waitForResponse(`${origin}/${id}`);
+      await page.evaluate(name => document.getElementById(name).submit(), id);
+      await response;
+      assert.deepEqual(received.splice(0), [[`/${id}`, expected ? [["refcode", expected]] : []]]);
+    }
+    await page.evaluate(() => document.querySelector("input[form]").setAttribute("form", "b"));
+    await submit("a", isClassic ? "fresh" : undefined);
+    await submit("b", isClassic ? "fresh" : "merchant");
+    if (isClassic) {
+      await page.evaluate(() => {
+        window.RefRefAttribution.stopObserver();
+        document.body.insertAdjacentHTML("beforeend", '<form data-refref method="post" id="late" action="/late"></form>');
+      });
+      await submit("late", undefined);
+      await page.evaluate(() => window.RefRefAttribution.attachTo(document.getElementById("late")));
+      await submit("late", "fresh");
+      await page.evaluate(() => window.RefRefAttribution.setConsent(false));
+      await submit("b", "merchant");
+    }
+    await page.close();
+  }
+});
