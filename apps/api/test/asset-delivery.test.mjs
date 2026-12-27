@@ -113,12 +113,22 @@ async function checkBundles(t, stand) {
   assert.ok(page.headers.get("content-security-policy").includes(`connect-src ${stand.origins.api}`));
 }
 
-async function browserContracts(browser, { assets, api, app, partner, "classic-assets": direct, "classic-api": directApi }, android) {
+async function browserContracts(browser, { assets, api, partner, "classic-assets": direct, "classic-api": directApi }, android) {
   const ctx = await browser.newContext({ serviceWorkers: "block" });
   const posts = [];
   const blocked = [];
   const tokens = ["fixture-classic-jwt", "fixture-native-jwt", "fixture-refresh-jwt"];
   let html;
+  // A fulfilled navigation has no local peer. Chromium then blocks the
+  // real loopback scripts as a public → local network transition.
+  const shop = createServer((req, res) => {
+    if (req.method !== "GET" || req.url.split("?")[0] !== "/fixture") return res.writeHead(404).end();
+    res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" }).end(html);
+  });
+  ctx.once("close", () => shop.close());
+  shop.listen(0, "127.0.0.1");
+  await once(shop, "listening");
+  const app = `http://127.0.0.1:${shop.address().port}`;
   const play = Promise.withResolvers();
   let retryCapture = true;
   const delayed = Promise.withResolvers();
@@ -128,7 +138,7 @@ async function browserContracts(browser, { assets, api, app, partner, "classic-a
     const { authorization, ...headers } = await req.allHeaders();
     const publicFields = JSON.stringify([url.origin, url.pathname, url.search, headers, req.postData()]);
     if (tokens.some((token) => publicFields.includes(token))) blocked.push("token outside Authorization");
-    if (url.origin === app && url.pathname === "/fixture") return route.fulfill({ contentType: "text/html", body: html });
+    if (url.origin === app && url.pathname === "/fixture") return route.continue();
     if (url.origin === "https://play.google.com") {
       play.resolve(url);
       return route.abort();
