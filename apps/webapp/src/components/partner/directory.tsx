@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useColumnVisibility } from "@refref/ui/hooks/use-column-visibility";
+import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import type { ConsoleOperation, ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps/v1";
@@ -64,16 +66,45 @@ export function DirectoryNav({ search, change, single = false }: Pick<DirectoryP
   </nav>;
 }
 
+// Drop the mounted rows, outstanding reads and private search terms together.
+// A refused request can only be retried from a fresh, empty form.
+const AccessFailure = createContext<((error: ConsoleError) => void) | null>(null);
+export function DirectoryAccess({ children }: { children: ReactNode }) {
+  const role = useIsWorkspaceAdmin();
+  const [failure, setFailure] = useState<ConsoleError>();
+  if (failure) return <div role="alert" className="space-x-2">
+    <span>{failure.message}</span>
+    <Button size="sm" variant="outline" onClick={() => setFailure(undefined)}>{tr("Повторить", "Retry")}</Button>
+  </div>;
+  if (role === undefined) return <p role="status">{tr("Проверяем доступ…", "Checking access…")}</p>;
+  return <AccessFailure.Provider key={String(role)} value={setFailure}>{children}</AccessFailure.Provider>;
+}
+
 type QueryState = { error: Error | null; isPending: boolean; refetch: () => Promise<unknown> };
 export function ReadState({ query }: { query: QueryState }) {
+  const denied = useContext(AccessFailure);
+  useEffect(() => {
+    if (query.error instanceof ConsoleError && [401, 403].includes(query.error.status)) denied?.(query.error);
+  }, [denied, query.error]);
   if (query.error) return <div role="alert" className="space-x-2 text-sm">
     <span>{query.error.message}</span><Button variant="outline" size="sm" onClick={() => void query.refetch()}>{tr("Повторить", "Retry")}</Button>
   </div>;
   return query.isPending ? <p role="status">{tr("Загрузка…", "Loading…")}</p> : null;
 }
 
-export function useDirectory<T extends string>({ search, change }: DirectoryProps, sorts: readonly T[], fields: Record<string, string>) {
+export function useDirectory<T extends string>(
+  { search, change }: DirectoryProps, sorts: readonly T[], fields: Record<string, string>,
+  table: string, columns: [label: string, ...associatedFields: string[]][],
+) {
   const [privateFields, setPrivate] = useState<Record<string, string>>({});
+  const visibility = useColumnVisibility(`directory.${table}`);
+  const apply = useRef<HTMLButtonElement>(null);
+  const hidden = new Set<string>();
+  const headers = columns.map(([label, ...keys], index) => {
+    if (!index || visibility.columnVisibility[index] !== false) return label;
+    for (const key of keys) hidden.add(key);
+    return null;
+  });
   const { page = 1, size = 10, direction = "desc", filters = {} } = search;
   const sort = sorts.find(field => field === search.order) ?? sorts[0]!;
   const criteria: Record<string, string> = {};
@@ -82,8 +113,32 @@ export function useDirectory<T extends string>({ search, change }: DirectoryProp
     if (value) criteria[key] = value;
   }
   const reset = (next: DirectorySearch) => change({ ...search, detail: undefined, page: 1, ...next });
+  function remove(key: string) {
+    const next = { ...(publicFields[key] ? filters : privateFields) };
+    delete next[key];
+    if (publicFields[key]) reset({ filters: Object.keys(next).length ? next : undefined });
+    else { setPrivate(next); reset({}); }
+    apply.current?.focus();
+  }
   const controls = <div className="space-y-3 text-sm">
-    <form className="flex flex-wrap items-end gap-2" key={JSON.stringify(criteria)} autoComplete="off" onSubmit={event => {
+    <details className="w-fit max-w-full" onKeyDown={event => {
+      if (event.key !== "Escape") return;
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector("summary")?.focus();
+    }}>
+      <summary className="cursor-pointer font-medium">{tr("Столбцы", "Columns")}</summary>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        {columns.map(([label], index) => index > 0 && <label key={label} className="flex items-center gap-1">
+          <input type="checkbox" aria-label={label} checked={headers[index] !== null}
+            onChange={event => visibility.onColumnVisibilityChange({ ...visibility.columnVisibility, [index]: event.target.checked })} />
+          {label}
+        </label>)}
+        <Button type="button" size="sm" variant="outline" disabled={visibility.isDefault} onClick={visibility.reset}>
+          {tr("Сбросить столбцы", "Reset columns")}
+        </Button>
+      </div>
+    </details>
+    <form className="flex flex-wrap items-end gap-2" autoComplete="off" onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       const local: Record<string, string> = {}, shared: Record<string, string> = {};
@@ -95,20 +150,29 @@ export function useDirectory<T extends string>({ search, change }: DirectoryProp
       setPrivate(local);
       reset({ filters: shared });
     }}>
-      {Object.entries(fields).map(([field, label]) => <label key={field} className="min-w-36 flex-1">{label}
+      {Object.entries(fields).map(([field, label]) => <label key={`${field}:${criteria[field] ?? ""}`}
+        hidden={hidden.has(field)} className="min-w-36 flex-1">{label}
         {field === "kind" ? <select name={field} className={inputStyle} defaultValue={criteria[field] ?? ""}>
           <option value="">{tr("Все", "Any")}</option><option value="individual">{tr("Человек", "Individual")}</option>
           <option value="group">{tr("Группа", "Group")}</option>
         </select> : <input name={field} type={field === "createdAt" ? "date" : "search"} className={inputStyle}
           maxLength={field.endsWith("Id") ? 512 : 500} defaultValue={criteria[field] ?? ""} />}
       </label>)}
-      <Button size="sm" type="submit">{tr("Применить фильтры", "Apply filters")}</Button>
+      <Button size="sm" type="submit" ref={apply}>{tr("Применить фильтры", "Apply filters")}</Button>
       <Button size="sm" type="button" variant="outline" onClick={event => {
         event.currentTarget.form?.reset(); setPrivate({}); reset({ filters: undefined });
       }}>{tr("Очистить", "Clear")}</Button>
     </form>
     <div className="flex flex-wrap items-end gap-2">
-      <label>{tr("Сортировать", "Sort by")}<select className={inputStyle} value={sort} onChange={event => reset({ order: event.target.value })}>
+      {Object.entries(criteria).map(([key, value]) => <button type="button" key={key}
+        aria-label={`${tr("Снять фильтр", "Remove filter")}: ${fields[key]}`}
+        className="max-w-full rounded-md border bg-muted px-2 py-1 text-left [overflow-wrap:anywhere]"
+        onClick={() => remove(key)} onKeyDown={event => {
+          if (event.target !== event.currentTarget || (event.key !== "Delete" && event.key !== "Backspace")) return;
+          event.preventDefault();
+          remove(key);
+        }}>{fields[key]}: {value} ×</button>)}
+      <label>{tr("Сортировать", "Sort by")}<select aria-label={tr("Сортировать", "Sort by")} className={inputStyle} value={sort} onChange={event => reset({ order: event.target.value })}>
         {sorts.map(field => <option key={field} value={field}>{fields[field] ?? ({
           createdAt: tr("Дата создания", "Created"), disbursedAt: tr("Дата выдачи", "Disbursed"),
           amount: tr("Сумма", "Amount"), type: "Event type", processingState: "Processing state", sourceEventId: "Source event ID",
@@ -117,12 +181,14 @@ export function useDirectory<T extends string>({ search, change }: DirectoryProp
       <button className="h-8 underline underline-offset-4" onClick={() => reset({ direction: direction === "asc" ? "desc" : "asc" })}>
         {direction === "asc" ? tr("По возрастанию", "Ascending") : tr("По убыванию", "Descending")}
       </button>
+      <Button type="button" size="sm" variant="outline" disabled={!search.order && !search.direction}
+        onClick={() => reset({ order: undefined, direction: undefined })}>{tr("Сбросить сортировку", "Reset sort")}</Button>
       <label className="ml-auto">{tr("На странице", "Per page")}<select className={inputStyle} value={size} onChange={event => reset({ size: Number(event.target.value) })}>
         {sizes.map(n => <option key={n}>{n}</option>)}
       </select></label>
     </div>
   </div>;
-  return { input: { ...criteria, page, pageSize: size, sort, direction }, controls,
+  return { input: { ...criteria, page, pageSize: size, sort, direction }, controls, columns: headers,
     detail: (id?: string) => change({ ...search, detail: id }),
     pager(total: number) {
       const last = Math.max(1, Math.ceil(total / size));
@@ -144,7 +210,7 @@ export function useDirectory<T extends string>({ search, change }: DirectoryProp
 }
 
 export function DirectoryTable<T extends { id: string }>({ query, columns, cells, pager }: {
-  query: QueryState & { data?: { total: number; rows: T[] } }; columns: string[];
+  query: QueryState & { data?: { total: number; rows: T[] } }; columns: (string | null)[];
   cells: (row: T) => ReactNode[]; pager: (total: number) => ReactNode;
 }) {
   if (query.error || !query.data) return <ReadState query={query} />;
@@ -152,9 +218,9 @@ export function DirectoryTable<T extends { id: string }>({ query, columns, cells
     {!query.data.rows.length ? <p role="status">{tr("Нет записей. Измените фильтры или страницу.", "No records. Change the filters or page.")}</p> :
       <div className="overflow-x-auto rounded-lg border">
         <table className="w-full text-left text-[13px] tabular-nums">
-          <thead className="bg-muted/50"><tr>{columns.map(label => <th key={label} scope="col" className="px-3 py-2 font-medium whitespace-nowrap">{label}</th>)}</tr></thead>
+          <thead className="bg-muted/50"><tr>{columns.map(label => label && <th key={label} scope="col" className="px-3 py-2 font-medium whitespace-nowrap">{label}</th>)}</tr></thead>
           <tbody>{query.data.rows.map(row => <tr key={row.id} className="border-t align-top hover:bg-muted/30">
-            {cells(row).map((value, i) => <td key={columns[i]} className="min-w-24 px-3 py-2 [overflow-wrap:anywhere]">{value ?? "—"}</td>)}
+            {cells(row).map((value, i) => columns[i] && <td key={columns[i]} className="min-w-24 px-3 py-2 [overflow-wrap:anywhere]">{value ?? "—"}</td>)}
           </tr>)}</tbody>
         </table>
       </div>}

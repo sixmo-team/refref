@@ -96,3 +96,16 @@ describe("calendarPeriod", () => {
     expect(bucketIndex(buckets, local(30, 16))).toBe(-1);
   });
 });
+
+it("compares complete signups, never compares an absent period and ranks in the chart currency", () => {
+  const totals = { signups: 1, purchases: 100, revenue: [], rewards: [], rewardCount: 0 };
+  const current = { ...totals, signups: 2, series: [{ ...totals, index: 4 }, { ...totals, index: 5 }] };
+  expect(metric("signups", 7, current, { ...totals, series: [{ ...totals, index: 3 }] })).toMatchObject({
+    count: 2, previousCount: 1, change: 1, series: [0, 0, 0, 0, 1, 1, 0], previousSeries: [0, 0, 0, 1, 0, 0, 0],
+  });
+  expect(metric("purchases", 7, current, undefined).change).toBeUndefined();
+  const usd = { currency: "USD", exponent: 2, amount: 80000n };
+  const jpy = { currency: "JPY", exponent: 0, amount: 100000n };
+  expect(sortReferrers([{ id: "yen", signups: 3, revenue: [jpy] }, { id: "usd", signups: 1, revenue: [usd] }], usd)
+    .map(row => row.id)).toEqual(["usd", "yen"]);
+});

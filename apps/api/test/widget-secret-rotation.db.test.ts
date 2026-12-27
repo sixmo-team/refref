@@ -141,3 +141,9 @@ describe("Widget authentication lookup on PostgreSQL", () => {
     }
   });
 });
+
+  await db.update(schema.program).set({ config: { schemaVersion: 1, widgetConfig: defaultWidgetConfig,
+    brandConfig: {} } }).where(eq(schema.program.id, programId));
+  expect(await init()).toMatchObject({ status: "enrolled", referralLinks: [{ refCode, url: null }],
+    widgetConfig: { referralLink: "", referralCode: refCode } });
+  await save(true);

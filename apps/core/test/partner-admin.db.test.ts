@@ -1,4 +1,7 @@
 import { partnerSchema as p, schema } from "@refref/coredb";
+import { Database } from "@refref/coredb/effect";
+import { resolveReferralCode } from "@refref/referral";
+import { Effect } from "effect";
 import { type ConsoleOperation, consoleContracts } from "@refref/api-contracts/apps/v1";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -136,9 +139,12 @@ it("assisted enrollment: a fresh verified person gets exactly one individual; an
     ownerUserId, programId, externalOwnershipVerified: true, evidence: "verified case 2",
   });
   expect((await enroll(actor)).statusCode).toBe(403);
-  await app.db.insert(schema.participant).values({ id: "collision", projectId, kind: "individual",
+  await app.db.insert(schema.participant).values({ id: "collision", projectId, kind: "individual", name: "Original customer",
     externalId: another, provenance: { principal: "system:seed", operation: "historical" } });
   expect((await enroll(another)).statusCode).toBe(409);
+  expect(await app.db.select().from(schema.participant).where(eq(schema.participant.id, "collision")))
+    .toMatchObject([{ name: "Original customer", externalId: another }]);
+  expect(await app.db.select().from(p.owner).where(eq(p.owner.participantId, "collision"))).toEqual([]);
   const [a, b] = await Promise.all([enroll(person), enroll(person)]);
   expect([a.statusCode, b.statusCode]).toEqual([200,200]);
   expect(a.json()).toEqual(b.json());
@@ -147,3 +153,188 @@ it("assisted enrollment: a fresh verified person gets exactly one individual; an
   ]);
   expect(await app.db.select().from(p.acceptance).where(eq(p.acceptance.programId, programId))).toEqual([]);
 });
+
+async function independent(name: string) {
+  const payload = { name, email: `${name}@partner-admin.test`, password: "synthetic-test-password",
+    callbackURL: `${origin}/participant-portal/join/readers` };
+  const signed = await signUpVerified(app, { headers: { origin }, payload });
+  expect(signed.statusCode).toBe(200);
+  const cookie = signed.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+  return { origin, cookie, "x-refref-user": signed.json<{ user: { id: string } }>().user.id };
+}
+
+it("rejects foreign operators, invalid owners and crossed scopes without creating evidence, customers or codes", async () => {
+  const { projectId } = world.p1;
+  const programId = "enrollment-control";
+  await publishFixture(app.db, projectId, programId, actor);
+  const applicant = await independent("applicant"), outsider = await independent("outsider");
+  await app.db.insert(schema.workspaceMember).values({ workspaceId: world.workspaceB, role: "owner", userId: outsider["x-refref-user"] });
+  await app.db.insert(schema.user).values(["unverified", "service"].map(id => ({
+    id, name: id, email: `${id}@partner-admin.test`, emailVerified: id === "service",
+  })));
+  await app.db.insert(p.accountState).values({ userId: "service", service: true });
+  const input = { ownerUserId: applicant["x-refref-user"], programId, evidence: "signed contract", externalOwnershipVerified: true };
+  const operation = "partner.enrollReferrer";
+  const customers = await app.db.select().from(schema.participant).where(eq(schema.participant.projectId, projectId)).orderBy(schema.participant.id);
+  expect((await send(member, operation, projectId, input)).statusCode).toBe(403);
+  for (const headers of [applicant, outsider]) {
+    const scope = { projectId, workspaceId: world.workspaceA };
+    expect((await app.inject({ ...consoleRequest(operation, scope, input), headers })).statusCode).toBe(404);
+    expect((await app.inject({ ...consoleRequest("partner.selfService", scope, { programId, enabled: false }), headers })).statusCode).toBe(404);
+  }
+  for (const ownerUserId of ["unverified", "service", "missing"])
+    expect((await send(owner, operation, projectId, { ...input, ownerUserId })).statusCode).toBe(403);
+  expect((await send(owner, operation, world.p3.projectId, input)).statusCode).toBe(404);
+  for (const foreign of [world.p2.programId, "missing-program"])
+    expect((await send(owner, operation, projectId, { ...input, programId: foreign })).statusCode).toBe(404);
+  expect(await app.db.select().from(schema.participant).where(eq(schema.participant.projectId, projectId)).orderBy(schema.participant.id)).toEqual(customers);
+  expect(await app.db.select().from(p.owner).where(eq(p.owner.projectId, projectId))).toEqual([]);
+  expect(await app.db.select().from(p.code).where(eq(p.code.projectId, projectId))).toEqual([]);
+  expect(await app.db.select().from(p.program).where(eq(p.program.id, programId))).toMatchObject([{ selfService: true }]);
+  const program = `/apps/v1/partner/programs/${programId}`;
+  const [admin, personal] = await Promise.all([
+    send(owner, operation, projectId, input),
+    app.inject({ method: "POST", url: `${program}/join`, headers: applicant,
+      payload: { termsId: `${programId}-terms`, code: "shared10", acceptRules: true } }),
+  ]);
+  expect(personal.statusCode).toBe(200);
+  const owners = await app.db.select().from(p.owner).where(eq(p.owner.projectId, projectId));
+  expect(owners).toMatchObject([{ userId: input.ownerUserId }]);
+  const participantId = owners[0]!.participantId;
+  expect(await app.db.select().from(p.code).where(eq(p.code.projectId, projectId)))
+    .toMatchObject([{ id: personal.json().codeId, participantId }]);
+  expect(await app.db.select().from(p.acceptance).where(eq(p.acceptance.projectId, projectId)))
+    .toMatchObject([{ userId: input.ownerUserId, participantId, termsId: `${programId}-terms` }]);
+  if (owners[0]!.verifiedBy === actor) {
+    expect(admin.statusCode).toBe(200);
+    expect(admin.json()).toMatchObject({ participantId, codeId: personal.json().codeId });
+  } else {
+    expect(owners[0]).toMatchObject({ verifiedBy: input.ownerUserId, evidence: null });
+    expect(admin.statusCode).toBe(409);
+  }
+  for (const code of ["Ab3", "Z".repeat(32)]) {
+    const payload = { code };
+    const made = await app.inject({ method: "POST", url: `${program}/codes`, headers: applicant, payload });
+    expect(made.json()).toMatchObject({ code: code.toLowerCase(), isActive: true });
+    const check = await app.inject({ method: "POST", url: `${program}/code-availability`, headers: applicant, payload });
+    expect(check.json()).toEqual({ code: code.toLowerCase(), available: false });
+  }
+});
+
+it("rechecks the administrator on each read, closure and publication despite a valid session cookie", async () => {
+  const { sandboxProjectId: projectId, programId } = world.p1;
+  expect((await send(second, "partner.get", projectId, { programId })).statusCode).toBe(200);
+  const before = await settings(world.p1);
+  const publish = { programId, termsFingerprint: before.fingerprint, expectedTermsId: before.termsId,
+    body: "Updated administrator agreement. ".repeat(10), confirmReviewedRules: true };
+  const selected = eq(p.program.id, programId);
+  const initial = await app.db.select().from(p.program).where(selected);
+  const terms = await app.db.select().from(p.terms).where(eq(p.terms.programId, programId)).orderBy(p.terms.id);
+  await app.db.insert(p.accountState).values({ userId: another, banned: true });
+  try {
+    for (const state of ["banned", "service", "unverified"]) {
+      await app.db.update(p.accountState).set({ banned: state === "banned", service: state === "service" })
+        .where(eq(p.accountState.userId, another));
+      if (state === "unverified") await app.db.update(schema.user).set({ emailVerified: false }).where(eq(schema.user.id, another));
+      expect((await send(second, "partner.selfService", projectId, { programId, enabled: false })).statusCode).toBe(403);
+      expect((await send(second, "partner.get", projectId, { programId })).statusCode).toBe(403);
+      expect((await send(second, "partner.publish", projectId, publish)).statusCode).toBe(403);
+      expect(await app.db.select().from(p.program).where(selected)).toEqual(initial);
+      expect(await app.db.select().from(p.terms).where(eq(p.terms.programId, programId)).orderBy(p.terms.id)).toEqual(terms);
+    }
+  } finally {
+    await app.db.update(schema.user).set({ emailVerified: true }).where(eq(schema.user.id, another));
+    await app.db.delete(p.accountState).where(eq(p.accountState.userId, another));
+  }
+});
+
+it("assisted enrollment and personal acceptance preserve one owner and the complete reviewed commission stack", async () => {
+  const { projectId, workspaceId } = world.p2;
+  const headers = await independent("referrer");
+  expect((await app.inject({ url: "/apps/v1/partner/memberships", headers })).json()).toEqual([]);
+  const ownerUserId = headers["x-refref-user"];
+  const proof = { ownerUserId, externalOwnershipVerified: true, evidence: "signed proof" };
+  const root = "/apps/v1/partner";
+  await app.db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  const merchant = async (op: ConsoleOperation, input: Record<string, unknown>) => {
+    const response = await send(owner, op, projectId, input);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json();
+  };
+  const shell = await merchant("partner.create", { templateId: "single-sided", name: "Store" });
+  const { programId } = shell;
+  const extra = await merchant("partner.ruleCreate", { programId, revision: shell.revision, name: "Extra",
+    type: "bonus", priority: 2, isActive: true, config: { schemaVersion: 1, trigger: { event: "purchase" },
+      participantType: "referrer", reward: { type: "cash", unit: "fixed", amount: 0.25, currency: "USD" } } });
+  const basis = "payable_amount", currency = "USD";
+  await merchant("partner.configure", { programId, revision: extra.revision, serverTracking: true, basis, currency,
+    cash: { valueType: "fixed", value: 1, currency }, stackIds: [extra.id] });
+  const draft = await merchant("partner.get", { programId });
+  await merchant("partner.approve", { programId, revision: draft.revision, version: draft.version, basis, currency,
+    reviewedPeriod: draft.period, termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint,
+    calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true });
+  expect((await send(owner, "partner.selfService", projectId, { programId, enabled: true })).statusCode).toBe(409);
+  const settings = await merchant("partner.settings", { programId });
+  const commission = settings.economics.commission;
+  expect(commission).toMatchObject({ basis, rules: [
+    { priority: 100, config: { reward: { amount: 1 } } },
+    { priority: 2, ruleId: extra.id, config: { reward: { amount: 0.25 } } },
+  ] });
+  const publication = { programId, termsFingerprint: settings.fingerprint, expectedTermsId: null,
+    body: "Both displayed commissions apply. ".repeat(10), confirmReviewedRules: true };
+  await app.db.update(p.rule).set({ priority: 3 }).where(eq(p.rule.id, extra.id));
+  expect((await send(owner, "partner.publish", projectId, publication)).statusCode).toBe(409);
+  expect(await app.db.select().from(p.terms).where(eq(p.terms.programId, programId))).toEqual([]);
+  await app.db.update(p.rule).set({ priority: 2 }).where(eq(p.rule.id, extra.id));
+  const { termsId } = await merchant("partner.publish", publication);
+  const enroll = { programId, ...proof };
+  const [first, retry] = await Promise.all([merchant("partner.enrollReferrer", enroll), merchant("partner.enrollReferrer", enroll)]);
+  expect(retry).toEqual(first);
+  const { codeId, code, participantId } = first;
+  expect(await app.db.select().from(schema.participant).where(eq(schema.participant.externalId, ownerUserId)))
+    .toMatchObject([{ id: participantId, projectId, name: null, email: null, kind: "individual" }]);
+  expect(await app.db.select().from(p.owner).where(eq(p.owner.userId, ownerUserId)))
+    .toMatchObject([{ projectId, participantId, verifiedBy: actor, evidence: proof.evidence }]);
+  expect(await app.db.select().from(schema.workspaceMember).where(eq(schema.workspaceMember.userId, ownerUserId))).toEqual([]);
+  expect(await app.db.select().from(p.acceptance).where(eq(p.acceptance.userId, ownerUserId))).toEqual([]);
+  expect(await merchant("partner.verifyOwnership", { ...proof, participantId })).toEqual({ participantId, verified: true });
+  expect((await send(owner, "partner.enrollReferrer", projectId, { ...enroll, evidence: "replacement" })).statusCode).toBe(409);
+  expect((await send(owner, "partner.verifyOwnership", projectId, { ...proof, participantId, ownerUserId: another })).statusCode).toBe(409);
+  const project = `${root}/projects/${projectId}`;
+  expect((await app.inject({ url: `${root}/memberships`, headers })).json()).toMatchObject([{ projectId }]);
+  const summary = await app.inject({ url: `${project}/summary`, headers });
+  expect(summary.json()).toMatchObject({ projectId, programs: [{ programId, programName: "Store", status: "active",
+    codes: [{ codeId, code, isActive: true }], acceptances: [] }] });
+  expect((await app.inject({ url: `${project}/summary`, headers: { ...headers, "x-refref-user": actor } })).statusCode).toBe(403);
+  expect((await app.inject({ url: `${root}/projects/${world.p1.projectId}/wallet`, headers })).statusCode).toBe(404);
+  const wallet = (await app.inject({ url: `${project}/wallet?editRecipient=true`, headers })).json();
+  expect(wallet.recipient).toBeNull();
+  expect(wallet.balances.length).toBeGreaterThan(0);
+  for (const balance of wallet.balances) expect(balance.availableMinor).toBe("0");
+  const resolve = () => Effect.runPromise(resolveReferralCode({ id: "checkout", issuedBy: actor,
+    grant: { projectId, programId, workspaceId, environment: "live", actions: ["resolve"] } },
+    { productId: projectId, programId, code, customerExternalId: "next-buyer" }).pipe(Effect.provideService(Database, app.db)));
+  expect(await resolve()).toMatchObject({ codeId, referrerParticipantId: participantId, commission });
+  await merchant("partner.selfService", { programId, enabled: true });
+  await expect(resolve()).rejects.toThrow("Current acceptance required");
+  const program = `${root}/programs/${programId}`;
+  const displayed = await app.inject({ headers, url: `${program}/participation` });
+  expect(displayed.json()).toMatchObject({ state: "join", rules: { termsId, economics: { commission } } });
+  const consent = await app.inject({ method: "POST", headers, url: `${program}/join`, payload: { termsId, acceptRules: true, code } });
+  expect(consent.json()).toMatchObject({ codeId, code, isActive: true });
+  expect((await resolve()).commission).toEqual(commission);
+  expect(await app.db.select().from(p.acceptance).where(eq(p.acceptance.userId, ownerUserId)))
+    .toMatchObject([{ participantId, termsId, programId }]);
+  const secondId = "other-contract";
+  await app.db.insert(p.program).values({ id: secondId, projectId, name: "Winter", templateId: "double-sided", mode: "classic", status: "active" });
+  const other = { ...proof, programId: secondId };
+  const assigned = await merchant("partner.enrollReferrer", other);
+  expect(assigned.participantId).toBe(participantId);
+  expect(assigned.codeId).not.toBe(codeId);
+  await merchant("partner.setCodeActive", { codeId: assigned.codeId, isActive: false });
+  expect(await merchant("partner.enrollReferrer", other)).toEqual({ ...assigned, isActive: false });
+  expect((await app.inject({ url: `${project}/summary`, headers })).json().programs).toMatchObject([
+    { programId, codes: [{ codeId, isActive: true }] },
+    { programId: secondId, codes: [{ codeId: assigned.codeId, isActive: false }] },
+  ]);
+}, 60_000);

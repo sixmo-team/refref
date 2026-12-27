@@ -9,13 +9,13 @@ import { formatPartnerDate, tr } from "../../lib/partner-language";
 import { nonCashLabel, type RewardRow } from "../../lib/reward-rows";
 import { VoidRewards } from "../rewards/reward-actions";
 import { Calculation } from "../rewards/reward-calculation";
-import { DirectoryNav, DirectoryTable, linkStyle, partnerMoney, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
+import { DirectoryAccess, DirectoryNav, DirectoryTable, linkStyle, partnerMoney, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
 
 export function RewardsDirectory(props: DirectoryProps) {
   return <section className="flex-1 space-y-4 overflow-auto p-5 text-sm [overflow-wrap:anywhere]">
     <h1 className="text-xl font-semibold">{tr("Награды", "Rewards")}</h1>
     <DirectoryNav {...props} />
-    {props.search.directory === "partner" ? <PartnerRewards {...props} /> : <CoreRewards {...props} />}
+    <DirectoryAccess>{props.search.directory === "partner" ? <PartnerRewards {...props} /> : <CoreRewards {...props} />}</DirectoryAccess>
   </section>;
 }
 
@@ -23,7 +23,9 @@ function CoreRewards(props: DirectoryProps) {
   const { projectId, search, userId } = props;
   const workspaceId = useUrlWorkspaceId();
   const view = useDirectory(props, ["createdAt", "benefitKind", "amount", "currency", "fulfillmentStatus"] as const,
-    { benefitKind: "Benefit kind", fulfillmentStatus: "Fulfillment status", currency: "Currency", programId: "Program ID" });
+    { benefitKind: "Benefit kind", fulfillmentStatus: "Fulfillment status", currency: "Currency", programId: "Program ID" },
+    "rewards", [["Reward"], ["Program", "programId"], ["Beneficiary"], ["Benefit", "benefitKind"], ["Earned"], ["Net"],
+      ["Delivery", "fulfillmentStatus"], ["Created"]]);
   const rows = useConsoleQuery("rewards.directory", view.input, projectId, { expectedUserId: userId });
   const detail = useConsoleQuery("rewards.getById", { id: search.detail ?? "" }, projectId,
     { enabled: !!search.detail, expectedUserId: userId });
@@ -34,7 +36,7 @@ function CoreRewards(props: DirectoryProps) {
       <ReadState query={detail} />
       {detail.data && !detail.error && <CoreReward key={detail.data.id} projectId={projectId} reward={detail.data} />}
     </div>}
-    <DirectoryTable query={rows} pager={view.pager} columns={["Reward", "Program", "Beneficiary", "Benefit", "Earned", "Net", "Delivery", "Created"]}
+    <DirectoryTable query={rows} pager={view.pager} columns={view.columns}
       cells={row => [<button className={linkStyle} onClick={() => view.detail(row.id)}>{row.id}</button>,
         <Link className={linkStyle} to={projectHref(workspaceId, projectId, `programs/${encodeURIComponent(row.programId)}`)}>{row.programId}</Link>,
         <Link className={linkStyle} to="/$workspaceId/$projectId/participants/$id" params={{ workspaceId, projectId, id: row.beneficiaryParticipantId }}>{row.beneficiaryParticipantId}</Link>,
@@ -68,7 +70,10 @@ function PartnerRewards(props: DirectoryProps) {
   const view = useDirectory(props, ["createdAt", "rewardType", "amount", "currency", "status", "disbursedAt"] as const, {
     rewardType: tr("Тип награды", "Reward type"), status: tr("Статус", "Status"), currency: tr("Валюта", "Currency"),
     programId: "Program ID", participantId: "Participant ID", eventId: "Event ID",
-  });
+  }, "partner.rewards", [[tr("Награда", "Reward")], [tr("Программа", "Program"), "programId"],
+    [tr("Получатель", "Recipient"), "participantId"], [tr("Правило", "Rule")], [tr("Событие", "Event"), "eventId"],
+    [tr("Начислено", "Original")], [tr("Поправка", "Adjustment")], [tr("Итого", "Net")],
+    [tr("Статус", "Status"), "status"], [tr("Создано", "Created")], [tr("Выдано", "Disbursed")]]);
   const group = search.filters?.group;
   const rows = useConsoleQuery("partner.rewards", { ...view.input, group: group === "exact" || group === "noCurrency" ? group : undefined },
     projectId, { expectedUserId: userId });
@@ -103,8 +108,7 @@ function PartnerRewards(props: DirectoryProps) {
         {admin && !row.disbursedAt && row.status !== "disbursed" && <Decision key={row.id} {...props} row={row} />}
       </>}
     </section>}
-    <DirectoryTable query={rows} pager={view.pager} columns={[tr("Награда", "Reward"), tr("Программа", "Program"), tr("Получатель", "Recipient"),
-      tr("Правило", "Rule"), tr("Событие", "Event"), tr("Начислено", "Original"), tr("Поправка", "Adjustment"), tr("Итого", "Net"), tr("Статус", "Status"), tr("Создано", "Created"), tr("Выдано", "Disbursed")]}
+    <DirectoryTable query={rows} pager={view.pager} columns={view.columns}
       cells={item => [<><button className={linkStyle} onClick={() => view.detail(item.id)}>{item.id}</button><div>{item.rewardType}</div></>,
         source(item), recipient(item), item.ruleName ?? item.ruleId, cause(item), partnerMoney(item.amountMinor, item.currency),
         partnerMoney(item.adjustedMinor, item.currency), partnerMoney(item.netMinor, item.currency),

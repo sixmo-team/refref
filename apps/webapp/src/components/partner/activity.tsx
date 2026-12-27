@@ -6,14 +6,14 @@ import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 import { formatPartnerAmount, formatPartnerDate, tr } from "../../lib/partner-language";
 import { EventDetail } from "../developers/event-log";
-import { DirectoryNav, DirectoryTable, inputStyle, linkStyle, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
+import { DirectoryAccess, DirectoryNav, DirectoryTable, inputStyle, linkStyle, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
 
 type Activity = ConsoleResponse<"partner.activity">["rows"][number];
 
 export function ActivityDirectory(props: DirectoryProps) {
   return <section className="space-y-4 text-sm [overflow-wrap:anywhere]">
     <DirectoryNav {...props} />
-    {props.search.directory === "partner" ? <PartnerActivity {...props} /> : <CoreActivity {...props} />}
+    <DirectoryAccess>{props.search.directory === "partner" ? <PartnerActivity {...props} /> : <CoreActivity {...props} />}</DirectoryAccess>
   </section>;
 }
 
@@ -21,7 +21,8 @@ function CoreActivity(props: DirectoryProps) {
   const { projectId, search, userId } = props;
   const workspaceId = useUrlWorkspaceId();
   const view = useDirectory(props, ["createdAt", "type", "processingState", "sourceEventId"] as const,
-    { search: tr("Тип, статус, ID источника или email", "Type, processing state, source event ID or email") });
+    { search: tr("Тип, статус, ID источника или email", "Type, processing state, source event ID or email") },
+    "events", [["Source event ID"], ["Type"], ["Participant"], ["Processing state"], ["Created"]]);
   const rows = useConsoleQuery("events.directory", view.input, projectId, { expectedUserId: userId });
   const detail = useConsoleQuery("events.getById", { id: search.detail ?? "" }, projectId, { enabled: !!search.detail, expectedUserId: userId });
   return <>
@@ -34,7 +35,7 @@ function CoreActivity(props: DirectoryProps) {
         return person?.participantName ?? person?.participantEmail ?? id;
       }} actor={detail.data.actorParticipantId ? { id: detail.data.actorParticipantId } : undefined} />}
     </div>}
-    <DirectoryTable query={rows} pager={view.pager} columns={["Source event ID", "Type", "Participant", "Processing state", "Created"]}
+    <DirectoryTable query={rows} pager={view.pager} columns={view.columns}
       cells={row => [<button className={linkStyle} onClick={() => view.detail(row.id)}>{row.sourceEventId}</button>, row.type,
         <Link className={linkStyle} to="/$workspaceId/$projectId/participants/$id" params={{ workspaceId, projectId, id: row.participantId }}>
           {row.participantName ?? row.participantEmail ?? row.participantExternalId ?? row.participantId}</Link>,
@@ -60,7 +61,9 @@ function PartnerActivity(props: DirectoryProps) {
     participantEmail: tr("Email клиента", "Customer email"), programName: tr("Программа", "Program name"),
     programId: tr("ID программы", "Program ID"), referralId: tr("ID приглашения", "Referral ID"),
     definitionId: tr("ID определения", "Definition ID"),
-  });
+  }, "partner.activity", [[tr("Событие", "Event")], [tr("Программа", "Program"), "programName", "programId"],
+    [tr("Клиент", "Customer"), "participantEmail"], [tr("Приглашение", "Referral"), "referralId"],
+    [tr("Заказ", "Order")], [tr("Статус", "Status"), "status"], [tr("Создано", "Created")]]);
   const rows = useConsoleQuery("partner.activity", view.input, projectId, { expectedUserId: userId });
   const detail = useConsoleQuery("partner.event", { id: search.detail ?? "" }, projectId,
     { enabled: !!search.detail, expectedUserId: userId });
@@ -103,8 +106,7 @@ function PartnerActivity(props: DirectoryProps) {
           <ManualStatus key={event.id} {...props} event={event} />}
       </>}
     </section>}
-    <DirectoryTable query={rows} pager={view.pager} columns={[tr("Событие", "Event"), tr("Программа", "Program"), tr("Клиент", "Customer"),
-      tr("Приглашение", "Referral"), tr("Заказ", "Order"), tr("Статус", "Status"), tr("Создано", "Created")]}
+    <DirectoryTable query={rows} pager={view.pager} columns={view.columns}
       cells={row => [<><button className={linkStyle} onClick={() => view.detail(row.id)}>{row.eventName}</button>
         <div>{row.eventType} · {row.transport}{row.schemaVersion && ` · V${row.schemaVersion}`}</div></>, program(row), participant(row),
         referral(row), <Order row={row} />, row.status, formatPartnerDate(row.createdAt)]} />

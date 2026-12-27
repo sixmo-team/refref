@@ -170,6 +170,27 @@ it("widgetProfile: rejects foreign, disabled, ownerless and self codes, missing 
   expect(await counts()).toEqual(before);
 });
 
+it("completes a partial historic design, but never reuses a saved share link or accepts malformed channels", async () => {
+  const { projectId, programId, clientSecret } = world.p2;
+  const set = (widgetConfig: object) => db.update(p.program).set({ config: { widgetConfig }, revision: sql`${p.program.revision}+1` }).where(
+    and(eq(p.program.projectId, projectId), eq(p.program.id, programId)));
+  const body = { productId: projectId };
+  const token = await sign("partial-design", body, clientSecret);
+  try {
+    await set({ enabledPlatforms: { telegram: "false" } });
+    expect((await init(token, body)).statusCode).toBe(404);
+    await set({ title: "Keep it", productName: "Tea", referralLink: "https://not-ours.test/" });
+    const result = await init(token, body);
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject({ title: "Keep it", productName: "Tea", shareMessage: "Join me on Tea!",
+      subtitle: "Share your referral link with friends", icon: "gift", enabledPlatforms: { email: true } });
+    expect(new URL(result.json().referralLink).origin).toBe(env.PARTNER_ORIGIN);
+  } finally {
+    await db.update(p.program).set({ config: {}, revision: sql`${p.program.revision}+1` }).where(
+      and(eq(p.program.projectId, projectId), eq(p.program.id, programId)));
+  }
+});
+
 it("widgetProfile: a project bearer cannot act as an operator session, even with the exact Console ID", async () => {
   const secret = "operator-test-secret";
   const { projectId, programId } = await createWorkspaceProject(db.$client, "operator", secret);

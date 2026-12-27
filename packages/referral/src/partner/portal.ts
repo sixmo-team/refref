@@ -166,7 +166,6 @@ async function participation(tx: Transaction, userId: string, { programId }: Por
     for (const value of codeSuggestions()) {
       if (await available(tx, value)) { suggestedCode = value; break; }
     }
-    if (!suggestedCode) fail("conflict", "Could not suggest a free code.");
   }
   return { ...result, state: "join", rules: await document(tx, program, termsId), suggestedCode };
 }

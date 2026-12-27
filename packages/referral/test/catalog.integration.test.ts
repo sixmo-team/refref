@@ -233,3 +233,21 @@ describe("catalog operations", () => {
     ).toBe("invalid");
   });
 });
+
+it("limits the creation batch to 20 without limiting subsequent bonus rules or duplicating the primary slot", async () => {
+  const f = await fixture();
+  const projectId = f.projectA, key = f.key();
+  const bonuses = Array.from({ length: 20 }, (_, i) => ({ ...rule, purpose: "bonus", name: `Bonus ${i + 1}` }));
+  const create = (count: number) => call("createProgram", key, { ...program(projectId), rules: [rule, ...bonuses.slice(0, count)] });
+  expect(await outcome(create(20))).toBe("invalid");
+  expect(await db.$count(schema.program, eq(schema.program.projectId, projectId))).toBe(0);
+  const { id: programId } = await run(create(19)) as { id: string };
+  const scope = { projectId, programId };
+  const rules = async () => (await run(inspectManagedProgram(key, scope))).rules;
+  expect(await rules()).toHaveLength(20);
+  await run(call("createBenefitRule", key, { ...scope, ...bonuses[19] }));
+  const after = await rules();
+  expect(after).toHaveLength(21);
+  expect(await outcome(call("createBenefitRule", key, { ...scope, ...rule, name: "Second primary" }))).toBe("conflict");
+  expect(await rules()).toEqual(after);
+});

@@ -55,6 +55,9 @@ it("noIdentityInLocation: context is recipient-bound, default-deny and separate 
       expect((await app.inject({ method: "POST", url: "/tracking/v1/landing-context", headers: {
         host, origin: "https://untrusted.test", "x-api-key": store.key }, payload: { programId, code: "alpha" },
       })).statusCode).toBe(403);
+      await db.insert(p.projectPolicy).values({ projectId: foreign.projectId, ingress: "partner", customerKind: "individual" });
+      await db.insert(p.program).values({ projectId: foreign.projectId, id: foreign.programId, mode: "classic",
+        status: "active", templateId: "single-sided", name: "Other", config: { brandConfig: { landingPageUrl: foreign.landingPageUrl } } });
       const allowed = await request();
       expect(allowed.statusCode).toBe(200);
       expect(allowed.headers["cache-control"]).toContain("no-store");

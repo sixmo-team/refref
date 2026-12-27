@@ -46,3 +46,21 @@ it("keeps publisher markup inert and shows every distinct rate without counting 
   expect(text).toMatch(/17 days from program start|17 дн.*от начала программы/);
   expect(text).toMatch(/3[.,]08.*0[.,]123456%.*12%/);
 });
+
+it("keeps discount restrictions off the fixed commission in the consent text", () => {
+  const html = renderToStaticMarkup(
+    <PartnerTerms body="" startDate={null} endDate={null} effectiveRules={[]} economics={{
+      currency: "RUB", firstPaidOnly: true, validityDays: 73,
+      buyerDiscount: { kind: "percent", percentDecimal: "10", minPurchaseAmountMinor: 61700 },
+      commission: { basis: "payable_amount", rules: [{ ruleId: "cash", priority: 0, config: {
+        schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer", conditions: { firstPaidOnly: true },
+        reward: { type: "cash", amount: 0.25, currency: "RUB", unit: "fixed", minPurchaseAmount: 98765, validityDays: 421 },
+      } }] },
+    }} />,
+  );
+  const page = new DOMParser().parseFromString(html, "text/html");
+  expect(page.querySelector("li")?.textContent).toMatch(/0[.,]25/);
+  expect(page.body.textContent).toContain("RUB");
+  expect(page.body.textContent).not.toMatch(/98\D?765|421/);
+  expect(page.body.textContent).toMatch(/10%.*617.*73/);
+});

@@ -10,6 +10,7 @@ import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 import { consoleRequest } from "./console-route-table.js";
 import { signUpVerified } from "./verified-sign-up.js";
+import { signHandoff, verifyHandoff } from "../../../packages/referral/src/tokens.js";
 
 const origin = "http://app.test";
 let cluster: Awaited<ReturnType<typeof startPostgres>>;
@@ -17,7 +18,7 @@ let world: TenantWorld;
 let app: FastifyInstance;
 let owner: string, member: string, memberId: string;
 
-async function login(role: "owner" | "member") {
+async function login(role: "owner" | "member" | "admin") {
   const session = await signUpVerified(app, {
     headers: { origin },
     payload: { email: `${role}@onboarding.test`, password: "synthetic-test-password", name: role },
@@ -185,4 +186,106 @@ it("memberCatalog: only this project's program summaries and referral counts, ne
   expect((await send(member, "partner.catalog", world.p3.projectId)).statusCode).toBe(404);
   expect((await send(member, "partner.list", projectId)).statusCode).toBe(403);
   expect((await send(member, "partner.settings", projectId, { programId })).statusCode).toBe(403);
+});
+
+it("rejects unsafe project edits without altering either side or implicitly clearing an existing site", async () => {
+  const pair = await create({ name: "Brand", url: "https://shop.test" });
+  const snapshots = () => Promise.all([reload(pair.id), reload(pair.sandbox.id)]);
+  const before = await snapshots();
+  for (const patch of [{ url: "ftp://shop.test" }, { logo: "http://shop.test/logo.svg" }, { brandColor: "teal" }]) {
+    expect((await send(member, "project.update", pair.id, { name: "Changed", ...patch })).statusCode).toBe(400);
+    expect(await snapshots()).toEqual(before);
+  }
+});
+
+it("lists two authorized pairs, counts the chosen product separately and protects each signing secret", async () => {
+  const admin = await login("admin");
+  const user = async (cookie: string) => (await app.inject({ url: "/api/auth/get-session", headers: { cookie } }))
+    .json<{ user: { id: string } }>().user.id;
+  const ownerId = await user(owner);
+  const adminId = await user(admin);
+  const workspaceId = "selected-shop";
+  await app.db.insert(schema.workspace).values({ id: workspaceId, name: "Selected", slug: workspaceId });
+  await app.db.insert(schema.workspaceMember).values([
+    { workspaceId, userId: ownerId, role: "owner" }, { workspaceId, userId: adminId, role: "admin" },
+    { workspaceId, userId: memberId, role: "member" },
+  ]);
+  const call = (cookie: string, operation: ConsoleOperation, projectId?: string, data?: Record<string, unknown>) =>
+    app.inject({ ...consoleRequest(operation, { workspaceId, projectId }, data), headers: { origin, cookie } });
+  const pair = async (name: string) => consoleContracts["project.create"].response.parse(
+    (await call(owner, "project.create", undefined, { name, url: `https://${name}.test` })).json());
+  const first = await pair("original");
+  const target = await pair("selected");
+  const ids = [first.id, target.id];
+  expect(new Set([first, first.sandbox, target, target.sandbox].map(row => row.clientSecret)).size).toBe(4);
+  const list = await call(member, "project.getAll");
+  expect(list.body).not.toMatch(/clientSecret|clientId/);
+  const projects = consoleContracts["project.getAll"].response.parse(list.json());
+  expect(projects.map(row => row.id).sort()).toEqual([...ids].sort());
+  expect(projects.find(row => row.id === target.id)?.sandbox.id).toBe(target.sandbox.id);
+  const before = await app.db.$count(schema.project);
+  expect((await call(member, "project.create", undefined, { name: "Escalation" })).statusCode).toBe(403);
+  expect(await app.db.$count(schema.project)).toBe(before);
+  expect((await call(member, "project.getAll")).json()).toEqual(list.json());
+  const directory = consoleRequest("project.getAll", { workspaceId });
+  expect((await app.inject({ ...directory, headers: { origin, cookie: member, "x-refref-user": ownerId } })).statusCode).toBe(403);
+
+  const projectId = target.id;
+  const secret = await call(owner, "projectSecrets.get", projectId);
+  expect(secret.json()).toEqual({ clientId: target.clientId, clientSecret: target.clientSecret });
+  expect((await call(admin, "projectSecrets.get", projectId)).json()).toEqual(secret.json());
+  for (const operation of ["projectSecrets.get", "projectSecrets.rotate"] as const)
+    expect((await call(member, operation, projectId)).statusCode).toBe(403);
+  const touch = { id: "selected-touch", projectId, occurredAt: new Date() };
+  const token = await signHandoff(secret.json().clientSecret, touch);
+  const verify = (id: string) => app.db.transaction(tx => verifyHandoff(tx, id, token));
+  expect(await verify(projectId)).toMatchObject({ sub: touch.id });
+  for (const other of [first.id, target.sandbox.id]) await expect(verify(other)).rejects.toMatchObject({ code: "invalid" });
+
+  await app.db.insert(p.projectPolicy).values(ids.map(projectId => ({ projectId, ingress: "partner" as const, customerKind: "individual" as const })));
+  const seed = async (id: string, programs: string[], people: number) => {
+    await app.db.insert(schema.participant).values(Array.from({ length: people }, (_, i) => ({
+      projectId: id, id: `${id}-${i}`, kind: "individual" as const, externalId: `person-${i}`,
+      provenance: { principal: "system:seed" as const, operation: "tenant-world" },
+    })));
+    await app.db.insert(p.program).values(programs.map((program, i) => ({
+      projectId: id, id: program, name: program, templateId: i ? "double-sided" : "single-sided",
+      mode: "classic" as const, status: "active",
+    })));
+    await app.db.insert(p.referral).values(programs.map((programId, i) => ({
+      id: `ref-${programId}`, projectId: id, programId, externalId: `buyer-${i}`, referrerId: `${id}-0`,
+    })));
+  };
+  await seed(first.id, ["legacy"], 1);
+  await seed(projectId, ["alpha", "beta"], 3);
+  const catalog = async (id: string) => consoleContracts["partner.catalog"].response.parse((await call(member, "partner.catalog", id)).json())
+    .map(({ id, referrals }) => ({ id, referrals }));
+  const [chosen, original] = await Promise.all([catalog(projectId), catalog(first.id)]);
+  expect(chosen).toEqual([{ id: "alpha", referrals: 1 }, { id: "beta", referrals: 1 }]);
+  expect(original).toEqual([{ id: "legacy", referrals: 1 }]);
+  expect((await call(member, "partner.performance", projectId)).json()).toMatchObject({ participants: 3, referrals: 2 });
+  expect((await call(member, "partner.performance", first.id)).json()).toMatchObject({ participants: 1, referrals: 1 });
+
+  for (const operation of ["partner.catalog", "projectSecrets.get"] as const) {
+    const route = consoleRequest(operation, { workspaceId, projectId });
+    const headers = { origin, cookie: owner };
+    expect((await app.inject(route)).statusCode).toBe(401);
+    expect((await app.inject({ ...route, headers: { ...headers, "x-refref-user": memberId } })).statusCode).toBe(403);
+    const invalidQueries: Record<string, string>[] = [{ scope: "" }, { scope: "null" }, { scope: "{}" }, { scope: JSON.stringify({ organizationId: workspaceId }) },
+      { scope: JSON.stringify({ organizationId: workspaceId, productId: projectId }) },
+      { scope: JSON.stringify({ userId: ownerId, organizationId: workspaceId, productId: projectId, unexpected: true }) },
+      { productId: projectId }, { unexpected: "true" }];
+    for (const query of invalidQueries)
+      expect((await app.inject({ ...route, headers, query })).statusCode).toBe(400);
+    for (const url of [route.url.replace(`/projects/${projectId}`, ""), route.url.replace(`/workspaces/${workspaceId}`, ""),
+      route.url.replace(workspaceId, world.workspaceB), route.url.replace(projectId, world.p3.projectId),
+      route.url.replace(projectId, "missing-project")]) {
+      const denied = await app.inject({ url, headers });
+      expect(denied.statusCode).toBe(404);
+      expect(denied.body).not.toMatch(/legacy|alpha|beta|clientSecret|referrals/);
+    }
+  }
+  expect((await call(owner, "projectSecrets.rotate", projectId)).statusCode).toBe(200);
+  await expect(verify(projectId)).rejects.toMatchObject({ code: "invalid" });
+  expect((await call(owner, "projectSecrets.get", first.id)).json().clientSecret).toBe(first.clientSecret);
 });

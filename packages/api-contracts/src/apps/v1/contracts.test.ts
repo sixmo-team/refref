@@ -770,6 +770,8 @@ describe("Console contracts", () => {
       { ...answers, paymentProvider: "paddle" }, { ...answers, onboardingCompleted: true },
       { ...answers, useCase: [] }, { ...answers, useCase: ["referrals", "referrals"] },
       { ...answers, appType: "data_uri" }, { ...answers, useCase: ["other"] },
+      { ...answers, appType: undefined }, { ...answers, useCase: undefined },
+      { ...answers, paymentProvider: undefined }, { ...answers, paymentProvider: "unknown", otherPaymentProvider: undefined },
     ]) expect(request.safeParse({ name, onboarding }).success).toBe(false);
     expect(request.safeParse({ name, metadata: "{}" }).success).toBe(false);
     const update = consoleContracts["project.update"].request;

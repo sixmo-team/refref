@@ -7,12 +7,15 @@ describe("referral history", () => {
     const referrer = participantOf("referrer-a", { name: "Grace" });
     const facts = {
       referrer, referee: participantOf("buyer", { kind: "group" }),
-      known: true, purchaseCount: 101, rewards: [],
+      known: true, purchaseCount: 101, rewards: [{
+        referrer: true, voided: false, benefitKind: "cash" as const, typedBenefitSnapshot: null,
+        amount: 2500n, currency: "USD", exponent: 2, count: 2,
+      }],
       revenue: [{ currency: "USD", exponent: 2, amount: 9223372036854775809n }],
     };
     const at = new Date("2026-01-02T00:00:00Z");
     const buyer = referralOf("one", "buyer", at, { facts });
-    const zero = { ...facts, revenue: [], purchaseCount: 0 };
+    const zero = { ...facts, revenue: [], rewards: [], purchaseCount: 0 };
     const rows = joinReferralRows([
       buyer, buyer,
       referralOf("two", "other", at, { facts: { ...zero, referee: participantOf("other") } }),
@@ -23,6 +26,7 @@ describe("referral history", () => {
       "Purchased", "Signed up", "Signed up or later", "Signed up or later",
     ]);
     expect(rows[0]).toMatchObject({ programName: "Friends", referee: { kind: "group" }, revenue: facts.revenue });
+    expect(rows.map(row => row.rewards)).toEqual([facts.rewards, [], [], []]);
     expect(paidShare(rows)).toEqual({ known: 2, paid: 1 });
   });
 });

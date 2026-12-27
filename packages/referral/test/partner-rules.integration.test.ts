@@ -8,6 +8,7 @@ import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, createWorkspaceProject, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
 import {
   createPartnerProgram, createPartnerRule, getPartnerProgram, removePartnerRule, reorderPartnerRules,
+  createPartnerEvent, enrollPartnerReferrer, resolveReferralCode, reviewEconomics,
   savePartnerProgram, togglePartnerRule, updatePartnerRule,
 } from "../src/index.js";
 import type { ReferralError } from "../src/service.js";
@@ -156,8 +157,8 @@ it.each(["create", "update", "toggle", "remove", "reorder"] as const)(
     expect(await result(writers[action]({ ...who, id: world.users.memberA.userId }, input))).toBe("forbidden");
     const gate = hold(db, tx => tx.select().from(p.program).where(eq(p.program.id, scope.programId)).for("update"));
     const pid = await gate.pid;
-    const conversion = run(savePartnerProgram(who, { ...scope, revision, serverTracking: true, cash,
-      currency: "USD", basis: "payable_amount" }));
+    const conversion = run(savePartnerProgram(who, { ...scope, revision, serverTracking: true, firstPaidOnly: true,
+      cash: { ...cash, value: 3 }, currency: "USD", basis: "payable_amount" }));
     let concurrent;
     try {
       await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
@@ -168,6 +169,103 @@ it.each(["create", "update", "toggle", "remove", "reorder"] as const)(
     expect(staged.status).toBe("pending_approval");
     expect(await concurrent).toBe("conflict");
     expect(await result(writers[action](who, { ...input, revision: staged.revision }))).toBe("forbidden");
-    expect((await run(getPartnerProgram(who, scope))).rules).toEqual(rules);
+    const after = (await run(getPartnerProgram(who, scope))).rules;
+    expect(after.filter(r => !r.isActive)).toEqual([{ ...rules[0], isActive: false }]);
+    expect(after.filter(r => r.isActive)).toMatchObject([{ origin: "template",
+      config: { conditions: { firstPaidOnly: true }, reward: { amount: 3, currency: "USD" } } }]);
   },
 );
+
+it("creates only the first-only RUB purchase rule on Double and refuses a checkout discount on Single or affiliate", async () => {
+  const { workspaceId, projectId } = await createWorkspaceProject(db.$client, "double-checkout");
+  const who = { ...actor(), workspaceId };
+  const terms = { projectId, serverTracking: true, firstPaidOnly: true, currency: "RUB", basis: "payable_amount",
+    cash: { currency: "RUB", valueType: "percentage", value: 2.5 },
+    discount: { currency: "RUB", valueType: "percentage", value: 50 } };
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  const shell = await run(createPartnerProgram(who, { projectId, templateId: "double-sided", name: "Double" }));
+  const scope = { projectId, programId: shell.programId };
+  const saved = await run(savePartnerProgram(who, { ...terms, ...scope, revision: shell.revision }));
+  const first = await run(getPartnerProgram(who, scope));
+  expect(first.rules).toMatchObject([{ isActive: true, origin: "template", config: {
+    trigger: { event: "purchase" }, participantType: "referrer", conditions: { firstPaidOnly: true },
+    reward: { type: "cash", unit: "percent", amount: 2.5, currency: "RUB" },
+  } }]);
+  expect(await run(savePartnerProgram(who, { ...terms, ...scope, revision: saved.revision }))).toEqual(saved);
+  expect((await run(getPartnerProgram(who, scope))).rules).toEqual(first.rules);
+  const single = await run(createPartnerProgram(who, { projectId, templateId: "single-sided", name: "Single" }));
+  expect(await result(savePartnerProgram(who, { ...terms, programId: single.programId, revision: single.revision }))).toBe("invalid");
+  await db.insert(p.program).values({ id: "affiliate", projectId, name: "Old affiliate", templateId: "affiliate",
+    mode: "classic", status: "active" });
+  expect(await result(savePartnerProgram(who, { ...terms, programId: "affiliate", revision: 1 }))).toBe("invalid");
+  for (const id of [single.programId, "affiliate"]) expect(await db.$count(p.rule, eq(p.rule.programId, id))).toBe(0);
+});
+
+it("retains welcome history, refuses unsafe custom purchases on save and review, and resolves a reviewed stack", async () => {
+  const { workspaceId, projectId } = await createWorkspaceProject(db.$client, "welcome-stack");
+  const who = { ...actor(), workspaceId };
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  const shell = await run(createPartnerProgram(who, { projectId, templateId: "single-sided", name: "Single" }));
+  const scope = { projectId, programId: shell.programId };
+  const read = () => run(getPartnerProgram(who, scope));
+  const welcome = await run(createPartnerRule(who, { ...scope, revision: shell.revision, ...bonus }));
+  const saved = await run(savePartnerProgram(who, { ...scope, revision: welcome.revision, cash }));
+  expect(await run(savePartnerProgram(who, { ...scope, revision: saved.revision, cash }))).toEqual(saved);
+  expect((await read()).rules.filter(row => row.isActive && row.origin === "template")).toHaveLength(1);
+  const participantId = "welcome-buyer";
+  await db.insert(schema.participant).values({ id: participantId, projectId, kind: "individual", externalId: participantId,
+    provenance: { principal: "system:seed", operation: "historical" } });
+  const { eventId } = await run(createPartnerEvent(who, { ...scope, participantId, eventType: "signup", metadata: { schemaVersion: 1 } }));
+  const posted = () => db.select().from(p.commission).where(eq(p.commission.eventId, eventId));
+  const history = await posted();
+  expect(history).toMatchObject([{ participantId, ruleId: welcome.id, amountMinor: 500n, currency: "USD", type: "cash" }]);
+  const conversion = { ...scope, serverTracking: true, firstPaidOnly: true, currency: "RUB", basis: "payable_amount",
+    cash: { ...cash, currency: "RUB", value: 1 } };
+  // An unrelated active cash rule may not silently stop paying on conversion.
+  expect(await result(savePartnerProgram(who, { ...conversion, revision: saved.revision }))).toBe("conflict");
+  const retired = await run(removePartnerRule(who, { ...scope, revision: saved.revision, id: welcome.id }));
+  const reward = { type: "cash", unit: "fixed", amount: 0.25, currency: "RUB" };
+  const purchase = { schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer" };
+  const config = { ...purchase, conditions: { firstPaidOnly: true }, reward };
+  const custom = await run(createPartnerRule(who, { ...scope, revision: retired.revision, ...bonus,
+    name: "Order bonus", type: "extra_purchase", config }));
+  const change = async (value: object) => run(updatePartnerRule(who, { ...scope, revision: (await read()).revision, id: custom.id, config: value }));
+  const save = (revision: number) => savePartnerProgram(who, { ...conversion, revision, stackIds: [custom.id] });
+  const invalid = [{ ...purchase, reward }, { ...config, reward: { ...reward, amount: 0.001 } },
+    { ...config, reward: { ...reward, amount: -1 } }, { ...config, reward: { ...reward, currency: "USD" } }];
+  for (const bad of invalid) {
+    await change(bad);
+    const before = await read();
+    expect(["invalid", "conflict"]).toContain(await result(save(before.revision)));
+    expect(await read()).toEqual(before);
+    expect(await posted()).toEqual(history);
+  }
+  const corrected = await change(config);
+  await run(save(corrected.revision));
+  async function approve() {
+    const draft = await read();
+    return reviewEconomics(who, { ...scope, version: draft.version, revision: draft.revision,
+      reviewedPeriod: draft.period, termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint,
+      currency: "RUB", basis: "payable_amount", calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true });
+  }
+  for (const bad of invalid) {
+    // Import a pending proposal and review its actual fingerprint, not a stale one.
+    await db.update(p.rule).set({ config: bad }).where(eq(p.rule.id, custom.id));
+    const before = await read();
+    expect(await result(await approve())).toBe("conflict");
+    expect(await read()).toEqual(before);
+    expect(await posted()).toEqual(history);
+    expect(await db.$count(p.programReview, eq(p.programReview.programId, scope.programId))).toBe(0);
+  }
+  await db.update(p.rule).set({ config }).where(eq(p.rule.id, custom.id));
+  await run(await approve());
+  const owner = await run(enrollPartnerReferrer(who, { ...scope, ownerUserId: world.users.memberA.userId,
+    externalOwnershipVerified: true, evidence: "Approved seller" }));
+  const resolved = await run(resolveReferralCode({ id: "key", issuedBy: who.id,
+    grant: { ...scope, workspaceId, environment: "live", actions: ["resolve"] } },
+  { productId: projectId, programId: scope.programId, code: owner.code, customerExternalId: "other-buyer" }));
+  expect(resolved.commission.rules).toMatchObject([{ config: { reward: { amount: 1, currency: "RUB" } } }, { ruleId: custom.id, config }]);
+  expect(await posted()).toEqual(history);
+});

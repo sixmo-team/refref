@@ -34,7 +34,9 @@ function refuse(reply: FastifyReply, status: keyof typeof failures) {
 }
 
 async function authenticate(request: FastifyRequest, reply: FastifyReply) {
-  const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? "")?.[1];
+  if (request.headers.authorization === undefined)
+    return reply.code(401).send({ error: "Unauthorized", message: "Missing authorization header" });
+  const token = /^Bearer ([^\s]+)$/.exec(request.headers.authorization)?.[1];
   if (!token || request.headers["x-api-key"] !== undefined) return refuse(reply, 401);
   try {
     // Unverified data can select only the verification key. Never look up a

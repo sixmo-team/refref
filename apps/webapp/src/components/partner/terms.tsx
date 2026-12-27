@@ -43,8 +43,8 @@ function Rate({ config, type, currency }: {
       {event && ` (${event === "purchase" ? tr("покупка", "purchase") : event === "signup" ? tr("регистрация", "sign-up") : event})`}
       {reward && <>: <strong>{reward.unit === "percent" ? `${decimal(reward.amount)}%` : majorAmount(reward.amount, unit)}</strong></>}
       {!reward && config.amountMinor !== undefined && <>: <strong>{minorAmount(config.amountMinor, unit)}</strong></>}
-      {reward?.minPurchaseAmount !== undefined && `; ${tr("покупка от", "minimum purchase")} ${majorAmount(reward.minPurchaseAmount, unit)}`}
-      {reward?.validityDays !== undefined && `; ${tr("срок действия (дни)", "validity in days")}: ${reward.validityDays}`}
+      {kind === "discount" && reward?.minPurchaseAmount !== undefined && `; ${tr("покупка от", "minimum purchase")} ${majorAmount(reward.minPurchaseAmount, unit)}`}
+      {kind === "discount" && reward?.validityDays !== undefined && `; ${tr("срок действия (дни)", "validity in days")}: ${reward.validityDays}`}
       {conditions?.firstPaidOnly && tr("; только первая оплата", "; first payment only")}
     </li>
   );

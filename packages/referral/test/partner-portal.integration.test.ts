@@ -2,19 +2,22 @@ import { portalTermsSnapshot, type PortalOperation } from "@refref/api-contracts
 import { partnerOfferTerms } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, createWorkspaceProject, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
-import { partnerSettings, publishPartnerTerms, setPartnerSelfService } from "../src/partner/admission.js";
+import type { PartnerKey } from "@refref/types";
+import { createPartnerProgram, createPartnerRule, getPartnerProgram, partnerSettings, publishPartnerTerms, recordMinorPurchase,
+  resolveReferralCode, reviewEconomics, savePartnerProgram, setPartnerSelfService } from "../src/index.js";
+import { decideCommission } from "../src/partner/settlement.js";
 import { codeStats } from "../src/partner/code-stats.js";
 import { joinProgram } from "../src/partner/membership.js";
 import { portalOperation } from "../src/partner/portal.js";
 import { rekeyParticipant } from "../src/participants.js";
 import { historicalEdition } from "../src/transfer/history-mapping.js";
-import { hold, waitingFor } from "./helpers.js";
+import { hold, lockWaiters, waitingFor } from "./helpers.js";
 import { offerFixture } from "./partner-offer-fixture.js";
 import { from, portalSales, publishFixture, to } from "./partner-portal-fixture.js";
 
@@ -202,4 +205,164 @@ it("counts a frozen payment once and keeps the owner across a rekey, not its nam
   await expect(stats(to, from)).rejects.toMatchObject({ code: "invalid" });
   await expect(stats(new Date(NaN))).rejects.toMatchObject({ code: "invalid" });
   expect(await run(user, "codeStats", { projectId: world.p3.sandboxProjectId, from, to })).toBe("not_found");
+});
+
+it("binds a normalized personal code once, without granting workspace, payout or cross-owner access", async () => {
+  const { projectId, programId, sandboxProjectId } = await createWorkspaceProject(db.$client, "chosen");
+  const { termsId, nextId, replace } = await publishFixture(db, projectId, programId, world.users.ownerA.userId);
+  const user = "chosen-user", rival = "chosen-rival", unverified = "new-user", newcomer = "newcomer";
+  await db.insert(schema.user).values([user, rival, unverified, newcomer].map(id => ({
+    id, name: id, email: `${id}@example.test`, emailVerified: id !== unverified,
+  })));
+  const input = { programId, termsId, code: "  ANNA10 ", acceptRules: true };
+  const join = (id: string) => run(id, "join", input);
+  const add = (id: string, code: string) => run(id, "createCode", { programId, code });
+  expect(await join(unverified)).toBe("forbidden");
+  expect(await run(user, "join", { ...input, acceptRules: false })).toBe("invalid");
+  expect(await run(user, "join", { ...input, termsId: "obsolete" })).toBe("conflict");
+  for (const code of ["ab", "A".repeat(33), "анна10", "anna-10", "Anna 10", "health", "Kaa"])
+    expect(await run(user, "join", { ...input, code })).toBe("invalid");
+  expect(await db.$count(p.acceptance, eq(p.acceptance.projectId, projectId))).toBe(0);
+  expect(await db.$count(p.code, eq(p.code.projectId, projectId))).toBe(0);
+  const [first, second] = await Promise.all([join(user), join(user)]);
+  expect(first).toMatchObject({ programId, code: "anna10", isActive: true });
+  expect(second).toEqual(first);
+  if (typeof first === "string") throw new Error(first);
+  expect(await join(rival)).toBe("conflict");
+  expect(await db.$count(p.acceptance, eq(p.acceptance.projectId, projectId))).toBe(1);
+  expect(await db.$count(schema.participant, eq(schema.participant.projectId, projectId))).toBe(1);
+  const owners = await db.select().from(p.owner).where(eq(p.owner.projectId, projectId));
+  expect(owners).toMatchObject([{ userId: user, verifiedBy: user, evidence: null }]);
+  expect(await db.$count(schema.workspaceMember, eq(schema.workspaceMember.userId, user))).toBe(0);
+  expect(await run(user, "summary", { projectId })).toMatchObject({ programs: [{ programId, codes: [first] }] });
+  expect(await run(user, "wallet", { projectId, editRecipient: "true" })).toMatchObject({ recipient: null });
+  expect(await run(rival, "summary", { projectId })).toBe("not_found");
+  expect(await run(user, "summary", { projectId: sandboxProjectId })).toBe("not_found");
+
+  const other = await run(rival, "join", { ...input, code: "rival10" });
+  expect(other).toMatchObject({ code: "rival10", isActive: true });
+  const short = await add(user, "a1b");
+  expect(short).toMatchObject({ code: "a1b", isActive: true });
+  if (typeof short === "string") throw new Error(short);
+  expect(await add(user, "A1B")).toEqual(short);
+  expect(await add(rival, "A1B")).toBe("conflict");
+  expect(await add(user, "A".repeat(32))).toMatchObject({ code: "a".repeat(32), isActive: true });
+  const disable = { projectId, codeId: short.codeId, isActive: false };
+  expect(await run(rival, "setCodeActive", disable)).toBe("not_found");
+  expect(await run(user, "setCodeActive", disable)).toEqual({ ...short, isActive: false });
+  expect(await add(user, "a1b")).toEqual({ ...short, isActive: false });
+  expect(await run(rival, "summary", { projectId })).toMatchObject({ programs: [{ codes: [other] }] });
+
+  await db.transaction(replace);
+  const updated = { ...input, termsId: nextId };
+  expect(await run(newcomer, "join", { ...updated, code: "newjoin" })).toBe("forbidden");
+  expect(await db.$count(p.owner, eq(p.owner.userId, newcomer))).toBe(0);
+  expect(await db.$count(p.acceptance, eq(p.acceptance.userId, newcomer))).toBe(0);
+  expect(await join(user)).toBe("conflict");
+  expect(await add(user, "postjoin")).toBe("conflict");
+  const gate = hold(db, tx => tx.select().from(p.program).where(eq(p.program.id, programId)).for("update"));
+  const pid = await gate.pid;
+  const consent = run(user, "join", { ...updated, code: "replacement" });
+  let more;
+  try {
+    await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
+    more = add(user, "postjoin");
+    await expect.poll(() => lockWaiters(db)).toBe(2);
+  } finally { await gate.release(); }
+  expect(await consent).toEqual(first);
+  expect(await more).toMatchObject({ code: "postjoin", isActive: true });
+  expect(await db.$count(p.code, eq(p.code.participantId, owners[0]!.participantId))).toBe(4);
+  expect(await db.select().from(p.code).where(eq(p.code.participantId, owners[0]!.participantId))).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: first.codeId, code: "anna10", isActive: true }),
+    expect.objectContaining({ code: "postjoin", isActive: true }),
+  ]));
+});
+
+it("settles an evidenced order after disable and ban and reports two currencies in adjacent half-open intervals", async () => {
+  const { projectId, workspaceId } = await createWorkspaceProject(db.$client, "paid-code");
+  const actor = { workspaceId, id: world.users.ownerA.userId, kind: "user" as const };
+  const user = "paid-seller";
+  await db.insert(schema.user).values({ id: user, name: user, email: `${user}@example.test`, emailVerified: true });
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: actor.id, role: "owner" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  const op = <A, E>(e: Effect.Effect<A, E, Database>) => Effect.runPromise(e.pipe(Effect.provideService(Database, db)));
+
+  async function purchase(currency: "RUB" | "USD", amount: number) {
+    const late = currency === "RUB";
+    const { programId, revision } = await op(createPartnerProgram(actor, { projectId, name: currency,
+      templateId: late ? "single-sided" : "double-sided" }));
+    const scope = { projectId, programId };
+    const extra = late ? await op(createPartnerRule(actor, { ...scope, revision, name: "Order bonus", type: "bonus",
+      priority: 2, isActive: true, config: { schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer",
+        conditions: { firstPaidOnly: true }, reward: { type: "cash", amount: 0.5, unit: "fixed", currency } } })) : null;
+    await op(savePartnerProgram(actor, { ...scope, revision: extra?.revision ?? revision, serverTracking: true,
+      stackIds: extra ? [extra.id] : [], basis: "payable_amount", firstPaidOnly: true, currency,
+      cash: { valueType: "fixed", value: 1, currency } }));
+    const draft = await op(getPartnerProgram(actor, scope));
+    const active = await op(reviewEconomics(actor, { ...scope, version: draft.version, revision: draft.revision,
+      reviewedPeriod: draft.period, termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint,
+      currency, basis: draft.basis, calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true }));
+    async function publish(body: string) {
+      const current = await op(partnerSettings(actor, scope));
+      return op(publishPartnerTerms(actor, { ...scope, expectedTermsId: current.termsId, termsFingerprint: current.fingerprint,
+        confirmReviewedRules: true, body: body.repeat(30) }));
+    }
+    const terms = await publish("Initial terms. ");
+    await op(setPartnerSelfService(actor, { ...scope, enabled: true }));
+    const input = { ...terms, programId, code: `${currency}10`, acceptRules: true };
+    const joined = await run(user, "join", input);
+    if (typeof joined === "string") throw new Error(joined);
+    const key: PartnerKey = { id: "seller", issuedBy: actor.id,
+      grant: { ...scope, workspaceId, environment: "live", actions: ["purchase", "resolve"] } };
+    const userId = `buyer-${currency}`, orderId = `sale-${currency}`;
+    const resolve = () => resolveReferralCode(key, { productId: projectId, programId, code: joined.code, customerExternalId: userId });
+    if (late) {
+      await op(setPartnerSelfService(actor, { ...scope, enabled: false }));
+      const updated = await publish("Revised terms. ");
+      expect(updated.termsId).not.toBe(terms.termsId);
+      expect(await op(resolve().pipe(Effect.flip))).toMatchObject({ code: "conflict", message: "Current acceptance required." });
+      expect(await run(user, "join", { ...input, ...updated })).toEqual(joined);
+    }
+    const { codeId, canonicalCode, referrerParticipantId, calculationVersion, firstPaidOnly, buyerDiscount, commission } = await op(resolve());
+    expect(codeId).toBe(joined.codeId);
+    const [clock] = await db.$client`SELECT clock_timestamp() AS now`;
+    const at = new Date(clock!.now as Date);
+    const timestamp = at.toISOString();
+    const referralSnapshot = { schemaVersion: 1, calculationVersion, firstPaidOnly, acceptedAt: timestamp, offerVersion: "a".repeat(64),
+      attribution: { productId: projectId, programId, codeId, codeValue: canonicalCode, referrerParticipantId }, buyerDiscount, commission,
+      pricing: { currency, planCode: "base", priceVersion: "1", buyerDiscountReason: null, buyerDiscountApplicable: false,
+        baseAmountMinor: amount, discountAmountMinor: 0, payableAmountMinor: amount } };
+    const body = { productId: projectId, programId, timestamp, payload: { userId, orderId, currency, orderAmountMinor: amount,
+      customer: { name: "Buyer", email: `${userId}@example.test` }, referralSnapshot } };
+    if (late) {
+      await db.insert(p.orderEvidence).values({ ...scope, orderId, externalId: userId, snapshot: referralSnapshot, version: active.version,
+        evidence: "Sales register 105", closedAt: sql`clock_timestamp()` });
+      expect(await run(user, "setCodeActive", { projectId, codeId, isActive: false })).toEqual({ ...joined, isActive: false });
+      expect(await op(resolve().pipe(Effect.flip))).toMatchObject({ reason: "inactive" });
+      await db.insert(p.accountState).values({ userId: user, banned: true });
+    }
+    const ack = await op(recordMinorPurchase(key, body));
+    expect(ack.duplicate).toBe(false);
+    expect(ack.rewards.map(r => r.amountMinor)).toEqual(late ? [100, 50] : [100]);
+    expect(await op(recordMinorPurchase(key, body))).toEqual({ ...ack, duplicate: true });
+    if (late) {
+      await db.update(p.accountState).set({ banned: false }).where(eq(p.accountState.userId, user));
+      await db.transaction(tx => decideCommission(tx, actor, { projectId, id: ack.rewards[0]!.id, status: "approved" }));
+    }
+    return { at, codeId };
+  }
+  const rub = await purchase("RUB", 1000), usd = await purchase("USD", 5000);
+  const end = new Date(usd.at.getTime() + 1);
+  const stats = (a: Date, b: Date) => db.transaction(tx => codeStats(tx, user, projectId, a, b));
+  const cash = { paidPurchases: 1, rejectedMinor: 0n, disbursedMinor: 0n };
+  const r = { codeId: rub.codeId, isActive: false, metrics: [
+    { ...cash, currency: "RUB", paidAmountMinor: 1000n, pendingMinor: 50n, approvedMinor: 100n },
+  ] };
+  const u = { codeId: usd.codeId, isActive: true, metrics: [
+    { ...cash, currency: "USD", paidAmountMinor: 5000n, pendingMinor: 100n, approvedMinor: 0n },
+  ] };
+  expect(await stats(rub.at, end)).toMatchObject([r, u]);
+  expect(await stats(rub.at, usd.at)).toMatchObject([r, { ...u, metrics: [] }]);
+  expect(await stats(usd.at, end)).toMatchObject([{ ...r, metrics: [] }, u]);
+  expect(await stats(new Date(rub.at.getTime() - 1), rub.at)).toMatchObject([{ ...r, metrics: [] }, { ...u, metrics: [] }]);
 });

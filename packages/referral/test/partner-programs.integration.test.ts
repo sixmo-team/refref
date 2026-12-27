@@ -6,10 +6,11 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, createWorkspaceProject, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
-import { archivePartnerProgram, createPartnerProgram, getPartnerProgram, reviewEconomics, savePartnerProgram,
-  updatePartnerProgram } from "../src/index.js";
+import { archivePartnerProgram, createPartnerProgram, enrollPartnerReferrer, getPartnerProgram, resolveReferralCode,
+  reviewEconomics, savePartnerProgram, updatePartnerProgram } from "../src/index.js";
 import { approvedEconomics } from "../src/partner/program-policy.js";
 import { createApprovedFixture } from "./partner-program-fixture.js";
+import { hold, lockWaiters, waitingFor } from "./helpers.js";
 
 let cluster: Awaited<ReturnType<typeof startPostgres>>, world: TenantWorld, db: DBType;
 beforeAll(async () => {
@@ -126,9 +127,14 @@ it.each(["classic", "conversion", "pending"])("never turns an imported Single si
   if (pending) expect(await outcome(approve(original))).toBe("conflict");
   if (stage === "classic") {
     expect(original.rewardConfig).not.toHaveProperty("referee");
-    await run(savePartnerProgram(who, { ...scope, revision: 1, cash: { valueType: "fixed", value: 11, currency: "USD" } }));
-    original = await current();
-    expect(original.rules.find(rule => rule.id === signupId)).toMatchObject({ isActive: true, config: coupon });
+    for (const value of [11, 12]) {
+      await run(savePartnerProgram(who, { ...scope, revision: original.revision, cash: { valueType: "fixed", value, currency: "USD" } }));
+      original = await current();
+      expect(original.rewardConfig?.referrer?.value).toBe(value);
+      expect(original.rules.filter(rule => rule.type === "referee_signup_discount")).toMatchObject([
+        { id: signupId, isActive: true, config: coupon },
+      ]);
+    }
   }
   const conversion = { ...scope, revision: original.revision, serverTracking: true, basis };
   if (!pending) expect(await outcome(savePartnerProgram(who, conversion))).toBe("conflict");
@@ -167,4 +173,102 @@ it("a discount-only Double freezes an exact minimum, validity and empty commissi
   expect(await outcome(createPartnerProgram(who, input))).toBe("conflict");
   expect(await outcome(reviewEconomics(who, { ...reviewed, revision: archived.revision }))).toBe("conflict");
   expect((await db.select().from(p.programReview).where(eq(p.programReview.programId, programId)))[0]?.approvedBy).toBe(who.id);
+});
+
+async function checkout(tag: string) {
+  const { workspaceId, projectId } = await createWorkspaceProject(db.$client, tag);
+  const who = { ...actor(), workspaceId };
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  const shell = await run(createPartnerProgram(who, { projectId, templateId: "double-sided", name: "Double" }));
+  const scope = { projectId, programId: shell.programId };
+  const discount = { valueType: "percentage", value: 50, currency: "RUB" };
+  const terms = { ...scope, firstPaidOnly: true, serverTracking: true, currency: "RUB", basis: "payable_amount",
+    cash: { valueType: "fixed", value: 1, currency: "RUB" }, discount };
+  const read = () => run(getPartnerProgram(who, scope));
+  async function approve() {
+    const draft = await read();
+    return reviewEconomics(who, { ...scope, version: draft.version, revision: draft.revision,
+      reviewedPeriod: draft.period, termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint,
+      currency: "RUB", basis: draft.basis, calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true });
+  }
+  await run(savePartnerProgram(who, { ...terms, revision: shell.revision }));
+  await run(await approve());
+  const owner = await run(enrollPartnerReferrer(who, { ...scope, ownerUserId: world.users.memberA.userId,
+    externalOwnershipVerified: true, evidence: "Verified contract" }));
+  const resolve = () => resolveReferralCode({ id: "reader", issuedBy: who.id,
+    grant: { ...scope, workspaceId, environment: "live", actions: ["resolve"] } },
+  { productId: projectId, programId: scope.programId, code: owner.code, customerExternalId: "buyer" });
+  return { who, scope, terms, read, resolve, approve };
+}
+
+it("checks exact buyer minima at both save and approval, never writing sales on resolve", async () => {
+  const { who, scope, terms, read, resolve, approve } = await checkout("buyer-minima");
+  const original = await read();
+  const minimum = (minPurchaseAmount: number) => ({ ...terms.discount, minPurchaseAmount });
+  for (const value of [1.001, 100000000]) {
+    expect(await outcome(savePartnerProgram(who, { ...terms, revision: original.revision, discount: minimum(value) }))).toBe("invalid");
+    expect(await read()).toEqual(original);
+    expect((await run(resolve())).buyerDiscount).toEqual({ kind: "percent", percentDecimal: "50", minPurchaseAmountMinor: null });
+  }
+  for (const [value, minor] of [[1.01, 101], [99999999.99, 9999999999]] as const) {
+    await run(savePartnerProgram(who, { ...terms, revision: (await read()).revision, discount: minimum(value) }));
+    await run(await approve());
+    expect(await run(resolve())).toMatchObject({
+      buyerDiscount: { kind: "percent", percentDecimal: "50", minPurchaseAmountMinor: minor },
+      commission: { basis: "payable_amount", rules: [{ config: { reward: { amount: 1, currency: "RUB" } } }] },
+    });
+  }
+  for (const value of [1.001, 100000000]) {
+    const current = await read();
+    await db.update(p.program).set({ status: "pending_approval", revision: current.revision + 1, version: current.version + 1,
+      serverTracking: false, approvedBy: null, approvedAt: null, approvedEconomics: null,
+      config: { rewardConfig: { ...original.rewardConfig, referee: { type: "discount", ...minimum(value) } },
+        serverProposal: { currency: "RUB", basis: "payable_amount" } } }).where(eq(p.program.id, scope.programId));
+    const pending = await read();
+    expect(pending).toMatchObject({ status: "pending_approval", serverTracking: false });
+    expect(await outcome(await approve())).toBe("conflict");
+    expect(await read()).toEqual(pending);
+    expect(await run(resolve().pipe(Effect.flip))).toMatchObject({ reason: "inactive" });
+  }
+  expect(await db.$count(p.programReview, eq(p.programReview.programId, scope.programId))).toBe(3);
+  expect(await db.$count(p.event, eq(p.event.projectId, scope.projectId))).toBe(0);
+  expect(await db.$count(p.commission, eq(p.commission.projectId, scope.projectId))).toBe(0);
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, scope.projectId))).toBe(0);
+});
+
+it("a resolve queued behind a replacement sees inactive, then only the newly approved price and commission", async () => {
+  const { who, scope, terms, read, resolve, approve } = await checkout("review-race");
+  const initial = await run(resolve());
+  expect(initial).toMatchObject({ buyerDiscount: { percentDecimal: "50" },
+    commission: { basis: "payable_amount", rules: [{ config: { reward: { amount: 1, currency: "RUB" } } }] } });
+  const widgetConfig = { position: "bottom-left", title: "My retained invitation", triggerText: "Share our club", icon: "heart",
+    cssVariables: { "--primary": "#abcdef", "--radius": "17px" }, enabledPlatforms: {
+      telegram: true, facebook: false, instagram: false, linkedin: false, twitter: false, email: true, whatsapp: false,
+    } };
+  const { revision } = await run(updatePartnerProgram(who, { ...scope, revision: (await read()).revision, widgetConfig }));
+  const gate = hold(db, tx => tx.select().from(p.program).where(eq(p.program.id, scope.programId)).for("update"));
+  const pid = await gate.pid;
+  const writer = run(savePartnerProgram(who, { ...terms, revision, basis: "base_amount",
+    cash: { ...terms.cash, value: 3 }, discount: { ...terms.discount, value: 25 } }));
+  let pending;
+  try {
+    await expect.poll(() => waitingFor(db, pid)).toHaveLength(1);
+    pending = run(resolve().pipe(Effect.flip));
+    await expect.poll(() => lockWaiters(db)).toBe(2);
+  } finally { await gate.release(); }
+  expect((await writer).status).toBe("pending_approval");
+  expect(await pending).toMatchObject({ reason: "inactive" });
+  const retained = (await read()).widgetConfig;
+  expect(retained).toMatchObject(widgetConfig);
+  expect(Object.keys(retained!.enabledPlatforms)).toEqual(Object.keys(widgetConfig.enabledPlatforms));
+  await run(await approve());
+  const resolved = await run(resolve());
+  expect(resolved).toMatchObject({ buyerDiscount: { percentDecimal: "25" },
+    commission: { basis: "base_amount", rules: [{ config: { reward: { amount: 3, currency: "RUB" } } }] } });
+  const prior = initial.commission.rules[0]!;
+  expect(resolved.commission.rules[0]!.ruleId).not.toBe(prior.ruleId);
+  expect((await read()).rules.find(row => row.id === prior.ruleId)).toMatchObject({ isActive: false, config: prior.config });
+  expect(await db.$count(p.purchase, eq(p.purchase.projectId, scope.projectId))).toBe(0);
+  expect(await db.$count(p.commission, eq(p.commission.projectId, scope.projectId))).toBe(0);
 });

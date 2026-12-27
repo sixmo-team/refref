@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { consoleContracts, type ConsoleRequest, type PartnerRewardConfig } from "@refref/api-contracts/apps/v1";
-import { partnerSchema as p, schema } from "@refref/coredb";
-import { legacyWidgetDefaults } from "@refref/types";
+import { partnerSchema as p } from "@refref/coredb";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { lockLinkProject } from "../link-destinations.js";
 import { serverNow } from "../programs.js";
 import { fail, type Transaction } from "../service.js";
 import { admin, member, project, readProgram, scope } from "./admission.js";
-import { initialDesign } from "./design.js";
+import { programDesign } from "./design.js";
+import { programHistory } from "./program-history.js";
 import { verifiedLandingPage } from "./landing.js";
 import { partnerEffectiveRules, partnerTermsFingerprint } from "./membership.js";
 import { freezeEconomics, periodOf, reviewOf, settingsOf } from "./program-policy.js";
@@ -58,10 +58,13 @@ export const getPartnerProgram = member(consoleContracts["partner.get"].request.
   const config = settingsOf(row.config);
   const all = await allRules(tx, input);
   const shape = consoleContracts["partner.get"].response;
-  const design = shape.shape.widgetConfig.safeParse(config.widgetConfig).data;
+  const design = await programDesign(tx, input.projectId, config);
+  const legacy = config.notification !== undefined || config.actions !== undefined ? programHistory(config) : null;
   const brand = shape.shape.brandConfig.safeParse(config.brandConfig).data;
   return shape.parse({ ...stamp(row), templateId: row.templateId, name: row.name, mode: row.mode,
     serverTracking: row.serverTracking, ...editableReview(row, all), rules: all,
+    ...(legacy && { history: { installationComplete: legacy.installationComplete,
+      referralReward: legacy.reward && { amount: legacy.reward.amount, currency: legacy.reward.currency } } }),
     brandConfig: brand && verifiedLandingPage(brand.landingPageUrl, [brand.landingPageUrl]) ? brand : null,
     widgetConfig: design ? { ...design, referralLink: "" } : null });
 });
@@ -79,12 +82,13 @@ export const updatePartnerProgram = member(consoleContracts["partner.update"].re
   }
   const row = await lock(tx, input);
   const config = settingsOf(row.config);
-  const design = widgetConfig && settingsOf(config.widgetConfig);
+  const design = widgetConfig && await programDesign(tx, projectId, config, config.widgetConfig == null);
+  if (widgetConfig && !design) fail("conflict", "Reconcile the imported widget settings.");
   const [changed] = await tx.update(programs).set({ name, revision: row.revision + 1, updatedAt: sql`clock_timestamp()`,
     config: { ...config,
       ...(brandConfig && { brandConfig: { ...settingsOf(config.brandConfig), ...brandConfig } }),
-      ...(widgetConfig && design && { widgetConfig: {
-        ...legacyWidgetDefaults, ...design, ...widgetConfig,
+      ...(widgetConfig && design && { widgetChannelOrder: Object.keys(widgetConfig.enabledPlatforms ?? design.enabledPlatforms), widgetConfig: {
+        ...settingsOf(config.widgetConfig), ...design, ...widgetConfig, referralLink: "",
         ...(widgetConfig.cssVariables && { cssVariables: { ...settingsOf(design.cssVariables), ...widgetConfig.cssVariables } }),
       } }),
     },
@@ -169,9 +173,9 @@ export const savePartnerProgram = admin(consoleContracts["partner.configure"].re
   // Only a new shell has no design. Later reward saves, including reviews
   // of imported programs, must never regenerate a merchant's copy or colors.
   if (row.status === "pending_setup" && config.widgetConfig == null) {
-    const [product] = await tx.select({ name: schema.project.name }).from(schema.project).where(eq(schema.project.id, projectId));
-    const color = settingsOf(config.brandConfig).primaryColor;
-    config.widgetConfig = initialDesign(product!.name, draft.rewardConfig, typeof color === "string" ? color : undefined);
+    const design = await programDesign(tx, projectId, { ...config, rewardConfig: draft.rewardConfig }, true);
+    config.widgetConfig = design;
+    config.widgetChannelOrder = Object.keys(design!.enabledPlatforms);
   }
   const [changed] = await tx.update(programs).set({
     revision: row.revision + 1, version: row.version + 1, updatedAt: sql`clock_timestamp()`,

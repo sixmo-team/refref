@@ -1,5 +1,5 @@
 import {
-  inputRefcodeSchema, legacyWidgetConfigSchema, type LegacyClaims, type LegacyWidgetRequest,
+  inputRefcodeSchema, type LegacyClaims, type LegacyWidgetRequest,
 } from "@refref/api-contracts/v1";
 import { partnerInstalled, partnerSchema as p, schema } from "@refref/coredb";
 import { and, asc, desc, eq, notExists } from "drizzle-orm";
@@ -11,6 +11,7 @@ import {
 import { serverNow } from "../programs.js";
 import { fail, transaction, type Principal, type Transaction } from "../service.js";
 import { finishClassic } from "./commission.js";
+import { programDesign } from "./design.js";
 import { admitsClassicEvents, recordWidgetSignup } from "./events.js";
 import { activeAt, currentTermsId, issueCode, requireOwner, requirePerson } from "./membership.js";
 import { settingsOf } from "./program-policy.js";
@@ -94,8 +95,8 @@ export async function legacyWidget(tx: Transaction, claims: LegacyClaims, input:
   if (session && (program.id !== session.programId || !admitsClassicEvents(program)))
     fail("forbidden", "Invalid Console program.");
   const config = settingsOf(program.config);
-  const design = legacyWidgetConfigSchema.safeParse(config.widgetConfig);
-  if (!design.success) fail("not_found", "Widget configuration not found.");
+  const design = await programDesign(tx, projectId, config);
+  if (!design) fail("not_found", "Widget configuration not found.");
   if (!activeAt(program, await serverNow(tx)) || program.mode === "offer") fail("forbidden", "Widget not available.");
 
   // A closed or expired publication is not a pre-portal campaign. The widget
@@ -169,7 +170,7 @@ export async function legacyWidget(tx: Transaction, claims: LegacyClaims, input:
     if (!issued) throw new Error("Widget code was not issued.");
     code = issued.code;
   }
-  const { referralLink: _storedLink, ...presentation } = design.data;
+  const { referralLink: _storedLink, ...presentation } = design;
   return { config: presentation, code, eventId };
 }
 

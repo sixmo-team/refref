@@ -124,3 +124,28 @@ it("strict classic forms reject action injection, invalid priorities and unexecu
   const { id, revision } = consoleContracts["partner.ruleCreate"].response.parse(legal.json());
   expect((await send("partner.ruleUpdate", { programId, revision, id, actions: [] })).statusCode).toBe(400);
 });
+
+it("keeps the edited USD amount and priority under the original ID after retiring a classic rule", async () => {
+  const projectId = world.p2.sandboxProjectId;
+  const programId = "legacy-rewards";
+  await app.db.insert(p.program).values({ id: programId, projectId, mode: "classic", name: "Rewards",
+    templateId: "legacy-rewards", status: "active" });
+  const config = { ...bonus.config, trigger: { event: "purchase" }, participantType: "referrer",
+    reward: { ...bonus.config.reward, amount: 1 } };
+  const created = await send("partner.ruleCreate", { programId, revision: 1, name: "Cash", type: "referrer_purchase_reward", config });
+  const { id, revision } = consoleContracts["partner.ruleCreate"].response.parse(created.json());
+  const read = async () => (await send("partner.get", { programId }, member)).json().rules;
+  expect(await read()).toMatchObject([{ id, config, isActive: true }]);
+  const edited = { ...config, reward: { ...config.reward, amount: 2 } };
+  const change = await send("partner.ruleUpdate", { programId, revision, id, config: edited });
+  expect(await read()).toMatchObject([{ id, config: edited, isActive: true }]);
+  const toggle = (revision: number) => send("partner.ruleToggle", { programId, revision, id });
+  const off = await toggle(change.json().revision);
+  expect(off.json()).toMatchObject({ id, isActive: false });
+  const on = await toggle(off.json().revision);
+  expect(on.json()).toMatchObject({ id, isActive: true });
+  const reorder = await send("partner.ruleReorder", { programId, revision: on.json().revision, ruleOrders: [{ ruleId: id, priority: 17 }] });
+  expect(await read()).toMatchObject([{ id, priority: 17, isActive: true }]);
+  expect((await send("partner.ruleRemove", { programId, revision: reorder.json().revision, id })).statusCode).toBe(200);
+  expect(await read()).toMatchObject([{ id, priority: 17, config: edited, isActive: false }]);
+});

@@ -82,6 +82,16 @@ export function PartnerEditor(props: Project & { programId: string }) {
     <header className="space-y-1">
       <h1 className="text-xl font-semibold">{program.name}</h1>
       <p className="text-muted-foreground">{templateId} · {mode} · {status} · {tr("Версия", "Version")} {program.version}</p>
+      {program.history && <details className="text-sm">
+        <summary>{tr("История настройки", "Setup history")}</summary>
+        <p>{program.history.installationComplete
+          ? tr("Установка была отмечена как завершённая.", "Installation was marked complete.")
+          : tr("Нет отметки о завершении установки.", "No installation completion recorded.")}</p>
+        {program.history.referralReward && <p>{tr("Прежняя награда", "Historical referral reward")}:{" "}
+          {program.history.referralReward.amount} {program.history.referralReward.currency}</p>}
+        <p>{tr("История не подтверждает доставку и не задаёт текущие начисления.",
+          "History does not confirm delivery or define current payouts.")}</p>
+      </details>}
     </header>
     <div className="flex flex-wrap gap-1 border-b pb-2">
       {steps.map((label, index) => <Button key={index} size="sm" variant={step === index ? "default" : "ghost"}
@@ -108,10 +118,7 @@ export function PartnerEditor(props: Project & { programId: string }) {
           <Rewards program={program} save={(input, done) => void action.run("partner.configure", input, result => {
             done(); setSaved(tr("Награды сохранены.", "Rewards saved."));
             if (result.status !== "pending_approval") setStep(2);
-          })} />
-        </fieldset>}
-        {admin && status === "pending_approval" && <fieldset disabled={busy}>
-          <Approval key={program.reviewFingerprint} program={program} save={input => void action.run("partner.approve", input, () => {
+          })} approve={input => void action.run("partner.approve", input, () => {
             setSaved(tr("Условия одобрены.", "Terms approved.")); setStep(2);
           })} />
         </fieldset>}
@@ -225,7 +232,9 @@ function changedRate(next: Rate, old: Rate) {
     Number(next.value) !== Number(old.value) || next.currency !== old.currency);
 }
 
-function Rewards({ program, save }: { program: Program; save: Save<Configure> }) {
+type Approve = (input: ConsoleRequest<"partner.approve">) => void;
+
+function Rewards({ program, save, approve }: { program: Program; save: Save<Configure>; approve: Approve }) {
   const [draft, setDraft] = useState<Terms>();
   const [error, setError] = useState("");
   const active = program.rules.filter(rule => rule.isActive);
@@ -244,7 +253,8 @@ function Rewards({ program, save }: { program: Program; save: Save<Configure> })
   const reset = () => { setDraft(undefined); setError(""); };
   const cashChange = changedRate(cash, original.cash) || (cash.enabled && firstPaidOnly !== original.firstPaidOnly);
   const couponChange = !server && changedRate(coupon, original.coupon);
-  const discountChange = double && (changedRate(discount, original.discount) || minimum !== original.minimum || days !== original.days);
+  const discountChange = double && (changedRate(discount, original.discount) ||
+    discount.enabled && (minimum !== original.minimum || days !== original.days));
   const custom = active.filter(rule => rule.origin === "custom");
   const stack = custom.filter(({ config }) =>
     (cashChange && cash.enabled && config.trigger?.event === "purchase" && config.participantType === "referrer" && config.reward?.type === "cash") ||
@@ -253,7 +263,7 @@ function Rewards({ program, save }: { program: Program; save: Save<Configure> })
   const customCash = custom.filter(rule => rule.config.reward?.type === "cash");
   const hasCash = cash.enabled || customCash.length > 0;
   const needsBrand = program.status === "pending_setup" && !program.brandConfig;
-  return <form className="space-y-4" onSubmit={event => {
+  return <><form className="space-y-4" onSubmit={event => {
     event.preventDefault();
     if (revision !== program.revision || needsBrand) return;
     const rates = [cash, ...(double ? [discount] : server ? [] : [coupon])];
@@ -330,15 +340,21 @@ function Rewards({ program, save }: { program: Program; save: Save<Configure> })
     {error && <p role="alert" className="text-danger">{error}</p>}
     <SaveControls stale={revision !== program.revision} changed={!needsBrand && (!!draft || program.status === "pending_setup")}
       submit={tr("Сохранить награды", "Save rewards")} discard={reset} />
-  </form>;
+  </form>
+  {program.status === "pending_approval" && <Approval program={program} save={approve} dirty={!!draft}
+    key={JSON.stringify([program.reviewFingerprint, program.termsFingerprint, program.period, !!draft])} />}
+  </>;
 }
 
-function Approval({ program, save }: { program: Program; save: (input: ConsoleRequest<"partner.approve">) => void }) {
+function Approval({ program, save, dirty }: { program: Program; save: Approve; dirty: boolean }) {
+  const [confirmed, setConfirmed] = useState(false);
   const { programId, revision, version, period, currency, basis, termsFingerprint, reviewFingerprint, rewardConfig } = program;
   if (!currency || !rewardConfig) return <p role="alert">{tr("Сначала проверьте условия.", "Review the terms first.")}</p>;
   const discount = rewardConfig.referee;
-  return <form className="space-y-3 border-t pt-4" onSubmit={event => {
+  return <form className="space-y-3 border-t pt-4" onChange={event => setConfirmed(event.currentTarget.checkValidity())} onSubmit={event => {
     event.preventDefault();
+    if (dirty || !confirmed) return;
+    setConfirmed(false);
     // Never carry either confirmation over a refusal, even if the server
     // returns the same revision (e.g. an invalid effective rule).
     event.currentTarget.reset();
@@ -355,9 +371,10 @@ function Approval({ program, save }: { program: Program; save: (input: ConsoleRe
       {tr(" Минимум", " Minimum")}: {discount.minPurchaseAmount == null ? "—" : `${discount.minPurchaseAmount} ${discount.currency}`} ·
       {tr(" Дней от начала программы", " Days from program start")}: {discount.validityDays ?? "—"}</p>}
     <p>{tr("Условия", "Terms")}: <code>{termsFingerprint}</code><br />{tr("Редакция", "Review")}: <code>{reviewFingerprint}</code></p>
-    <label className={controls}><input type="checkbox" required className={check} />{tr("Подтверждаю расчёт v1 в минимальных единицах", "I approve v1 rounding in minor units")}: 1×50%→1, 3×50%→2, 101×2.5%→3</label>
-    <label className={controls}><input type="checkbox" required className={check} />{tr("Проверена политика владения", "I verified the ownership policy")}</label>
-    <Button type="submit">{tr("Одобрить условия", "Approve saved terms")}</Button>
+    {dirty && <p role="status">{tr("Сохраните или отмените правки перед одобрением.", "Save or discard changes before approval.")}</p>}
+    <label className={controls}><input type="checkbox" required disabled={dirty} className={check} />{tr("Подтверждаю расчёт v1 в минимальных единицах", "I approve v1 rounding in minor units")}: 1×50%→1, 3×50%→2, 101×2.5%→3</label>
+    <label className={controls}><input type="checkbox" required disabled={dirty} className={check} />{tr("Проверена политика владения", "I verified the ownership policy")}</label>
+    <Button type="submit" disabled={dirty || !confirmed}>{tr("Одобрить условия", "Approve saved terms")}</Button>
   </form>;
 }
 

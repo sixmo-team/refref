@@ -98,6 +98,7 @@ it("uses the session alone, never a full-access API key, active workspace, or su
     url: `${root}/projects/${projectId}/codes/${first.codeId}`, payload: { isActive } });
   expect((await toggle(loser, false)).statusCode).toBe(404);
   expect((await toggle(staff, false)).statusCode).toBe(404);
+  expect(await db.select().from(p.code).where(eq(p.code.id, first.codeId))).toMatchObject([{ isActive: true }]);
   await db.transaction(replace);
   expect((await join(winner)).statusCode).toBe(409);
   expect((await toggle(winner, false)).statusCode).toBe(200);
@@ -142,6 +143,16 @@ it("Одна покупка — две комиссии: UTC, exact wire amounts
   expect((await report(world.p1.projectId, to)).statusCode).toBe(404);
   expect((await report(projectId, new Date(to.getTime() + 1))).statusCode).toBe(400);
   expect((await report(projectId, from)).statusCode).toBe(400);
+  for (const days of [30, 90, 365]) {
+    const shorter = await report(projectId, new Date(from.getTime() + days * 86_400_000));
+    expect(shorter.json()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ codeId, programId, programName: "Readers", isActive: false, metrics: [
+        expect.objectContaining({ currency: "RUB", paidPurchases: 1, paidAmountMinor: "1000", netMinor: "100" }),
+        expect.objectContaining({ currency: "USD", paidPurchases: 1, paidAmountMinor: "2", netMinor: "0" }),
+      ] }),
+      expect.objectContaining({ code: "empty10", metrics: [] }),
+    ]));
+  }
   const response = await report(projectId, to);
   expect(response.statusCode).toBe(200);
   expect(response.headers["cache-control"]).toBe("private, no-store");
@@ -178,4 +189,50 @@ it("keeps Sandbox private and uses independent user and public document IP limit
     expect(refused.statusCode).toBe(429);
     expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0);
   } finally { await limited.close(); }
+});
+
+it("publishes the accepted edition once across concurrent personal joins and rolls back a refused acceptance", async () => {
+  const { projectId } = world.p3;
+  const programId = "personal-live";
+  const { termsId } = await publishFixture(db, projectId, programId, world.users.ownerB.userId);
+  const headers = await login("independent");
+  const userId = headers["x-refref-user"];
+  const url = `${root}/programs/${programId}/participation`;
+  expect((await app.inject({ url })).statusCode).toBe(401);
+  expect((await app.inject({ url, headers: { ...headers, "x-refref-user": world.users.ownerB.userId } })).statusCode).toBe(403);
+  expect((await app.inject({ url, headers })).json()).toMatchObject({
+    projectId, programId, state: "join", codes: [], rules: {
+      termsId, body: "Initial terms. ".repeat(20), version: 1,
+      economics: { currency: "RUB", basis: "payable_amount" },
+      effectiveRules: [{ config: { amountMinor: 70 } }, { config: { amountMinor: 30 } }],
+    },
+  });
+  const join = () => app.inject({ method: "POST", url: `${root}/programs/${programId}/join`, headers,
+    payload: { termsId, acceptRules: true, code: " Independent10 " } });
+  const sql = db.$client;
+  const people = await db.$count(schema.participant, eq(schema.participant.projectId, projectId));
+  await sql`ALTER TABLE partner.acceptance ADD CONSTRAINT refuse_acceptance CHECK (false) NOT VALID`;
+  try {
+    expect((await join()).statusCode).toBe(400);
+  } finally {
+    await sql`ALTER TABLE partner.acceptance DROP CONSTRAINT refuse_acceptance`;
+  }
+  expect(await db.$count(schema.participant, eq(schema.participant.projectId, projectId))).toBe(people);
+  expect(await db.$count(p.owner, eq(p.owner.projectId, projectId))).toBe(0);
+  expect(await db.$count(p.code, eq(p.code.projectId, projectId))).toBe(0);
+  expect(await db.$count(p.acceptance, eq(p.acceptance.projectId, projectId))).toBe(0);
+
+  const [first, retry] = await Promise.all([join(), join()]);
+  expect(first.statusCode).toBe(200);
+  expect(retry.json()).toEqual(first.json());
+  expect(first.json()).toMatchObject({ code: "independent10", programId, isActive: true });
+  expect(await db.$count(schema.workspaceMember, eq(schema.workspaceMember.userId, userId))).toBe(0);
+  expect(await db.$count(p.owner, eq(p.owner.projectId, projectId))).toBe(1);
+  expect(await db.$count(p.code, eq(p.code.projectId, projectId))).toBe(1);
+  expect(await db.select().from(p.acceptance).where(eq(p.acceptance.projectId, projectId))).toMatchObject([{ userId, termsId }]);
+  const wallet = await app.inject({ url: `${root}/projects/${projectId}/wallet?editRecipient=true`, headers });
+  expect(wallet.json()).toMatchObject({ recipient: null });
+  await expect(sql`UPDATE partner.terms SET body='rewritten' WHERE id=${termsId}`).rejects.toMatchObject({ code: "23514" });
+  await expect(sql`DELETE FROM partner.acceptance WHERE terms_id=${termsId}`).rejects.toMatchObject({ code: "23514" });
+  expect((await app.inject({ url, headers })).json()).toMatchObject({ state: "joined", codes: [first.json()] });
 });

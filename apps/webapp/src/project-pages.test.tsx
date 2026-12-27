@@ -3721,3 +3721,243 @@ describe("Workspace in the URL", () => {
     expect(authClient.organization.setActive).not.toHaveBeenCalled();
   });
 });
+
+it.each([true, false])("persists native showBadge=%s on a design write and a fresh read", async showBadge => {
+  const path = `${acmePath}/programs/program-a`;
+  let current = { ...program, config: { ...program.config, widgetConfig: { ...widgetConfig, showBadge: !showBadge } } };
+  core[`GET ${path}`] = () => current;
+  core[`PUT ${path}/config`] = body => {
+    current = { ...current, ...(body as Pick<typeof current, "config">) };
+    return current;
+  };
+  await open("/ws_a/prj_acme/programs/program-a?tab=widget");
+  await waitFor(() => expect(badgeSwitch().getAttribute("aria-checked")).toBe(String(!showBadge)));
+  click(badgeSwitch());
+  click(button("Save design changes"));
+  await waitFor(() => expect(requests(`GET ${path}`)).toHaveLength(2));
+  expect(requests(`PUT ${path}/config`).map(r => r.body)).toEqual([
+    { config: { ...program.config, widgetConfig: { ...widgetConfig, showBadge } } },
+  ]);
+  expect(badgeSwitch().getAttribute("aria-checked")).toBe(String(showBadge));
+});
+
+it("copies the revealed project secret only with permission and reports a denied clipboard write", async () => {
+  const clipboard: string[] = [];
+  let allowed = false;
+  core[`GET ${acmePath}/secrets`] = () => ({ clientId: "public-a", clientSecret: "private-a" });
+  await open("/ws_a/prj_acme/developers?tab=secrets");
+  await waitFor(() => expect(text()).toContain("public-a"));
+  const clipboardBefore = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    async writeText(value: string) {
+      if (!allowed) throw new DOMException("Denied", "NotAllowedError");
+      clipboard.push(value);
+    },
+  } });
+  try {
+    click(find('[aria-label="Reveal Client secret"]'));
+    expect(text()).toContain("private-a");
+    const copy = find('[aria-label="Copy Client secret"]');
+    click(copy);
+    await waitFor(() => expect(text()).toContain("Client secret was not copied"));
+    expect(clipboard).toEqual([]);
+    expect(copy.textContent).toBe("Copy");
+    allowed = true;
+    click(copy);
+    await waitFor(() => expect(copy.textContent).toBe("Copied"));
+    expect(clipboard).toEqual(["private-a"]);
+  } finally {
+    if (clipboardBefore) Object.defineProperty(navigator, "clipboard", clipboardBefore);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("opens the sole code-only customer match on Enter without leaking the search", async () => {
+  const path = `POST ${acmePath}/partner/search`;
+  core[path] = () => ({ participants: [{ id: "participant-a", name: null, email: null,
+    kind: "individual", externalId: "Customer 251" }], programs: [] });
+  const router = await open("/ws_a/prj_acme/programs");
+  await waitFor(() => expect(text()).toContain("Spring referrals"));
+  click(find("[data-search-trigger]"));
+  await waitFor(() => expect(find("input[cmdk-input]")).toBeTruthy());
+  const input = find<HTMLInputElement>("input[cmdk-input]");
+  enter(input, " BlueSEARCH2 ");
+  await waitFor(() => expect(document.querySelectorAll('[cmdk-item][aria-selected="true"]')).toHaveLength(1));
+  expect(find('[cmdk-item][aria-selected="true"]').textContent).toContain("Customer 251");
+  act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_acme/participants/participant-a"));
+  expect(router.state.location.href).not.toContain("BlueSEARCH2");
+  expect(requests(path)).toEqual([{ body: { query: "BlueSEARCH2" }, query: {} }]);
+});
+
+it.each([
+  ["participants?directory=native", "POST", "customers/directory", "email", "Email", "ada@example.test"],
+  ["developers?tab=events&directory=partner", "POST", "partner/activity", "status", "Status", "failed"],
+  ["rewards?directory=partner", "GET", "partner/rewards", "status", "Status", "approved"],
+] as const)("mountedFilters: %s keeps hidden filters and removes only the focused criterion", async (
+  route, method, operation, key, label, value,
+) => {
+  const path = `${method} ${acmePath}/${operation}`;
+  core[path] = () => ({ total: 0, rows: [], definitions: [] });
+  const router = await open(`/ws_a/prj_acme/${route}`);
+  await waitFor(() => expect(button("Apply filters")).toBeTruthy());
+  enter(field(key), value);
+  click(button("Apply filters"));
+  const remove = `[aria-label="Remove filter: ${label}"]`;
+  await waitFor(() => expect(find(remove).textContent).toContain(value));
+  const location = router.state.location.href;
+  expect(location.includes(value)).toBe(key === "status");
+  const latest = () => method === "GET" ? requests(path).at(-1)?.query : requests(path).at(-1)?.body;
+  await waitFor(() => expect(latest()).toMatchObject({ [key]: value }));
+  click(find("summary", "Columns"));
+  const column = find<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`);
+  click(column);
+  expect(field(key).closest("[hidden]")).not.toBeNull();
+  expect(find(remove).textContent).toContain(value);
+  expect(router.state.location.href).toBe(location);
+  click(column);
+  expect(field(key).closest("[hidden]")).toBeNull();
+  expect(field(key).value).toBe(value);
+  act(() => { field(key).focus(); field(key).dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })); });
+  expect(router.state.location.href).toBe(location);
+  const chip = find(remove);
+  act(() => { chip.focus(); chip.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })); });
+  await waitFor(() => expect(document.querySelector(remove)).toBeNull());
+  expect(document.activeElement).toBe(button("Apply filters"));
+  expect(field(key).value).toBe("");
+  expect(router.state.location.href).not.toContain(value);
+});
+
+it("mountedFilters: changes server order, hides cells, resets pages and drops private criteria on role loss", async () => {
+  const path = `POST ${acmePath}/customers/directory`;
+  core[path] = body => {
+    const { page, direction, email } = body as { page: number; direction: string; email?: string };
+    const ids = email ? [250, 251] : page === 26 ? [251] : [1, 2];
+    const rows = ids.map(id => ({ ...listed(id), email: `member${id}@example.test` }));
+    return { total: email ? 2 : 251, rows: direction === "asc" ? rows : rows.reverse() };
+  };
+  const router = await open("/ws_a/prj_acme/participants?directory=native");
+  await waitFor(() => expect(button("Last").disabled).toBe(false));
+  click(button("Last"));
+  await waitFor(() => expect(text()).toContain("member251@example.test"));
+  click(button("First"));
+  await waitFor(() => expect(text()).toContain("member1@example.test"));
+  enter(find<HTMLSelectElement>('select[aria-label="Sort by"]'), "email");
+  await waitFor(() => expect(requests(path).at(-1)?.body).toMatchObject({ sort: "email", page: 1 }));
+  click(button("Descending"));
+  await waitFor(() => expect(requests(path).at(-1)?.body).toMatchObject({ direction: "asc" }));
+  await waitFor(() => expect(find("tbody tr").textContent).toContain("member1@example.test"));
+  click(button("Last"));
+  await waitFor(() => expect(requests(path).at(-1)?.body).toMatchObject({ sort: "email", direction: "asc", page: 26 }));
+  enter(field("email"), "member25");
+  click(button("Apply filters"));
+  await waitFor(() => expect(requests(path).at(-1)?.body).toMatchObject({ page: 1, email: "member25" }));
+  await waitFor(() => expect(find("tbody tr").textContent).toContain("member250@example.test"));
+  expect(text()).toContain("member251@example.test");
+  click(find("summary", "Columns"));
+  const toggle = find<HTMLInputElement>('input[aria-label="Email"]');
+  click(toggle);
+  expect(find("tbody").textContent).not.toContain("@example.test");
+  click(toggle);
+  expect(find("tbody").textContent).toContain("member250@example.test");
+  click(button("Reset sort"));
+  await waitFor(() => expect(requests(path).at(-1)?.body).toMatchObject({ page: 1, sort: "createdAt", direction: "desc", email: "member25" }));
+  expect(router.state.location.href).not.toContain("member25");
+  member.role = "member";
+  await act(async () => { queryClient.setQueryData(["workspace-role", "ws_a"], { role: "member" }); });
+  await waitFor(() => expect(field("email").value).toBe(""));
+  expect(document.querySelector('[aria-label="Remove filter: Email"]')).toBeNull();
+  await waitFor(() => expect(requests(path).at(-1)?.body).not.toHaveProperty("email"));
+});
+
+it("mountedFilters: a refused directory clears private criteria and does not replay them on retry", async () => {
+  const path = `POST ${acmePath}/customers/directory`;
+  const hasEmail = (body: unknown) => body && typeof body === "object" && "email" in body;
+  core[path] = body => hasEmail(body)
+    ? json(403, { error: { code: "FORBIDDEN", message: "Directory access lost" } })
+    : { rows: [listed(1)], total: 1 };
+  const router = await open("/ws_a/prj_acme/participants?directory=native");
+  await waitFor(() => expect(text()).toContain("ext-participant-1"));
+  enter(field("email"), "private@example.test");
+  click(button("Apply filters"));
+  await waitFor(() => expect(document.querySelector('input[name="email"]')).toBeNull());
+  expect(text()).not.toContain("ext-participant-1");
+  expect(text()).not.toContain("private@example.test");
+  expect(router.state.location.href).not.toContain("private");
+  click(button("Retry"));
+  await waitFor(() => expect(text()).toContain("ext-participant-1"));
+  expect(field("email").value).toBe("");
+  expect(requests(path).filter(request => hasEmail(request.body))).toHaveLength(1);
+});
+
+it.each(["member", "owner"])("keeps the portal public but limits the project payout queue to its administrator (%s)", async role => {
+  member.role = role;
+  core[`GET ${acmePath}`] = () => ({ ...project, counterpartId: "prj_acme_sandbox", partnerPrograms: true });
+  const queue = `GET ${acmePath}/partner/payouts`;
+  core[queue] = () => ({ items: [], nextCursor: null });
+  core[`GET ${acmePath}/partner/catalog`] = () => [];
+  const router = await open("/ws_a/prj_acme/programs");
+  await waitFor(() => expect(text()).toContain("Spring referrals"));
+  expect(find('a[href="/participant-portal"]').textContent).toContain("Partner portal");
+  const href = "/ws_a/prj_acme/payouts";
+  const selector = `a[href="${href}"]`;
+  if (role === "member") {
+    expect(document.querySelector(selector)).toBeNull();
+    await act(async () => { await router.navigate({ href }); });
+    await waitFor(() => expect(text()).toContain("A workspace owner or administrator is required."));
+    expect(requests(queue)).toEqual([]);
+  } else {
+    await waitFor(() => expect(find(selector).textContent).toContain("Payouts"));
+    click(find(selector));
+    await waitFor(() => expect(text()).toContain("No matching requests."));
+    expect(router.state.location.pathname).toBe(href);
+    expect(requests(queue)).toEqual([{ body: undefined, query: {} }]);
+  }
+});
+
+it("keeps the partner program when requesting an inclusive custom period and replacing an empty chart with an error", async () => {
+  const path = `GET ${acmePath}/partner/performance`;
+  core[path] = () => ({ participants: 0, referrals: 0, participantTrend: 0, referralTrend: 0, top: [], series: [] });
+  const router = await open("/ws_a/prj_acme/analytics?source=partner&partnerProgramId=program-a");
+  await waitFor(() => expect(text()).toContain("No referrals in this period"));
+  core[path] = () => json(400, { error: { code: "INVALID_REQUEST", message: "Report unavailable" } });
+  enter(field("reportRange"), "custom");
+  enter(field("startDate"), "2024-02-28");
+  enter(field("endDate"), "2024-02-29");
+  submit(button("Apply dates"));
+  await waitFor(() => expect(text()).toContain("Report unavailable"));
+  expect(text()).not.toContain("No referrals in this period");
+  expect(router.state.location.search).toMatchObject({ partnerProgramId: "program-a", source: "partner" });
+  expect(requests(path).at(-1)?.query).toEqual({ programId: "program-a", startDate: "2024-02-28", endDate: "2024-02-29" });
+});
+
+it("mountedFilters: Backspace removes a hidden column criterion, retaining the rest and focus when storage is blocked", async () => {
+  const path = `POST ${acmePath}/partner/activity`;
+  core[path] = () => ({ total: 0, rows: [], definitions: [] });
+  const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Blocked", "SecurityError");
+  });
+  try {
+    const router = await open("/ws_a/prj_acme/developers?tab=events&directory=partner");
+    await waitFor(() => expect(button("Apply filters")).toBeTruthy());
+    enter(field("status"), "failed");
+    enter(field("eventType"), "signup");
+    click(button("Apply filters"));
+    await waitFor(() => expect(requests(path).at(-1)?.body).toMatchObject({ status: "failed", eventType: "signup" }));
+    click(find("summary", "Columns"));
+    click(find('input[aria-label="Status"]'));
+    expect(field("status").closest("[hidden]")).not.toBeNull();
+    const chip = find('[aria-label="Remove filter: Status"]');
+    act(() => { chip.focus(); chip.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true })); });
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ filters: { eventType: "signup" } }));
+    await waitFor(() => expect(requests(path).at(-1)?.body).not.toHaveProperty("status"));
+    expect(requests(path).at(-1)?.body).toMatchObject({ eventType: "signup" });
+    expect(document.activeElement).toBe(button("Apply filters"));
+    expect(router.state.location.href).not.toContain("failed");
+    click(button("Reset columns"));
+    expect(field("status").closest("[hidden]")).toBeNull();
+    expect(field("status").value).toBe("");
+  } finally {
+    blocked.mockRestore();
+  }
+});

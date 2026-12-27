@@ -5,20 +5,25 @@ import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { config } from "../../lib/config";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 import { formatPartnerDate, tr } from "../../lib/partner-language";
-import { DirectoryNav, DirectoryTable, linkStyle, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
+import { DirectoryAccess, DirectoryNav, DirectoryTable, linkStyle, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
 
 export function CustomerDirectory(props: DirectoryProps) {
+  return <DirectoryAccess><CustomerRows {...props} /></DirectoryAccess>;
+}
+
+function CustomerRows(props: DirectoryProps) {
   const { projectId, userId } = props;
   const workspaceId = useUrlWorkspaceId();
   const view = useDirectory(props, ["createdAt", "name", "email", "externalId"] as const, {
     name: tr("Имя", "Name"), email: "Email", externalId: tr("Внешний ID", "External ID"), kind: tr("Вид", "Kind"), createdAt: tr("Создан (UTC)", "Created (UTC)"),
-  });
+  }, "customers", [[tr("Клиент", "Customer")], ["Email", "email"], [tr("Внешний ID", "External ID"), "externalId"],
+    [tr("Вид", "Kind"), "kind"], [tr("Создан", "Created"), "createdAt"]]);
   const query = useConsoleQuery("customers.directory", view.input, projectId, { expectedUserId: userId });
   return <section className="flex-1 space-y-4 overflow-auto p-5">
     <h1 className="text-xl font-semibold">{tr("Клиенты", "Customers")}</h1>
     <DirectoryNav {...props} single />
     {view.controls}
-    <DirectoryTable query={query} pager={view.pager} columns={[tr("Клиент", "Customer"), "Email", tr("Внешний ID", "External ID"), tr("Вид", "Kind"), tr("Создан", "Created")]}
+    <DirectoryTable query={query} pager={view.pager} columns={view.columns}
       cells={row => [<Link className={linkStyle} to="/$workspaceId/$projectId/participants/$id" params={{ workspaceId, projectId, id: row.id }}>
         {row.name || row.id}</Link>, row.email, row.externalId, row.kind, formatPartnerDate(row.createdAt)]} />
   </section>;
