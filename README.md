@@ -201,12 +201,53 @@ bin directory with `btree_gist` installed. The command refuses a host network,
 probes IPv4 and IPv6 denial, installs from the frozen lock offline, builds the
 services and clients, and runs packed SDK and widget consumers. It starts a
 new durable cluster on port 55432, migrates it twice, verifies signup in
-Chromium with captured email, rejects verification replay from another
+Chromium through a non-forwarding STARTTLS relay, rejects verification replay from another
 browser, checks invitation acceptance after password recovery, switches
 Sandbox/Live and installs both program types. It checks worker credit,
-replay, manual fulfillment and an ACME referral
-between separate browser contexts. Its data is disposable. This is not a
-private deployment approval.
+replay, manual fulfillment and an ACME referral between separate browser contexts.
+The buyer pays a simulated invoice and retries it. The API and the referrer's
+widget must agree on one USD 6.00 credit. Its data is disposable. This is not a
+private deployment approval. The same run joins two published programs by
+keyboard at 375 px and switches projects in two tabs with a delayed response.
+
+Auth cookies use the `refref` prefix. When upgrading an instance that used
+the Better Auth default, sign in again; old cookie names are not accepted.
+
+### Local parity observations
+
+`node scripts/local-parity.mjs check` verifies `test-bindings.tsv` against
+the parity register and the contents of every linked test file. Its first
+line is the reviewed fingerprint. Row numbers include the register header;
+`.` means the row's target suite and `*N` requires N distinct test titles
+at that location. After moving a test, review its assertion
+and line references before updating the stamp with `fingerprint`.
+
+In a clean checkout run `node scripts/local-parity.mjs start DIR` with a
+new directory outside version control. Collect Vitest JSON with
+`--includeTaskLocation` (`*.vitest.json`), Playwright JSON (`*.playwright.json`)
+and Node results (`--test-reporter=./scripts/local-parity.mjs`, `*.node.jsonl`)
+there. For the isolated build use `node scripts/loopback.mjs --jsonl >
+DIR/loopback.node.jsonl`. In the same kind of **loopback-only network
+namespace**, with the built apps, PostgreSQL 16, OpenSSL and nginx with
+the stream module, run `node --test --test-reporter=./scripts/local-parity.mjs
+--test-reporter-destination=DIR/gateway.node.jsonl scripts/gateway-probes.test.mjs`.
+`REFREF_NGINX_ROOT` can point at an extracted nginx installation with
+`usr/sbin/nginx`, `usr/lib/nginx` and `etc/nginx`. This starts and stops only
+fresh temporary clusters, never an operator's database. Local probes do not
+prove Docker network isolation. Run `node scripts/local-parity.mjs report DIR`
+on the same commit. `observations.json` records actual test locations, titles,
+results and unresolved requirements. `controls.tsv` groups them by feature,
+with line numbers in `parity.tsv` for the matrix entry and every outstanding
+case. A missing local test is fatal, including when both trees missed it.
+Only a test explicitly marked `@vm` in the binding table can remain pending
+as `operator`. It still requires a real stand for release. `observed` means every linked declaration
+was seen without a failed or skipped variant, not that every business assertion
+was independently certified. Missing, unbound and external checks are not
+passes. This report never authorizes deployment or replaces release evidence.
+For the merge, start a fresh run, then use `report MERGE_DIR PORT_DIR`.
+The second parent must be the previously tested port with the identical
+Git tree. Both runs must contain the same test titles, locations and
+multiplicities; `unseen` lists missing declarations, including VM-only tests.
 
 ### Private verification only
 
