@@ -21,7 +21,7 @@ vi.hoisted(() => vi.stubEnv("VITE_API_URL", "https://api.example.test"));
 
 // The Better Auth client of core: one signed-in user, whose last-used
 // Workspace is Alpha, and who is also a member of Bravo.
-const member = vi.hoisted(() => ({ role: "owner" }));
+const member = vi.hoisted(() => ({ role: "owner", tailRole: "member", denyContinuation: false }));
 const authClient = vi.hoisted(() => {
   const organizations = [
     {
@@ -89,23 +89,30 @@ const authClient = vi.hoisted(() => {
         }),
       ),
       listMembers: vi.fn(
-        answer(({ query }: { query?: { organizationId?: string } }) => ({
-          members: [
-            {
-              id: "member-a",
-              // The member row of the Workspace that the card asked for.
-              organizationId: query?.organizationId ?? "ws_a",
-              userId: "user-a",
-              role: "owner",
-              createdAt: new Date("2026-09-01T00:00:00.000Z"),
-              user: session.user,
-            },
-          ],
-          total: 1,
-        })),
+        answer(({ query }: { query?: {
+          organizationId?: string; limit?: number; offset?: number; filterValue?: string;
+        } }) => {
+          const { organizationId = "ws_a", limit = 100, offset = 0, filterValue } = query ?? {};
+          if (offset > 0 && member.denyContinuation)
+            throw Object.assign(new Error("Forbidden"), { status: 403, error: { message: "Team access lost." } });
+          const rows = [{
+            id: "member-a", organizationId, userId: "user-a", role: member.role,
+            createdAt: new Date("2026-09-01T00:00:00.000Z"), user: session.user,
+          }];
+          if (organizationId === "ws_b") {
+            for (let i = 1; i <= 100; i++) rows.push({
+              id: `member-b${String(i).padStart(3, "0")}`, organizationId, userId: `user-b${i}`,
+              role: i === 1 && member.role !== "owner" ? "owner" : i === 100 ? member.tailRole : "member",
+              createdAt: new Date("2026-09-02T00:00:00.000Z"),
+              user: { ...session.user, id: `user-b${i}`, name: i === 100 ? "Lin Chen" : `Bravo ${i}`, email: `b${i}@example.test` },
+            });
+          }
+          const matches = rows.filter(row => !filterValue || row.role === filterValue);
+          return { members: matches.slice(offset, offset + limit), total: matches.length };
+        }),
       ),
       listInvitations: answer(() => []),
-      hasPermission: answer(() => ({ success: true, error: null })),
+      hasPermission: answer(() => ({ success: member.role !== "member", error: null })),
     },
     useSession: () => sessionState,
     useListOrganizations: () => ({ data: organizations, isPending: false }),
@@ -127,7 +134,7 @@ const authClient = vi.hoisted(() => {
     apiKey: { delete: vi.fn().mockResolvedValue({}) },
   };
 });
-vi.mock("./lib/auth-client", () => ({ authClient }));
+vi.mock("./lib/auth-client", () => ({ authClient, listWorkspaceInvitations: async () => [] }));
 
 import { defaultWidgetConfig, programTemplates } from "@refref/types";
 import { consoleQuery } from "./lib/console";
@@ -554,13 +561,15 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetch);
   queryClient.clear();
   member.role = "owner";
+  member.tailRole = "member";
+  member.denyContinuation = false;
   enrollment.endsAt = null;
   reward.void = null;
   reward.netAmountMinor = "2500";
   core = {
     ...Object.fromEntries(["ws_a", "ws_b"].map(id => [`GET /apps/v1/workspaces/${id}/team`, () => ({
       currentUserId: "user-a", currentUserRole: member.role,
-      counts: { total: 1, owners: 1, admins: 0 },
+      counts: { total: id === "ws_b" ? 101 : 1, owners: 1, admins: Number(id === "ws_b" && member.tailRole === "admin") },
       members: [{ memberId: "member-a", userId: "user-a", name: "Ada", email: "ada@example.test",
         avatar: null, role: member.role, joinedAt: at, isCurrentUser: true }],
     })])),
@@ -2021,6 +2030,9 @@ describe("Complete project directories", () => {
     enter(field("ruleName"), "My change");
     submit(button("Save rule"));
     await waitFor(() => expect(text()).toContain("Their change"));
+    expect(document.querySelector('[name="ruleName"]')).toBeNull();
+    click(button("Edit Their change"));
+    expect(field("ruleName").value).toBe("Their change");
     expect(requests(patch)).toHaveLength(1);
     expect(requests(patch)[0]?.body).toEqual({ programId, revision: 2, name: "My change" });
   });
@@ -3509,6 +3521,56 @@ describe("Workspace in the URL", () => {
     expect(requests("GET /apps/v1/workspaces/ws_a/team")).toEqual([]);
   });
 
+  it("reports a refused continuation without exposing the partial directory", async () => {
+    member.denyContinuation = true;
+    await open("/ws_b/settings/members");
+    await waitFor(() => expect(text()).toContain("Team access lost."));
+    expect(text()).not.toContain("Bravo 1");
+    expect(text()).not.toContain("Change role");
+  });
+
+  it("finds and promotes the 101st member without mixing Workspaces or retaining old permissions", async () => {
+    const rolePath = "POST /apps/v1/workspaces/ws_b/team/role";
+    core[rolePath] = () => {
+      member.tailRole = "admin";
+      return { memberId: "member-b100" };
+    };
+    const router = await open("/ws_b/settings/members");
+    await waitFor(() => expect(text()).toContain("Bravo 1"));
+    expect(find<HTMLButtonElement>('tr button[aria-label="Leave Workspace"]').disabled).toBe(true);
+    click(find('button[aria-label="Last page"]'));
+    await waitFor(() => expect(text()).toContain("Lin Chen"));
+    enter(find<HTMLInputElement>('input[type="search"]'), "Lin Chen");
+    await waitFor(() => expect(text()).toContain("1–1 of 1"));
+    expect(find("tbody").textContent).toContain("Lin Chen");
+    enter(find<HTMLInputElement>('input[type="search"]'), "B100@EXAMPLE.TEST");
+    await waitFor(() => expect(text()).toContain("1–1 of 1"));
+    expect(find("tbody").textContent).toContain("Lin Chen");
+    expect(text()).toContain("101 members · 1 owners · 0 admins");
+    click(button("Change role"));
+    click(find("#member-member-b100-role-admin"));
+    click(button("Save"));
+    await waitFor(() => expect(text()).toContain("101 members · 1 owners · 1 admins"));
+    expect(requests(rolePath)).toEqual([{ body: { memberId: "member-b100", role: "admin" }, query: {} }]);
+    await waitFor(() => expect(find("tbody").textContent).toContain("Admin"));
+    enter(find<HTMLInputElement>('input[type="search"]'), "");
+    member.role = "member";
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ["console", "ws_b", "workspace.team"] }); });
+    await waitFor(() => {
+      expect(text()).toContain("Bravo 1");
+      expect(text()).not.toContain("Change role");
+    });
+    member.role = "owner";
+    await act(async () => { await router.navigate({ to: "/$workspaceId/settings/members", params: { workspaceId: "ws_a" } }); });
+    await waitFor(() => {
+      expect(text()).toContain("1 members · 1 owners · 0 admins");
+      expect(find("tbody").textContent).toContain("Ada");
+      expect(text()).toContain("Change role");
+    });
+    expect(text()).not.toContain("Bravo 1");
+    expect(text()).not.toContain("Lin Chen");
+  });
+
   it("shows the Workspace members page under the Workspace URL", async () => {
     await open("/ws_a/settings/members");
     await waitFor(() =>
@@ -3517,8 +3579,9 @@ describe("Workspace in the URL", () => {
     expect(find("a", "Team").getAttribute("href")).toBe(
       "/ws_a/settings/members",
     );
-    expect(find("a", "API").getAttribute("href")).toBe(
-      "/ws_a/settings/api-keys",
+    // The title renders before the independent admin role query resolves.
+    await waitFor(() =>
+      expect(find("a", "API").getAttribute("href")).toBe("/ws_a/settings/api-keys"),
     );
     expect(find("a", "Back to app").getAttribute("href")).toBe("/ws_a");
     await waitFor(() =>

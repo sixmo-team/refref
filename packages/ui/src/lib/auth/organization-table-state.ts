@@ -196,7 +196,8 @@ export function useOrganizationTableState(
       defaultPageSize,
       {
         columnFilters,
-        globalFilter,
+        // Member and invitation searches can contain names or email addresses.
+        globalFilter: "",
         pagination,
         sorting,
       },
@@ -206,7 +207,6 @@ export function useOrganizationTableState(
     adapters,
     columnFilters,
     defaultPageSize,
-    globalFilter,
     pagination,
     sorting,
     stateKey,
@@ -244,7 +244,6 @@ export function useOrganizationTableState(
         stableAllowedColumnIds,
       );
       columnFiltersAtom.set(next.columnFilters);
-      globalFilterAtom.set(next.globalFilter);
       sortingAtom.set(next.sorting);
       paginationAtom.set(next.pagination);
       restoringUrlState.current = false;
@@ -257,7 +256,6 @@ export function useOrganizationTableState(
     columnFiltersAtom,
     columnVisibilityAtom,
     defaultPageSize,
-    globalFilterAtom,
     paginationAtom,
     sortingAtom,
     stableAllowedColumnIds,

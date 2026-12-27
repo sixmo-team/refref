@@ -1,10 +1,13 @@
 import {
   useCallback,
   useMemo,
+  useState,
   type ComponentProps,
   type ReactNode,
 } from "react";
 import { Link, useRouteContext, useRouter } from "@tanstack/react-router";
+import { QueryCache, QueryClient } from "@tanstack/react-query";
+import type { Member, User } from "better-auth/client";
 import { AuthProvider } from "@refref/ui/components/auth/auth-provider";
 import {
   authUIOptions,
@@ -31,7 +34,15 @@ const options = authUIOptions(config.authAppURL, config);
  * pages read the Better Auth client from `ConsoleAuthClientProvider` in the
  * signed-in layout.
  */
-export function AuthUI({ children }: { children: ReactNode }) {
+export function AuthUI({ children, team = false }: { children: ReactNode; team?: boolean }) {
+  // The Team card remounts on a Workspace or role change. Don't reuse its
+  // directory, permissions or invitations in the next scope.
+  const [cache] = useState(() => team ? new QueryClient({
+    defaultOptions: { queries: { staleTime: 30_000, gcTime: 0 }, mutations: { gcTime: 0 } },
+    queryCache: new QueryCache({
+      onError: (_error, query) => query.setState({ data: undefined, dataUpdatedAt: 0 }),
+    }),
+  }) : queryClient);
   const router = useRouter();
   // Workspace settings live under the Workspace's URL. The organization
   // plugin finds a Workspace by its slug, so the provider gets the slug of
@@ -79,7 +90,7 @@ export function AuthUI({ children }: { children: ReactNode }) {
       key={workspaceId}
       authClient={client}
       {...options}
-      queryClient={queryClient}
+      queryClient={cache}
       plugins={plugins}
       navigate={navigate}
       Link={AuthUILink}
@@ -109,6 +120,45 @@ function authUIClient(expectedId: string, open: (workspaceId: string | null) => 
     if (!expectedId || expectedId !== organizationId) throw new Error("Workspace changed");
     return expectedId;
   }
+  const listMembers = async (input: NonNullable<Parameters<typeof authClient.organization.listMembers>[0]>) => {
+    const { query, fetchOptions } = input;
+    const organizationId = scope(query?.organizationId ?? "");
+    // A slug overrides the ID in Better Auth. Never let it change this scope.
+    if (query?.organizationSlug) throw new Error("Workspace changed");
+    // Keep explicit pages (including the one-row owner check), filters and
+    // sorting on Better Auth. Only the searchable table needs every page.
+    if (query?.limit !== undefined || query?.offset !== undefined || query?.filterField || query?.sortBy)
+      return authClient.organization.listMembers(input);
+
+    // A unique order keeps offset pages stable. Don't present an incomplete
+    // directory if membership changes during the read.
+    const limit = 100;
+    const seen = new Set<string>();
+    let data: { members: (Member & { user: Partial<User> })[]; total: number } | null = null;
+    do {
+      fetchOptions?.signal?.throwIfAborted();
+      const result = await authClient.organization.listMembers({
+        query: { organizationId, limit, offset: seen.size, sortBy: "id", sortDirection: "asc" },
+        fetchOptions: { ...fetchOptions, throw: false },
+      });
+      if (result.error) {
+        if (fetchOptions?.throw) throw result.error;
+        return result;
+      }
+      const page = result.data;
+      if ((data && page.total !== data.total) ||
+          page.members.length !== Math.min(limit, page.total - seen.size))
+        throw new Error("Team changed. Refresh and try again.");
+      for (const row of page.members) {
+        if (row.organizationId !== organizationId || seen.has(row.id))
+          throw new Error("Team changed. Refresh and try again.");
+        seen.add(row.id);
+      }
+      if (data) data.members.push(...page.members);
+      else data = page;
+    } while (seen.size < data.total);
+    return fetchOptions?.throw ? data : { data, error: null };
+  };
   const removeMember = async ({ organizationId, memberIdOrEmail }: { organizationId: string; memberIdOrEmail: string }) =>
     consoleClient(scope(organizationId), "workspace.removeMember", { memberId: memberIdOrEmail })
       .then(async result => { await refreshTeam(organizationId); return result; });
@@ -131,6 +181,7 @@ function authUIClient(expectedId: string, open: (workspaceId: string | null) => 
   const organization = new Proxy(authClient.organization, {
     get(target, key, receiver) {
       if (key === "leave") return leave;
+      if (key === "listMembers") return listMembers;
       if (key === "listInvitations") return (input: {
         query: { organizationId: string }; fetchOptions?: { signal?: AbortSignal; throw?: boolean };
       }) => listWorkspaceInvitations(scope(input.query.organizationId), input);

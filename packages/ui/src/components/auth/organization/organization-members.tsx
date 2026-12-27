@@ -265,7 +265,11 @@ export function OrganizationMembers({
           !(targetIsOwner && (ownerCount === undefined || ownerCount <= 1))
         );
       },
-      globalFilterFn: "includesString",
+      globalFilterFn: (row, _column, value) => {
+        const { name, email } = row.original.user;
+        const query = String(value).toLowerCase();
+        return !!(name?.toLowerCase().includes(query) || email?.toLowerCase().includes(query));
+      },
       getRowId: (member) => member.id,
       manualFiltering: paged,
       manualPagination: paged,

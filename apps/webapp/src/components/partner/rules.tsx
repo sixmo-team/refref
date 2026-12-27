@@ -94,7 +94,7 @@ export function PartnerRules(props: Scope) {
     {action.notice}
     <fieldset className="space-y-3" disabled={action.busy || program.isFetching}>
       {editable && !form && <Button size="sm" variant="outline" onClick={() => setEditing({ revision })}>{tr("Добавить правило", "Add rule")}</Button>}
-      {editable && form && <RuleForm key={revision} rule={form.rule} cancel={() => setEditing(undefined)} save={(fields, termsEdited) => {
+      {editable && form && <RuleForm rule={form.rule} cancel={() => setEditing(undefined)} save={(fields, termsEdited) => {
         const close = () => setEditing(undefined);
         const rule = form.rule;
         if (!rule) return void action.run("partner.ruleCreate", { ...scope, ...fields }, close);

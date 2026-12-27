@@ -5,7 +5,8 @@ import { ChangeEmail } from "@refref/ui/components/auth/settings/account/change-
 import { UserProfile } from "@refref/ui/components/auth/settings/account/user-profile";
 import { AuthUI } from "../../lib/auth-ui";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
-import { useConsoleQuery } from "../../lib/console";
+import { useRouteContext } from "@tanstack/react-router";
+import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 
 /**
  * The Better Auth UI cards of the settings pages, with their provider. The
@@ -34,12 +35,14 @@ export function WorkspaceGeneralCards() {
  */
 export function WorkspaceMembersCards() {
   const admin = useIsWorkspaceAdmin();
-  const team = useConsoleQuery("workspace.team", { limit: 1 });
+  const workspaceId = useUrlWorkspaceId();
+  const userId = useRouteContext({ from: "/_app", select: context => context.userId });
+  const team = useConsoleQuery("workspace.team", { limit: 1 }, undefined, { expectedUserId: userId });
   if (team.isError) return <p role="alert">Team unavailable. Check your Workspace access.</p>;
   if (!team.data) return <p role="status">Loading team…</p>;
   const { counts, currentUserRole } = team.data;
   return (
-    <AuthUI>
+    <AuthUI team key={`${workspaceId}:${userId}:${currentUserRole}`}>
       <div className="flex flex-col gap-6">
         <p className="text-sm text-muted-foreground" aria-live="polite">
           {counts.total} members · {counts.owners} owners · {counts.admins} admins
