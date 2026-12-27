@@ -1,4 +1,4 @@
-a564671afe70e4466598dd60a38bc4d119154260fa324f88404dd5611c16d455
+985967feea78ee1f787c75dc33575d2445cd423fba9bfa26ff3d9dec40c3fcee
 rows	tests	reason
 2	.:59,.:75,.:86,.:97,.:122	Reject a changed parent, mode, auto-merge or unexpected path. Check real candidate separately with checkIntegration.
 3,107	.:43,.:58,.:66,.:119	Only approved complete sources without private material can be served and observed. Publication itself needs external verification.
@@ -6,7 +6,7 @@ rows	tests	reason
 5	.:469,.:416,.:372	Current membership and role govern project access; removal and foreign scope deny access independently of session selection.
 6	.:282,apps/webapp/src/app.test.tsx:366	Switch two simultaneous tabs while a real response for the old project is held; preserve only the selected account and code.
 7	.:202,.:302,apps/core/test/partner.db.test.ts:44,.:315	Anonymous, wrong-address, unverified and expired attempts grant nothing; only the intended member can join, not a supplied or foreign identity.
-8	.:1419,.:1446,.:664,.:950,.:1028,.:1510,apps/core/test/team.db.test.ts:239*2,.:1465	Real password, mailbox, magic, OAuth and logout transitions reject expired or replayed credentials and invalidate sessions after reset.
+8	.:1421,.:1448,.:666,.:952,.:1030,.:1512,apps/core/test/team.db.test.ts:239*2,.:1467	Real password, mailbox, magic, OAuth and logout transitions reject expired or replayed credentials and invalidate sessions after reset.
 9	.:131*3,.:277*2,scripts/loopback.integration.test.mjs:282	The mailbox receives working recovery, invitation and magic links; delivery diagnostics expose neither recipient nor link.
 10	.:250,apps/core/test/team.db.test.ts:202,scripts/loopback.integration.test.mjs:282	Unsafe returns fail before mail. Opening an invitation or using another mailbox cannot accept it.
 11	.:13@vm,apps/auth/src/magic-link.test.tsx:128*28,scripts/loopback.integration.test.mjs:282,apps/core/test/partner.db.test.ts:44	Closed installs cannot self-register; the open program flow verifies only that account, with no automatic merchant rights.
@@ -112,7 +112,7 @@ rows	tests	reason
 112	.:18*3	Without external analytics, including unavailable diagnostics, merchant signup grants one owner role and portal signup grants none.
 113	.:163,.:209	Independent member and live invitation counts enforce 99/100/101 transitions, permit a raised limit and free only the canceled seat.
 114	.:118	The default key works beyond request ten, shares 120 per minute across aliases and replicas, and recovers independently of other scopes.
-115	packages/auth/test/api-keys.integration.test.ts:1091*5,.:95*2,scripts/transfer-identities.test.mjs:132,apps/core/test/key-inventory.db.test.ts:184	Both environments honor 30/90/180/365/730 days, reject 731, store Never separately and never extend expiry during replacement.
+115	packages/auth/test/api-keys.integration.test.ts:1093*5,.:95*2,scripts/transfer-identities.test.mjs:132,apps/core/test/key-inventory.db.test.ts:184	Both environments honor 30/90/180/365/730 days, reject 731, store Never separately and never extend expiry during replacement.
 116	.:130*7,.:64*2,apps/e2e/sanity/tests/core-journey.spec.ts:36@vm	The complete inventory matches PostgreSQL at 51/100/101/201 including tied timestamps; revoking a tail key disables use on a second replica.
 117	.:1197,apps/e2e/sanity/tests/core-journey.spec.ts:36@vm,apps/core/test/console.db.test.ts:372	Pagination reaches an owned tail Workspace; its bookmark works until removal and a foreign one stays hidden.
 118	.:1197,packages/auth/test/api-keys.integration.test.ts:209,apps/core/test/team.db.test.ts:188,apps/core/test/team.db.test.ts:302	Mixed historical rows do not hide live invitations; expired and canceled grants cannot be consumed, and resend preserves one row.
@@ -120,7 +120,7 @@ rows	tests	reason
 120	.:434,.:465,.:476,scripts/local-source.integration.test.mjs:366@vm,scripts/isolation.test.mjs:66,scripts/private-stack.test.mjs:251	Clean offline builds require pinned local inputs and no network; missing, wrong-architecture or wrong-loader native artifacts fail instead of downloading a fallback.
 121	.:10*2,scripts/runtime.integration.test.mjs:41@vm,scripts/local-source.integration.test.mjs:366@vm	Isolated launchers use private environments, not external secrets; injected DSN, Compose and telemetry overrides cannot replace the local installation and a bad operation fails.
 122	.:53,scripts/local-source.integration.test.mjs:366@vm	Daemon-free VM loop preserves a foreign listener and unchanged DB on conflict, observes hot reload and API socket replacement and signs in after restart.
-123	.:112@vm,scripts/local-parity.test.mjs:12,scripts/local-parity.test.mjs:63,scripts/local-parity.test.mjs:74,apps/e2e/sanity/tests/acme.spec.ts:467@vm	Runner rejects an invalid DB target; fresh case reports reject skipped, failed or mismatched reruns and require the actual paid browser journey.
+123	.:112@vm,scripts/local-parity.test.mjs:12,scripts/local-parity.test.mjs:72,scripts/local-parity.test.mjs:83,apps/e2e/sanity/tests/acme.spec.ts:467@vm	Runner rejects an invalid DB target; fresh case reports reject skipped, failed or mismatched reruns and require the actual paid browser journey.
 124	.:611	A PR-supplied key and signed report cannot start chained install; independent CI identity, read-only permissions and non-publication require hosted workflow review.
 125	.:366@vm	The isolated source VM boots production-only deployed API, Refer and Core directly under Node; checks health, exact YAML, SIGTERM exit and released sockets.
 126	.:25@vm,scripts/profiles.test.mjs:44,scripts/private-db.integration.test.mjs:45@vm,apps/e2e/sanity/tests/acme.spec.ts:467@vm	Private migration starts with no people or Projects; opt-in demo creates its own owner and the isolated browser observes the USD 6 reward.
@@ -136,7 +136,7 @@ rows	tests	reason
 136	.:9,.:38@vm,scripts/public-profile.test.mjs:77,scripts/public-profile.test.mjs:91,scripts/profiles.test.mjs:132	Second origin set binds classic hosts explicitly; mismatched domains and demo links outside the configured Refer/store origins are refused.
 137	.:128*2	Take the disposable database down and back up: gateway and Refer stay live; Core and API return 503 with no diagnostics, then 200.
 138	.:38@vm,scripts/log-privacy.test.mjs:49,scripts/autonomy.integration.test.mjs:156@vm	TLS gateway rejects oversized POST with 413 and protected bursts with 429 independently of static requests; request templates and isolated log evidence exclude secret markers.
-139	.:5,apps/webapp/src/lib/env.test.ts:16,scripts/public-profile.test.mjs:55,scripts/public-profile.test.mjs:91,scripts/profiles.test.mjs:44,scripts/profiles.test.mjs:98,apps/auth/src/magic-link.test.tsx:128*28,packages/auth/test/api-keys.integration.test.ts:1049,packages/auth/test/api-keys.integration.test.ts:1037,packages/auth/test/api-keys.integration.test.ts:1510	Auth and Console share public method flags; Core enforces closed signup, mismatched private builds are rejected and demo explicitly enables registration.
+139	.:5,apps/webapp/src/lib/env.test.ts:16,scripts/public-profile.test.mjs:55,scripts/public-profile.test.mjs:91,scripts/profiles.test.mjs:44,scripts/profiles.test.mjs:98,apps/auth/src/magic-link.test.tsx:128*28,packages/auth/test/api-keys.integration.test.ts:1051,packages/auth/test/api-keys.integration.test.ts:1039,packages/auth/test/api-keys.integration.test.ts:1512	Auth and Console share public method flags; Core enforces closed signup, mismatched private builds are rejected and demo explicitly enables registration.
 140	.:44@vm,scripts/isolation.test.mjs:87,apps/core/test/mail.node.test.mjs:63,apps/core/test/mail.node.test.mjs:87,apps/core/test/mail.test.ts:130*5,apps/e2e/sanity/tests/autonomy.spec.ts:93@vm	Only the approved TLS relay and mailbox see the action, with no private capture or downgrade on invalid certificates.
 141	.:18*3,apps/e2e/sanity/tests/private-usage.spec.ts:16@vm	Fixed error codes count only when enabled; real signup and sign-out continue with diagnostics disabled or unavailable, including the private browser profile.
 142	.:18*3,scripts/runtime.integration.test.mjs:41@vm	Without analytics or with a failed sink local authentication works; private VM bootstrap re-verifies the same owner, Workspace and login after restart.
@@ -145,37 +145,37 @@ rows	tests	reason
 145	.:222@vm,.:223@vm,scripts/test-receiver.test.mjs:12,packages/referral/test/custom-rewards.integration.test.ts:1167,scripts/isolation.test.mjs:66	No lookup or delivery after revocation or while paused; isolated TLS receiver verifies exact signature, event ID and 202, then replay produces no duplicate.
 146	.:366@vm,apps/api/test/asset-delivery.test.mjs:473@vm	Clean offline build and changed local bundles return exact JS with CORS; isolated TLS alias probes compare release bytes without an external fetch.
 147	.:156@vm,.:203@vm,.:222@vm,.:223@vm,apps/e2e/sanity/tests/autonomy.spec.ts:93@vm,scripts/isolation.test.mjs:66	On fresh and B/F restored VM fixtures, API, sign-in and worker read-back need no external provider; unexpected or missing network evidence is rejected.
-148	apps/api/test/app.test.ts:88,.:131*3,packages/auth/test/api-keys.integration.test.ts:1419	Core issues the verified session; public API mounts no login, verification or password-recovery endpoint.
-149	scripts/loopback.integration.test.mjs:282,packages/auth/test/api-keys.integration.test.ts:1419,.:131*3	Password signup returns no session; the mailbox verifies the account and a subsequent login succeeds.
-150	.:1049,.:1037,.:1510,scripts/loopback.integration.test.mjs:282	Closed password, magic and Google authentication admits existing people, never new people even with an invitation; open verification creates the account.
+148	apps/api/test/app.test.ts:88,.:131*3,packages/auth/test/api-keys.integration.test.ts:1421	Core issues the verified session; public API mounts no login, verification or password-recovery endpoint.
+149	scripts/loopback.integration.test.mjs:282,packages/auth/test/api-keys.integration.test.ts:1421,.:131*3	Password signup returns no session; the mailbox verifies the account and a subsequent login succeeds.
+150	.:1051,.:1039,.:1512,scripts/loopback.integration.test.mjs:282	Closed password, magic and Google authentication admits existing people, never new people even with an invitation; open verification creates the account.
 151	scripts/runtime.integration.test.mjs:41@vm,.:13@vm	Repeated bootstrap verifies the owner and preserves its credential fingerprint over restarts while public registration stays closed.
-152	.:128*28,packages/auth/test/api-keys.integration.test.ts:937,packages/auth/test/api-keys.integration.test.ts:950,packages/auth/test/api-keys.integration.test.ts:1028,packages/auth/test/api-keys.integration.test.ts:1037	Magic-only login works once across replicas; expired and replayed links create no session, and disabled magic sends nothing.
-153	.:128*28,packages/auth/test/api-keys.integration.test.ts:1510	Disabled Google renders no button and makes no provider request; both credentials are mandatory and a local signed Google exchange returns through Core.
+152	.:128*28,packages/auth/test/api-keys.integration.test.ts:939,packages/auth/test/api-keys.integration.test.ts:952,packages/auth/test/api-keys.integration.test.ts:1030,packages/auth/test/api-keys.integration.test.ts:1039	Magic-only login works once across replicas; expired and replayed links create no session, and disabled magic sends nothing.
+153	.:128*28,packages/auth/test/api-keys.integration.test.ts:1512	Disabled Google renders no button and makes no provider request; both credentials are mandatory and a local signed Google exchange returns through Core.
 154	apps/core/test/mail.node.test.mjs:41,apps/core/test/mail.node.test.mjs:105,apps/core/test/mail.test.ts:61,apps/core/test/mail.test.ts:97*2,.:131*3	One selected SMTP, Postbox or Resend destination gets the intended envelope and link; mixed credentials, redirects and fallback are refused.
 155	.:131*3,apps/core/test/mail.test.ts:97*2,apps/core/test/mail.test.ts:110,apps/core/test/mail.test.ts:130*5	TLS SMTP carries signup, reset, invite and magic with optional AUTH; missing upgrade and untrusted or mismatched certificates stop delivery.
-156	.:277*2,packages/auth/test/api-keys.integration.test.ts:1381*2	Both held rendering and held transport leave known and absent public responses identical; a failed delivery logs only a generic diagnostic.
+156	.:277*2,packages/auth/test/api-keys.integration.test.ts:1383*2	Both held rendering and held transport leave known and absent public responses identical; a failed delivery logs only a generic diagnostic.
 157	.:33*4,packages/auth/test/api-keys.integration.test.ts:565,apps/core/test/team.db.test.ts:302	HTML has no remote dependencies, the 48-hour notice matches storage and expired mail cannot grant access.
-158	.:204,.:241*6,apps/core/test/mail.db.test.ts:277*2,packages/auth/test/api-keys.integration.test.ts:1419,apps/core/test/team.db.test.ts:202	With storage denied the address can be re-entered and verified only by its mailbox; no session or acceptance before confirmation.
+158	.:204,.:241*6,apps/core/test/mail.db.test.ts:277*2,packages/auth/test/api-keys.integration.test.ts:1421,apps/core/test/team.db.test.ts:202	With storage denied the address can be re-entered and verified only by its mailbox; no session or acceptance before confirmation.
 159	.:282,apps/core/test/team.db.test.ts:239*2,apps/core/test/team.db.test.ts:285	Recovery through a different browser retains the invitation or program and revokes sessions, the old password and the spent reset token.
-160	.:282,apps/core/test/mail.db.test.ts:250,packages/auth/test/api-keys.integration.test.ts:612	An active session returns to the exact account page; external, duplicate and nested returns get 400 before dispatch.
-161,1304	.:664	The old verified address remains until the new mailbox link is used, then the same user and Workspace owner has the new verified email.
+160	.:282,apps/core/test/mail.db.test.ts:250,packages/auth/test/api-keys.integration.test.ts:614	An active session returns to the exact account page; external, duplicate and nested returns get 400 before dispatch.
+161,1304	.:666	The old verified address remains until the new mailbox link is used, then the same user and Workspace owner has the new verified email.
 162	.:282,apps/webapp/src/app.test.tsx:813	Direct profile and theme changes survive reload on a portal-only account without a Workspace link or membership.
-163	.:282,packages/auth/test/api-keys.integration.test.ts:1465,packages/types/src/profile-image.test.ts:4	Local image upload and removal survive reload and fresh login; invalid formats, remote URLs and stale imagery after switching users are refused.
-164	.:282,packages/auth/test/api-keys.integration.test.ts:1465,apps/webapp/src/app.test.tsx:836	A wrong password leaves both sessions active, the correct password revokes the other one, and disabled passwords block changes and the change-password form.
-165	.:282,packages/auth/test/api-keys.integration.test.ts:1465,apps/e2e/sanity/tests/console-invite.spec.ts:33@vm	Sign-out invalidates the old session; the next account sees neither the old profile nor its referral code.
-166	.:330*4,apps/core/test/key-inventory.db.test.ts:96,apps/core/test/partner.db.test.ts:44,apps/core/test/team.db.test.ts:386*2,packages/auth/test/api-keys.integration.test.ts:1017*2	Current ban or service state denies existing Console, profile, invitation, portal and key access and blocks a fresh session.
+163	.:282,packages/auth/test/api-keys.integration.test.ts:1467,packages/types/src/profile-image.test.ts:4	Local image upload and removal survive reload and fresh login; invalid formats, remote URLs and stale imagery after switching users are refused.
+164	.:282,packages/auth/test/api-keys.integration.test.ts:1467,apps/webapp/src/app.test.tsx:836	A wrong password leaves both sessions active, the correct password revokes the other one, and disabled passwords block changes and the change-password form.
+165	.:282,packages/auth/test/api-keys.integration.test.ts:1467,apps/e2e/sanity/tests/console-invite.spec.ts:33@vm	Sign-out invalidates the old session; the next account sees neither the old profile nor its referral code.
+166	.:330*4,apps/core/test/key-inventory.db.test.ts:96,apps/core/test/partner.db.test.ts:44,apps/core/test/team.db.test.ts:386*2,packages/auth/test/api-keys.integration.test.ts:1019*2	Current ban or service state denies existing Console, profile, invitation, portal and key access and blocks a fresh session.
 167	.:1381,scripts/loopback.integration.test.mjs:282	A member reads the scoped directory without subgroup actions, disabled team requests or invitation enumeration.
-168,5520	.:242,.:991,.:1465	Password and magic portal admissions, new sessions, list repair and last-team leave grant no Workspace; Console registration or explicit activation creates one.
-169	.:1312,apps/core/test/console.db.test.ts:372,apps/core/test/console.db.test.ts:397,packages/auth/test/api-keys.integration.test.ts:811	A different active tab cannot retarget path reads or writes; foreign URLs return 404 and the next login retains the last valid choice.
+168,5520	.:242,.:993,.:1467	Password and magic portal admissions, new sessions, list repair and last-team leave grant no Workspace; Console registration or explicit activation creates one.
+169	.:1312,apps/core/test/console.db.test.ts:372,apps/core/test/console.db.test.ts:397,packages/auth/test/api-keys.integration.test.ts:813	A different active tab cannot retarget path reads or writes; foreign URLs return 404 and the next login retains the last valid choice.
 170	.:345,packages/auth/test/api-keys.integration.test.ts:265	A unique slug creates one owned Workspace; its owner can save and clear the logo and rename it, but a member cannot edit it.
-171	.:345,packages/auth/test/api-keys.integration.test.ts:770	Slug change and deletion are rejected without changing membership, projects, keys or active Workspace; rename succeeds.
+171	.:345,packages/auth/test/api-keys.integration.test.ts:772	Slug change and deletion are rejected without changing membership, projects, keys or active Workspace; rename succeeds.
 172	.:1381	Team totals, roles and current colleague reflect only the path workspace; other users are not found.
-173	apps/core/test/team.db.test.ts:315,.:734,.:750	A current session gains admin authority immediately and gets 404 after removal; concurrent demotion and leave preserve an owner.
-174	.:282,apps/core/test/isolation.db.test.ts:1429,apps/core/test/isolation.db.test.ts:1441,apps/core/test/isolation.db.test.ts:1473,packages/auth/test/api-keys.integration.test.ts:991	Both UI leave paths revoke access; last owner gets a conflict and only affected sessions move or clear their active Workspace.
+173	apps/core/test/team.db.test.ts:315,.:736,.:752	A current session gains admin authority immediately and gets 404 after removal; concurrent demotion and leave preserve an owner.
+174	.:282,apps/core/test/isolation.db.test.ts:1429,apps/core/test/isolation.db.test.ts:1441,apps/core/test/isolation.db.test.ts:1473,packages/auth/test/api-keys.integration.test.ts:993	Both UI leave paths revoke access; last owner gets a conflict and only affected sessions move or clear their active Workspace.
 175	.:282,apps/core/test/team.db.test.ts:105,apps/core/test/team.db.test.ts:188,apps/core/test/team.db.test.ts:315	Members neither fetch nor list invites, even through organization details; resend preserves one pending ID and cancellation makes it unusable.
 176	.:202,.:315,scripts/loopback.integration.test.mjs:282	Invitation view is read-only. Explicit verified acceptance grants one working membership; replay adds none.
 177	.:282,apps/core/test/team.db.test.ts:202,apps/core/test/team.db.test.ts:239*2	Unverified sign-in, password recovery and magic return to the pending invitation before any membership grant.
-178	.:149,apps/core/test/key-inventory.db.test.ts:96,packages/auth/test/api-keys.integration.test.ts:1137,apps/core/test/console.db.test.ts:577	No keys for members, disabled identities or a foreign project; an API key alone never authenticates the Console.
+178	.:149,apps/core/test/key-inventory.db.test.ts:96,packages/auth/test/api-keys.integration.test.ts:1139,apps/core/test/console.db.test.ts:577	No keys for members, disabled identities or a foreign project; an API key alone never authenticates the Console.
 179	.:58,.:70,.:88	Two Core instances share rate counts and retry time by IP; a foreign Origin cannot create a user, verification or session.
 180	.:43,.:95,.:132*2,.:269	Only deleting a pristine partner shell frees its slot; duplicate or archived slots conflict while native programs are independent.
 181	.:43,.:132*2	Unsupported Affiliate creation is rejected; Single and Double follow distinct activation paths and archived records remain readable.
@@ -509,8 +509,8 @@ rows	tests	reason
 707	.:250	A trusted reset wrapper containing an external target gets 400 before mail.
 708	.:131*3,apps/core/test/team.db.test.ts:239*2	The enabled magic message points to Core verification and opens only the intended account at its checked destination.
 709	packages/auth/test/api-keys.integration.test.ts:565,.:131*3	The invitation subject names the Workspace and the action opens the invitation, not password recovery.
-710	.:277*2,packages/auth/test/api-keys.integration.test.ts:1381*2	A held password reset reaches only the existing mailbox, with identical public responses before completion.
-711	.:277*2,packages/auth/test/api-keys.integration.test.ts:1381*2	Only the unverified mailbox receives the verification template; public responses are identical even before completion.
+710	.:277*2,packages/auth/test/api-keys.integration.test.ts:1383*2	A held password reset reaches only the existing mailbox, with identical public responses before completion.
+711	.:277*2,packages/auth/test/api-keys.integration.test.ts:1383*2	Only the unverified mailbox receives the verification template; public responses are identical even before completion.
 712	.:36,.:277*2	A transport error generates a diagnostic without recipient, action token or provider payload.
 713	apps/webapp/src/partner-pages.test.tsx:216,.:216,apps/auth/src/magic-link.test.tsx:241*6,scripts/loopback.integration.test.mjs:282	The split-origin Auth flow carries the checked Console program through verification, never the mailbox hint.
 714	.:216,apps/auth/src/magic-link.test.tsx:292*4	Reset navigation preserves the encoded program and replaces history without the spent token.
@@ -825,7 +825,7 @@ rows	tests	reason
 1288-1292	.:454	Changing amount, currency, customer identity, program or item IDs yields conflict with the original event and ledger rows unchanged.
 1293	.:520	Unknown buyer purchase stays uncredited after registration and retry, with the original event ID.
 1294	.:141	A two-use grant works twice across replicas and stops the third use; a separate key still works.
-1295	.:1091*5,apps/core/test/key-access.db.test.ts:95*2	Issued 730-day keys verify against storage with the correct Workspace, environment and expiry interval.
+1295	.:1093*5,apps/core/test/key-access.db.test.ts:95*2	Issued 730-day keys verify against storage with the correct Workspace, environment and expiry interval.
 1296	.:180	Adapted F's 32-character ceiling to U's unified 64: 33 and 64 persist as valid names, 65 is rejected without minting a key.
 1297-1298	.:180,.:95*2	One second and 730 days plus one second both get client errors with no new stored key.
 1299	.:170	Health returns 200 with a completion log but no email query value.
@@ -1285,7 +1285,7 @@ rows	tests	reason
 3142	.:827,.:1154	A member has no native creation entry or working draft or launch control.
 3143	.:847	Retained source declaration and assertions; run every variant at this location.
 3144	.:853	Retained source declaration and assertions; run every variant at this location.
-3145	.:892	Retained source declaration and assertions; run every variant at this location.
+3145,3897-3898	.:892	Retained source declaration and assertions; run every variant at this location.
 3146	.:1007	Retained source declaration and assertions; run every variant at this location.
 3147	.:1074	Retained source declaration and assertions; run every variant at this location.
 3148	.:1089	Retained source declaration and assertions; run every variant at this location.
@@ -1385,7 +1385,7 @@ rows	tests	reason
 3519-3530	.:685	Retained source declaration and assertions; run every variant at this location.
 3531-3536	.:782	Retained source declaration and assertions; run every variant at this location.
 3537-3546	.:805	Retained source declaration and assertions; run every variant at this location.
-3547-3550,3894	.:838	Retained source declaration and assertions; run every variant at this location.
+3547-3550	.:838	Retained source declaration and assertions; run every variant at this location.
 3561-3569,3926,4287,5414,5479	.:19	Retained source declaration and assertions; run every variant at this location.
 3579	.:22	Retained source declaration and assertions; run every variant at this location.
 3580,3950	.:29	Retained source declaration and assertions; run every variant at this location.
@@ -1449,28 +1449,28 @@ rows	tests	reason
 3885	.:523	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
 3886	.:547	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
 3887	.:565	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
-3888	.:631	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
-3889	.:664	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
-3890	.:696	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
-3891,4341,4631-4636	.:719	Retained source declaration and assertions; run every variant at this location.
-3892	.:770	Retained source declaration and assertions; run every variant at this location.
-3893	.:811	Retained source declaration and assertions; run every variant at this location.
-3895	.:855	Retained source declaration and assertions; run every variant at this location.
-3896,4806	.:874	Retained source declaration and assertions; run every variant at this location.
-3897-3898,4654,4807	.:890	Retained source declaration and assertions; run every variant at this location.
-3899	.:1059	Retained source declaration and assertions; run every variant at this location.
-3900	.:1120	Retained source declaration and assertions; run every variant at this location.
-3901-3903	.:1137	Retained source declaration and assertions; run every variant at this location.
-3904-3905	.:1172	Retained source declaration and assertions; run every variant at this location.
-3906-3910	.:1192	Retained source declaration and assertions; run every variant at this location.
-3911	.:1218	Retained source declaration and assertions; run every variant at this location.
-3912	.:1257	Retained source declaration and assertions; run every variant at this location.
-3913,4361	.:1272	Retained source declaration and assertions; run every variant at this location.
-3914	.:1292	Retained source declaration and assertions; run every variant at this location.
-3915	.:1322	Retained source declaration and assertions; run every variant at this location.
-3916	.:1358	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
-3917-3919	.:1419	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
-3920	.:1446,scripts/loopback.integration.test.mjs:282	Verification requires the delivered link; logs omit email and link, and idempotent replay never authenticates a second browser.
+3888	.:633	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
+3889	.:666	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
+3890	.:698	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
+3891,5318	.:721	Retained source declaration and assertions; run every variant at this location.
+3892	.:772	Retained source declaration and assertions; run every variant at this location.
+3893	.:813	Retained source declaration and assertions; run every variant at this location.
+3894	.:840	Retained source declaration and assertions; run every variant at this location.
+3895,4748	.:857	Retained source declaration and assertions; run every variant at this location.
+3896	.:876	Retained source declaration and assertions; run every variant at this location.
+3899	.:1061	Retained source declaration and assertions; run every variant at this location.
+3900	.:1122	Retained source declaration and assertions; run every variant at this location.
+3901-3903	.:1139	Retained source declaration and assertions; run every variant at this location.
+3904-3905	.:1174	Retained source declaration and assertions; run every variant at this location.
+3906-3910	.:1194	Retained source declaration and assertions; run every variant at this location.
+3911	.:1220	Retained source declaration and assertions; run every variant at this location.
+3912	.:1259	Retained source declaration and assertions; run every variant at this location.
+3913	.:1274	Retained source declaration and assertions; run every variant at this location.
+3914	.:1294	Retained source declaration and assertions; run every variant at this location.
+3915	.:1324	Retained source declaration and assertions; run every variant at this location.
+3916	.:1360	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
+3917-3919	.:1421	Keep the auth/session or API assertion; provision an explicit sender and await completion before inspecting action mail.
+3920	.:1448,scripts/loopback.integration.test.mjs:282	Verification requires the delivered link; logs omit email and link, and idempotent replay never authenticates a second browser.
 3921,5433	.:11	Retained source declaration and assertions; run every variant at this location.
 3923	.:277*2,.:131*3	Local reset delivery reaches the configured address while logs omit the recipient, subject, HTML, link and token.
 3924,5409	.:8	Retained source declaration and assertions; run every variant at this location.
@@ -1572,6 +1572,7 @@ rows	tests	reason
 4338	.:610	Retained source declaration and assertions; run every variant at this location.
 4339	.:628	Retained source declaration and assertions; run every variant at this location.
 4340	.:696	Retained source declaration and assertions; run every variant at this location.
+4341,4631-4636	.:719	Retained source declaration and assertions; run every variant at this location.
 4342	.:746	Retained source declaration and assertions; run every variant at this location.
 4343-4345	.:791*3	Retained source declaration and assertions; run every variant at this location.
 4346	.:818	Retained source declaration and assertions; run every variant at this location.
@@ -1588,6 +1589,7 @@ rows	tests	reason
 4358	.:1206	Retained source declaration and assertions; run every variant at this location.
 4359,4754	.:1227	Retained source declaration and assertions; run every variant at this location.
 4360	.:1247	Retained source declaration and assertions; run every variant at this location.
+4361	.:1272	Retained source declaration and assertions; run every variant at this location.
 4362	.:1358	Retained source declaration and assertions; run every variant at this location.
 4363	.:1388	Retained source declaration and assertions; run every variant at this location.
 4364	.:1434	Retained source declaration and assertions; run every variant at this location.
@@ -1661,6 +1663,7 @@ rows	tests	reason
 4645-4646	.:824	Retained source declaration and assertions; run every variant at this location.
 4647-4648	.:848	Retained source declaration and assertions; run every variant at this location.
 4649-4653	.:861	Exercise the expanded Console/Project surface in its actual tenant and environment. Partner and native data must not bleed across scopes.
+4654,4807	.:890	Retained source declaration and assertions; run every variant at this location.
 4655-4657	.:916	Retained source declaration and assertions; run every variant at this location.
 4658-4662	.:965	Retained source declaration and assertions; run every variant at this location.
 4663-4666	.:1023	Retained source declaration and assertions; run every variant at this location.
@@ -1704,7 +1707,6 @@ rows	tests	reason
 4745	.:749	Retained source declaration and assertions; run every variant at this location.
 4746	.:773	Retained source declaration and assertions; run every variant at this location.
 4747	.:797	Retained source declaration and assertions; run every variant at this location.
-4748	.:857	Retained source declaration and assertions; run every variant at this location.
 4749	.:952	Retained source declaration and assertions; run every variant at this location.
 4750	.:981	Retained source declaration and assertions; run every variant at this location.
 4751	.:1073	Retained source declaration and assertions; run every variant at this location.
@@ -1745,6 +1747,7 @@ rows	tests	reason
 4796	.:745	Retained source declaration and assertions; run every variant at this location.
 4797-4798	.:777*2	Retained source declaration and assertions; run every variant at this location.
 4805	.:849	Retained source declaration and assertions; run every variant at this location.
+4806	.:874	Retained source declaration and assertions; run every variant at this location.
 4808	.:913	Retained source declaration and assertions; run every variant at this location.
 4809	.:947	Retained source declaration and assertions; run every variant at this location.
 4811	.:973	Retained source declaration and assertions; run every variant at this location.
@@ -1836,7 +1839,6 @@ rows	tests	reason
 5310	.:524	Retained source declaration and assertions; run every variant at this location.
 5314	.:606	Retained source declaration and assertions; run every variant at this location.
 5315	.:661	Retained source declaration and assertions; run every variant at this location.
-5318	.:721	Retained source declaration and assertions; run every variant at this location.
 5319	.:731	Retained source declaration and assertions; run every variant at this location.
 5321-5323	.:782*3	Retained source declaration and assertions; run every variant at this location.
 5324	.:799	Retained source declaration and assertions; run every variant at this location.
@@ -1866,10 +1868,10 @@ rows	tests	reason
 5464,5473	.:203	Retained source declaration and assertions; run every variant at this location.
 5465	.:215	Retained source declaration and assertions; run every variant at this location.
 5469	.:111	Retained source declaration and assertions; run every variant at this location.
-5481	.:1091*5	Every selected lifetime persists in both environments and both replicas reject expiry or revocation.
+5481	.:1093*5	Every selected lifetime persists in both environments and both replicas reject expiry or revocation.
 5482	.:3358*4	Bounded default, Never and two-year expiry keep the issuance-only secret through transient list failure.
 5483,5529	.:3389,apps/core/test/key-inventory.db.test.ts:130*7	A full first key page continues to the Sandbox key and revokes that exact ID in its own Workspace.
-5484	.:1049	Closed registration creates no new account but preserves existing password login.
+5484	.:1051	Closed registration creates no new account but preserves existing password login.
 5485	.:20,packages/referral/test/custom-rewards.integration.test.ts:1250	Subscription and manual sends enforce the origin before DNS; a permitted signature verifies and the connection uses only checked addresses.
 5486	.:54	Fastify and Pino preserve a sanitized issue count through both serialization steps.
 5487	.:6,.:14,.:29,.:45,packages/referral/test/codes.integration.test.ts:75,packages/referral/test/codes.integration.test.ts:92*4,packages/referral/test/codes.integration.test.ts:102	One bounded stream spends draws on filtered candidates and retries; mixed case, raw 64/65 and canonical 3/32 boundaries, unsafe Unicode and the F dictionary are enforced.
@@ -1901,16 +1903,16 @@ rows	tests	reason
 5513,5515	.:72@vm,scripts/port-map.test.mjs:97	The admission must include the current H consumer; replay cannot by itself prove the external administrator or entitlement decision.
 5514	.:72@vm,.:314,scripts/port-map.test.mjs:97	Pin H/M source, current repository and mobile evidence to the exact candidate independently of the older pair.
 5516	.:96	Revoked verification, ban or service flags deny issuance, listing and native key management even with the original session.
-5517	.:969,.:950	Magic callback, new-user and error destinations are canonicalized without the old invitation email, including replay.
+5517	.:971,.:952	Magic callback, new-user and error destinations are canonicalized without the old invitation email, including replay.
 5518	.:27,.:50	Only Auth owns callbacks; other trusted origins cannot substitute via an encoded path or nested target.
 5519	.:174	The reauthentication action retains a checked return and one reauthentication marker only.
 5521	.:11,.:22,packages/auth/test/api-keys.integration.test.ts:242,scripts/loopback.integration.test.mjs:282	Encoded or direct portal returns never imply merchant admission, while ordinary Console signup retains owner provisioning.
 5522	.:330*4	A current ban including an elapsed flagged ban, service status or lost verification blocks the existing session but permits sign-out.
-5523	.:1017*2	Changing to banned or service after delivery prevents a magic session and leaves the stored session count unchanged.
+5523	.:1019*2	Changing to banned or service after delivery prevents a magic session and leaves the stored session count unchanged.
 5524	.:1406,.:1429	Role writers reject bypasses through alternate auth routes and cannot demote the last owner.
 5525	.:5,.:14,apps/core/test/isolation.db.test.ts:1406	Single-choice roles normalize, combined or mixed grants fail and only an owner can alter ownership.
 5526	.:105,.:150	Direct reads and full organization by ID, slug or active session hide invitations from members while keeping authorized admin access.
-5527	.:734,apps/core/test/isolation.db.test.ts:1441,apps/core/test/isolation.db.test.ts:1473	Concurrent ownership removals leave exactly one owner; cleanup redirects only sessions on the removed Workspace.
+5527	.:736,apps/core/test/isolation.db.test.ts:1441,apps/core/test/isolation.db.test.ts:1473	Concurrent ownership removals leave exactly one owner; cleanup redirects only sessions on the removed Workspace.
 5528	.:438,packages/referral/test/long-history.integration.test.ts:587	All fifty deliveries are inspectable before continuing to delivery 51 within the same project.
 5530	.:3607*2	Local Help remains interactive without configuration; operator-chosen destinations open only by explicit noreferrer links.
 5531	.:5,.:95*4	No vendor fallback; invalid, insecure and credential-bearing configured destinations are rejected.

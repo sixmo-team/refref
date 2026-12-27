@@ -567,10 +567,12 @@ describe("getAuth options", () => {
     const organizationId = await ownedWorkspaceId(owner.userId);
 
     const invitedEmail = nextEmail();
+    // Better Auth reads the clock separately for expiresAt and createdAt.
+    vi.useFakeTimers({ toFake: ["Date"] });
     const invitation = await configured.api.createInvitation({
       body: { email: invitedEmail, role: "member", organizationId },
       headers: owner.headers,
-    });
+    }).finally(() => vi.useRealTimers());
     await configured.drainMail();
     // The invitation page fills in the invited email and locks it.
     const inviteLink = `${authAppURL}/accept-invitation/${invitation.id}#email=${encodeURIComponent(invitedEmail)}`;
