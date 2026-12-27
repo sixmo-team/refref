@@ -17,6 +17,8 @@ import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { migratedDatabase } from "../../coredb/test/tenant-world.js";
 import {
   apiKeyEnvironment,
+  authConfigFromEnv,
+  authEnvSchema,
   getAuth,
   type Auth,
 } from "../src/index.js";
@@ -147,6 +149,94 @@ async function ownedWorkspaceId(userId: string) {
   if (!membership) throw new Error("Sign-up did not create a Workspace.");
   return membership.workspaceId;
 }
+
+describe("Workspace limits", () => {
+  function configured(members: number, pending: number) {
+    const env = authEnvSchema(false).parse({
+      CORE_URL: "http://localhost:3000",
+      REFREF_TEAM_MEMBER_LIMIT: String(members),
+      REFREF_PENDING_INVITE_LIMIT: String(pending),
+    });
+    return getAuth(authConfigFromEnv(env, { db, schema, sendEmail: testEmailSender }));
+  }
+
+  it("teamScope: counts the owner at acceptance and keeps member 101 reachable after lowering the limit", async () => {
+    const owner = await signUp();
+    const organizationId = await ownedWorkspaceId(owner.userId);
+    const users = await db.insert(schema.user).values(Array.from({ length: 98 }, () => ({
+      name: "Team member", email: nextEmail(), emailVerified: true,
+    }))).returning({ id: schema.user.id });
+    await db.insert(schema.workspaceMember).values(users.map(({ id }) => ({
+      workspaceId: organizationId, userId: id, role: "member",
+    })));
+    const invite = (instance: Auth, email: string) => instance.api.createInvitation({
+      headers: owner.headers, body: { organizationId, email, role: "member" },
+    });
+    const first = await signUp();
+    const last = await signUp();
+    const a = await invite(auth, first.email);
+    const b = await invite(auth, last.email);
+    await auth.api.acceptInvitation({ headers: first.headers, body: { invitationId: a.id } });
+    const accept = { headers: last.headers, body: { invitationId: b.id } };
+    await expect(auth.api.acceptInvitation(accept)).rejects.toMatchObject({
+      statusCode: 403, body: { code: "ORGANIZATION_MEMBERSHIP_LIMIT_REACHED" },
+    });
+    const raised = configured(101, 1);
+    await expect(invite(raised, nextEmail())).rejects.toMatchObject({
+      statusCode: 403, body: { code: "INVITATION_LIMIT_REACHED" },
+    });
+    await raised.api.acceptInvitation(accept);
+    const extra = await signUp();
+    const c = await invite(raised, extra.email);
+    await expect(raised.api.acceptInvitation({ headers: extra.headers, body: { invitationId: c.id } }))
+      .rejects.toMatchObject({ statusCode: 403, body: { code: "ORGANIZATION_MEMBERSHIP_LIMIT_REACHED" } });
+
+    const lowered = configured(2, 7);
+    const full = await lowered.api.getFullOrganization({
+      headers: owner.headers, query: { organizationId, membersLimit: 3 },
+    });
+    expect(full?.members).toHaveLength(3);
+    const page = (offset: number) => lowered.api.listMembers({
+      headers: owner.headers, query: { organizationId, sortBy: "id", sortDirection: "asc", limit: 100, offset },
+    });
+    const firstPage = await page(0);
+    const tail = await page(100);
+    expect(tail.members).toHaveLength(1);
+    expect([...firstPage.members, ...tail.members].map(row => row.userId).sort())
+      .toEqual([owner.userId, ...users.map(row => row.id), first.userId, last.userId].sort());
+  });
+
+  it("inviteLifecycle: counts only live pending invitations above 100 and frees a slot on cancellation", async () => {
+    const owner = await signUp();
+    const organizationId = await ownedWorkspaceId(owner.userId);
+    await db.insert(schema.invitation).values(Array.from({ length: 200 }, (_, i) => ({
+      organizationId, inviterId: owner.userId, email: nextEmail(), role: "member", status: "pending",
+      expiresAt: new Date(Date.now() + (i < 101 ? -86_400_000 : 86_400_000)),
+    })));
+    const invite = (instance: Auth, email: string, resend = false) => instance.api.createInvitation({
+      headers: owner.headers, body: { organizationId, email, role: "member", resend },
+    });
+    const target = await signUp();
+    const hundred = await invite(auth, target.email);
+    const blocked = { statusCode: 403, body: { code: "INVITATION_LIMIT_REACHED" } };
+    const next = nextEmail();
+    await expect(invite(auth, next)).rejects.toMatchObject(blocked);
+    const raised = configured(1, 101);
+    await invite(raised, next);
+    const overflow = nextEmail();
+    await expect(invite(raised, overflow)).rejects.toMatchObject(blocked);
+    expect((await invite(raised, target.email, true)).id).toBe(hundred.id);
+    await expect(raised.api.acceptInvitation({ headers: target.headers, body: { invitationId: hundred.id } }))
+      .rejects.toMatchObject({ statusCode: 403, body: { code: "ORGANIZATION_MEMBERSHIP_LIMIT_REACHED" } });
+    await raised.api.cancelInvitation({ headers: owner.headers, body: { invitationId: hundred.id } });
+    expect((await invite(raised, overflow)).email).toBe(overflow);
+    const other = await ownedWorkspaceId(target.userId);
+    expect((await raised.api.createInvitation({
+      headers: target.headers, body: { organizationId: other, email: nextEmail(), role: "member" },
+    })).organizationId).toBe(other);
+    await raised.drainMail();
+  });
+});
 
 describe("Workspace slugs", () => {
   it("does not grant a Workspace to a portal password registration or repair one after verification", async () => {

@@ -54,6 +54,13 @@ describe("core environment", () => {
     expect(() => parseEnv({ ...env, ENABLED_SOCIAL_AUTH: "google", GOOGLE_CLIENT_ID: "  ", GOOGLE_CLIENT_SECRET: "unused" }))
       .toThrow("GOOGLE_CLIENT_ID");
   });
+  it("parses the two independent Workspace limits and rejects non-positive or fractional limits", () => {
+    const env = { ...production, ...mail, REFREF_TEAM_MEMBER_LIMIT: "3", REFREF_PENDING_INVITE_LIMIT: "7" };
+    expect(parseEnv(env)).toMatchObject({ REFREF_TEAM_MEMBER_LIMIT: 3, REFREF_PENDING_INVITE_LIMIT: 7 });
+    for (const name of ["REFREF_TEAM_MEMBER_LIMIT", "REFREF_PENDING_INVITE_LIMIT"])
+      for (const value of ["0", "-1", "1.5", "9007199254740992"])
+        expect(parseError({ ...env, [name]: value })).toContain(name);
+  });
   it("applies the local defaults outside production", () => {
     expect(parseEnv({ ...mail, DATABASE_URL: databaseUrl, PORT: "" })).toEqual({
       mail: {
@@ -77,6 +84,8 @@ describe("core environment", () => {
       ENABLE_PASSWORD_AUTH: true,
       ENABLE_MAGIC_LINK_AUTH: false,
       DISABLE_SIGN_UP: false,
+      REFREF_TEAM_MEMBER_LIMIT: 100,
+      REFREF_PENDING_INVITE_LIMIT: 100,
       ENABLED_SOCIAL_AUTH: [],
     });
   });

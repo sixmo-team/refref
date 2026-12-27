@@ -33,6 +33,10 @@ import {
 /** How many random slugs a personal Workspace tries before sign-up fails. */
 const slugAttempts = 5;
 
+// RefRef issues single-role invitations. Only an owner can manage an
+// ownership grant, including legacy comma-separated roles.
+export const adminInvitationRoles = ["admin", "member"] as const;
+
 // Session-mutating and identity-bearing BA actions. Sign-out, verification,
 // recovery and the initial creation by BA have their own authentication rules.
 const personalActions = new Set([
@@ -236,6 +240,8 @@ export interface AuthConfig {
    * skips these checks. Default: `false`, the Better Auth behavior.
    */
   alwaysCheckOrigin?: boolean;
+  /** Maximum members, including owners, checked when joining a Workspace. */
+  membershipLimit?: number;
   /** Maximum currently pending, unexpired invitations per Workspace. */
   invitationLimit?: number;
 }
@@ -285,6 +291,7 @@ export const publicOriginSchema = (
  */
 export function authEnvSchema(production: boolean) {
   const appOrigin = production ? httpsOrigin : originSchema;
+  const workspaceLimit = z.string().regex(/^\d+$/).transform(Number).pipe(z.int().positive()).default(100);
   const publicOrigin = (localDefault: string) =>
     publicOriginSchema(production, localDefault);
   return z
@@ -309,6 +316,8 @@ export function authEnvSchema(production: boolean) {
       ENABLE_PASSWORD_AUTH: flag("true"),
       ENABLE_MAGIC_LINK_AUTH: flag("false"),
       DISABLE_SIGN_UP: flag("false"),
+      REFREF_TEAM_MEMBER_LIMIT: workspaceLimit,
+      REFREF_PENDING_INVITE_LIMIT: workspaceLimit,
       ENABLED_SOCIAL_AUTH: list(z.enum(["google"])).default([]),
       GOOGLE_CLIENT_ID: z.string().optional(),
       GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -352,6 +361,8 @@ export interface AuthEnv {
   ENABLE_PASSWORD_AUTH: boolean;
   ENABLE_MAGIC_LINK_AUTH: boolean;
   DISABLE_SIGN_UP: boolean;
+  REFREF_TEAM_MEMBER_LIMIT: number;
+  REFREF_PENDING_INVITE_LIMIT: number;
   ENABLED_SOCIAL_AUTH: string[];
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -378,6 +389,8 @@ export function authConfigFromEnv(
     enablePasswordAuth: env.ENABLE_PASSWORD_AUTH,
     enableMagicLinkAuth: env.ENABLE_MAGIC_LINK_AUTH,
     disableSignUp: env.DISABLE_SIGN_UP,
+    membershipLimit: env.REFREF_TEAM_MEMBER_LIMIT,
+    invitationLimit: env.REFREF_PENDING_INVITE_LIMIT,
     google:
       env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
         ? {
@@ -473,6 +486,7 @@ export function getAuth(config: AuthConfig): Auth {
     logger,
     trustedOrigins,
     alwaysCheckOrigin = false,
+    membershipLimit = 100,
     invitationLimit = 100,
   } = config;
 
@@ -486,6 +500,8 @@ export function getAuth(config: AuthConfig): Auth {
     });
   }
   const returns = { trustedOrigins, appURL: config.appURL ?? "" };
+  if (!Number.isSafeInteger(membershipLimit) || membershipLimit <= 0)
+    throw new Error("Invalid membership limit");
   if (!Number.isSafeInteger(invitationLimit) || invitationLimit <= 0)
     throw new Error("Invalid invitation limit");
   const hasMembership = async (
@@ -867,6 +883,9 @@ export function getAuth(config: AuthConfig): Auth {
         // Sign-up verifies the email, so the invited address is proven
         // before it joins.
         requireEmailVerificationOnInvitation: true,
+        // A numeric membershipLimit also caps the adapter's user lookup
+        // for existing members. Lowering admission must not break those reads.
+        membershipLimit: () => membershipLimit,
         invitationLimit,
         invitationExpiresIn: 48 * 60 * 60,
         // The slug names the Workspace in no URL, and it does not change
@@ -882,6 +901,19 @@ export function getAuth(config: AuthConfig): Auth {
             ));
             if (pending >= invitationLimit)
               throw new APIError("FORBIDDEN", { code: "INVITATION_LIMIT_REACHED", message: "Workspace invitation limit reached." });
+          },
+          async beforeCancelInvitation({ invitation, cancelledBy, organization }) {
+            if (invitation.status !== "pending" || invitation.expiresAt <= new Date())
+              throw new APIError("BAD_REQUEST", { message: "Invitation is no longer pending." });
+            // BA checked cancellation permission, but not the invited role.
+            if (adminInvitationRoles.some(role => role === invitation.role)) return;
+            const member = schema.workspaceMember;
+            const owner = await db.query.workspaceMember.findFirst({
+              columns: { id: true },
+              where: and(eq(member.workspaceId, organization.id), eq(member.userId, cancelledBy.id),
+                eq(member.role, "owner")),
+            });
+            if (!owner) throw new APIError("FORBIDDEN", { message: "Workspace owner required." });
           },
           beforeCreateOrganization: async ({ organization }) => {
             const { slug } = organization;

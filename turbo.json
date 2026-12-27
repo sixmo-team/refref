@@ -92,13 +92,16 @@
       "dependsOn": ["^build"],
       "cache": false,
       "persistent": true,
-      "passThroughEnv": ["WEBHOOK_ALLOWED_ORIGINS"]
+      "passThroughEnv": ["WEBHOOK_ALLOWED_ORIGINS", "REFREF_TEAM_MEMBER_LIMIT", "REFREF_PENDING_INVITE_LIMIT"]
     },
     "@refref/core#dev": {
       "dependsOn": ["^build"],
       "cache": false,
       "persistent": true,
-      "passThroughEnv": ["WEBHOOK_ALLOWED_ORIGINS", "REFREF_MAIL_FILE", "NODE_EXTRA_CA_CERTS"]
+      "passThroughEnv": [
+        "WEBHOOK_ALLOWED_ORIGINS", "REFREF_MAIL_FILE", "NODE_EXTRA_CA_CERTS",
+        "REFREF_TEAM_MEMBER_LIMIT", "REFREF_PENDING_INVITE_LIMIT"
+      ]
     },
     "dev": {
       "dependsOn": ["^build"],

@@ -44,6 +44,8 @@ function scope(t) {
 test("demo is separate, never builds or pulls, exposes loopback only and keeps all credentials explicit", t => {
   const { config, env } = scope(t);
   env.REFREF_SOURCE_APP_ORIGIN = "https://app.refref.test";
+  env.REFREF_TEAM_MEMBER_LIMIT = "3";
+  env.REFREF_PENDING_INVITE_LIMIT = "7";
   const { services, networks } = config("docker-compose.yml");
   assert.equal(networks.default.internal, true);
   for (const service of Object.values(services)) {
@@ -57,6 +59,11 @@ test("demo is separate, never builds or pulls, exposes loopback only and keeps a
   assert.equal(services.postgres.environment.POSTGRES_DB, "refref_demo");
   assert.equal(services.core.environment.WEBHOOK_ALLOWED_ORIGINS, "http://acme:3003");
   assert.equal(services.api.environment.DISABLE_SIGN_UP, "false");
+  for (const [name, service] of Object.entries(services)) {
+    const server = ["demo-setup", "core", "api"].includes(name);
+    assert.equal(service.environment?.REFREF_TEAM_MEMBER_LIMIT, server ? "3" : undefined);
+    assert.equal(service.environment?.REFREF_PENDING_INVITE_LIMIT, server ? "7" : undefined);
+  }
   assert.equal(services.acme.environment.REFREF_API_KEY, env.REFREF_DEMO_API_KEY);
   assert.equal(services.acme.environment.REFREF_SOURCE_APP_ORIGIN, env.REFREF_SOURCE_APP_ORIGIN);
   assert.ok(Object.entries(services).every(([name, value]) => name === "acme" || value.environment?.REFREF_SOURCE_APP_ORIGIN === undefined));

@@ -147,6 +147,44 @@ it("inviteLifecycle: owner and admin can list invitations; member cannot retriev
   expect(await status(invitationId)).toBe("pending");
 });
 
+it("inviteLifecycle: admin pages skip owner grants and direct cancellation requires ownership of the invitation's Workspace", async () => {
+  const { owner, organizationId } = await workspace("owner-invites");
+  const admin = await account("other-workspace-owner");
+  await db.insert(schema.workspaceMember).values({ workspaceId: organizationId, userId: admin.id, role: "admin" });
+  const roles = ["owner", "admin", "member, owner", "member", " owner ,admin"];
+  const rows = roles.map((role, i) => ({
+    id: `ivt_ordered${i}`, email: `invite${i}@owner.test`, role,
+    organizationId, inviterId: owner.id, status: "pending", expiresAt: new Date(Date.now() + 60_000),
+  }));
+  await db.insert(schema.invitation).values(rows);
+  const page = async (cookie: string, query: string) => {
+    const response = await get(`refref/invitations?organizationId=${organizationId}&${query}`, cookie);
+    expect(response.statusCode).toBe(200);
+    return response.json<{ items: { id: string; email: string }[]; nextCursor?: string }>();
+  };
+  const first = await page(admin.cookie, "status=pending&limit=1");
+  expect(first).toMatchObject({ items: [{ id: "ivt_ordered1" }], nextCursor: "ivt_ordered1" });
+  const last = await page(admin.cookie, `status=pending&limit=1&after=${first.nextCursor}`);
+  expect(last.items.map(row => row.id)).toEqual(["ivt_ordered3"]);
+  expect(last.nextCursor).toBeUndefined();
+  expect((await page(admin.cookie, "limit=100")).items.map(row => row.email))
+    .toEqual(["invite1@owner.test", "invite3@owner.test"]);
+  expect((await page(owner.cookie, "limit=100")).items.map(row => row.id)).toEqual(rows.map(row => row.id));
+
+  const cancel = (cookie: string, invitationId: string) => post("organization/cancel-invitation", { invitationId }, cookie);
+  for (const id of ["ivt_ordered0", "ivt_ordered2", "ivt_ordered4"]) {
+    expect((await cancel(admin.cookie, id)).statusCode).toBe(403);
+    expect(await status(id)).toBe("pending");
+    expect((await cancel(owner.cookie, id)).statusCode).toBe(200);
+    expect(await status(id)).toBe("canceled");
+  }
+  expect((await cancel(admin.cookie, "ivt_ordered3")).statusCode).toBe(200);
+  expect(await status("ivt_ordered3")).toBe("canceled");
+  await db.update(schema.invitation).set({ expiresAt: new Date(0) }).where(eq(schema.invitation.id, "ivt_ordered1"));
+  expect((await cancel(owner.cookie, "ivt_ordered1")).statusCode).toBe(400);
+  expect(await status("ivt_ordered1")).toBe("pending");
+});
+
 it("inviteLifecycle: resend keeps one pending invitation; cancellation prevents acceptance", async () => {
   const { owner, organizationId } = await workspace("cancel-owner");
   const recipient = await account("cancel-recipient");

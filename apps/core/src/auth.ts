@@ -2,7 +2,7 @@ import { pruneRequestLimits, schema, verifiedPerson, type DBType } from "@refref
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
-import type { Auth } from "@refref/auth";
+import { adminInvitationRoles, type Auth } from "@refref/auth";
 import { apiKeyIssueBase, partnerKeyRequest } from "@refref/api-contracts/v1";
 import { canIssuePartnerKey } from "@refref/referral";
 import {
@@ -151,6 +151,7 @@ export default async function authRoutes(
           status: invitation.status, inviterId: invitation.inviterId, organizationId: invitation.organizationId,
           expiresAt: invitation.expiresAt, createdAt: invitation.createdAt })
           .from(invitation).where(and(eq(invitation.organizationId, organizationId),
+            actor.role === "owner" ? undefined : inArray(invitation.role, adminInvitationRoles),
             after ? gt(invitation.id, after) : undefined,
             status ? and(eq(invitation.status, status), sql`${invitation.expiresAt} > now()`) : undefined))
           .orderBy(invitation.id).limit(limit + 1);
