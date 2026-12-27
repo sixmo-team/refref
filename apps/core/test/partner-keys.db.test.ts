@@ -80,7 +80,8 @@ it("Ключи по средам: a scoped grant is issued once, listed without 
   const sandbox = await issue({ projectId: sandboxProjectId, configId: "sandbox" });
   expect(sandbox.statusCode).toBe(200);
   expect(sandbox.json()).toMatchObject({ key: expect.stringMatching(/^refref_sandbox_/), expiresAt: null });
-  const issued = await issue({ programId, actions: ["resolve", "purchase"], expiresIn: 63_072_000 });
+  const name = "v".repeat(64);
+  const issued = await issue({ name, programId, actions: ["resolve", "purchase"], expiresIn: 63_072_000 });
   expect(issued.statusCode).toBe(200);
   const { id, key } = issued.json<{ id: string; key: string }>();
   expect(key).toMatch(/^refref_live_/);
@@ -92,7 +93,7 @@ it("Ключи по средам: a scoped grant is issued once, listed without 
   expect(page.body).not.toContain(key);
   expect(page.body).not.toMatch(/metadata|issuedBy/);
   const items = apiKeyInventory.parse(page.json()).items;
-  expect(items.find(item => item.id === id)).toMatchObject({ permissions: null,
+  expect(items.find(item => item.id === id)).toMatchObject({ name, permissions: null,
     partnerGrant: { workspaceId: world.workspaceA, projectId, environment: "live", programId, actions: ["resolve", "purchase"] },
   });
   expect(items.find(item => item.configId === "sandbox")?.partnerGrant).toMatchObject({

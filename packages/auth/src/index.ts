@@ -70,6 +70,7 @@ import {
   checkedResetReturn,
   originSchema,
   maxApiKeyDays,
+  maxApiKeyNameLength,
   projectEnvironments,
   type ProjectEnvironment,
 } from "@refref/types";
@@ -126,6 +127,7 @@ const apiKeyConfiguration = {
   references: "organization",
   // The issuer writes partner grants; browser creates and scope edits are refused below.
   enableMetadata: true,
+  maximumNameLength: maxApiKeyNameLength,
   keyExpiration: { maxExpiresIn: maxApiKeyDays },
   // No per-key rate limit: the Better Auth default of 10 requests a day
   // would reject a busy key as invalid.

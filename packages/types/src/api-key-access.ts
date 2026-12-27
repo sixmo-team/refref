@@ -147,6 +147,7 @@ export function partnerKeyAccess(key: {
   return { id: key.id, issuedBy, grant };
 }
 
+export const maxApiKeyNameLength = 64;
 /** Better Auth uses days, the HTTP contract uses seconds. */
 export const maxApiKeyDays = 730;
 

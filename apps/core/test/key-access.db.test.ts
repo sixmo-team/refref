@@ -94,8 +94,11 @@ const createKey = (payload: Record<string, unknown>, from = origin) =>
 
 it.each(["live", "sandbox"])("issues a two-year %s key but never rounds out-of-range values", async (configId) => {
   const start = Date.now();
-  const issued = await createKey({ configId, expiresIn: 63_072_000 });
-  expect(issued.statusCode, issued.body).toBe(200);
+  const name = "k".repeat(64);
+  const issued = await createKey({ configId, name, expiresIn: 63_072_000 });
+  expect(issued.statusCode).toBe(200);
+  expect(issued.json().name).toBe(name);
+  expect((await createKey({ configId, name: name + "x" })).statusCode).toBe(400);
   const expiry = Date.parse(issued.json<{ expiresAt: string }>().expiresAt);
   expect(expiry).toBeGreaterThanOrEqual(start + 63_072_000_000);
   expect(expiry).toBeLessThanOrEqual(Date.now() + 63_072_000_000);

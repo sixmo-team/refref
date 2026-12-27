@@ -1,11 +1,11 @@
-import { maxApiKeyDays, partnerActions, projectEnvironments, referralInstantSchema } from "@refref/types";
+import { maxApiKeyDays, maxApiKeyNameLength, partnerActions, projectEnvironments, referralInstantSchema } from "@refref/types";
 import { z } from "zod";
 
 /** One Console issuer and one expiration policy. No caller-supplied metadata. */
 export const apiKeyIssueBase = z.strictObject({
   organizationId: z.string().min(1).max(128),
   configId: z.enum(projectEnvironments),
-  name: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(maxApiKeyNameLength),
   expiresIn: z.int().min(86_400).max(maxApiKeyDays * 86_400).optional(),
 });
 

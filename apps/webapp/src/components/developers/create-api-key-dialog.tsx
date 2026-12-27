@@ -36,6 +36,7 @@ import {
   apiKeyPresets,
   apiKeyProjectsField,
   apiKeyResources,
+  maxApiKeyNameLength,
   projectEnvironments,
   type ApiKeyPreset,
   type ApiKeyResource,
@@ -240,8 +241,8 @@ export function CreateApiKeyDialog({
 
   const handleCreate = () => {
     if (missingScope || createKeyMutation.isPending) return;
-    if (!name.trim() || name.trim().length > 64) {
-      toast.error("Enter a key name of 1–64 characters");
+    if (!name.trim() || name.trim().length > maxApiKeyNameLength) {
+      toast.error(`Enter a key name of 1–${maxApiKeyNameLength} characters`);
       return;
     }
     const base = {
@@ -305,7 +306,7 @@ export function CreateApiKeyDialog({
             <Label htmlFor="name">Name *</Label>
             <Input
               id="name"
-              maxLength={64}
+              maxLength={maxApiKeyNameLength}
               placeholder="e.g., Production API Key"
               value={name}
               onChange={(e) => setName(e.target.value)}
