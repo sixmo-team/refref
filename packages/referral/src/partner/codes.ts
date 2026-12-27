@@ -27,5 +27,6 @@ export function* codeSuggestions(generate = draw, budget: 3 | 5 = 5): Generator<
 }
 
 export function suggestCode(options = codeSuggestions()): string | null {
-  return options.next().value;
+  const next = options.next();
+  return next.done ? null : next.value;
 }

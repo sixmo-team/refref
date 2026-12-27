@@ -153,12 +153,13 @@ describe("Widget init", () => {
     const changed = Object.keys(after).filter(
       (table) => after[table] !== before[table],
     );
-    // participant.created is the only webhook event.
+    // The global code reservation is the only cross-schema write.
     expect(changed.toSorted()).toEqual([
-      "participant",
-      "program_enrollment",
-      "referral_code",
-      "webhook_event",
+      "partner.code_key",
+      "public.participant",
+      "public.program_enrollment",
+      "public.referral_code",
+      "public.webhook_event",
     ]);
   });
 
