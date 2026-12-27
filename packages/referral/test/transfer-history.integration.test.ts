@@ -18,7 +18,9 @@ import { Database } from '@refref/coredb/effect';
 import { Effect } from 'effect';
 import { partnerTermsFingerprint, currentTermsId } from '../src/partner/membership.js';
 import { portalOperation } from '../src/partner/portal.js';
+import { acceptClassic } from '../src/partner/events.js';
 
+const repeatId = 'evt_abcdefghijklmnopqrstuvwx';
 let cluster: Awaited<ReturnType<typeof startPostgres>>;
 beforeAll(async () => { cluster = await startPostgres(); });
 afterAll(async () => { await cluster?.close(); });
@@ -26,7 +28,7 @@ afterAll(async () => { await cluster?.close(); });
 async function fixture(key: string) {
   const client = await migratedDatabase(cluster, key);
   const world = await createTenantWorld(client);
-  const { projectId } = await createWorkspaceProject(client, key);
+  const { projectId, workspaceId } = await createWorkspaceProject(client, key);
   const db = drizzle(client, { schema });
   const userId = world.users.ownerA.userId;
   await db.insert(p.projectPolicy).values({ projectId, ingress: 'partner', customerKind: 'individual' });
@@ -71,7 +73,7 @@ async function fixture(key: string) {
     record('event', 'claimed', { ...shared, referral_id: 'ref-one', participant_id: 'buyer', business_key: 'A', event_definition_id: 'sale',
       status: 'processed', occurred_at: later, metadata: JSON.stringify({ schemaVersion: 2, source: 'api', orderId: 'A', orderAmountMinor: 123,
         currency: 'USD', referralSnapshot: snapshot }) }),
-    record('event', 'repeat', { ...shared, program_id: null, referral_id: 'ref-null', participant_id: 'buyer', business_key: null,
+    record('event', repeatId, { ...shared, program_id: null, referral_id: 'ref-null', participant_id: 'buyer', business_key: null,
       event_definition_id: 'sale', status: 'processed', occurred_at: at, metadata: '{"schemaVersion":1,"orderId":"B","source":"api","orderAmount":10}' }),
   ];
   const summary = { schema: 'f'.repeat(64), checkpoint: '1:1:', bytes: '0', version: 160000,
@@ -92,8 +94,83 @@ async function fixture(key: string) {
     await importHistory(tx, batch);
     await finalizeHistory(tx, batch.mapping);
   });
-  return { db, run, batch, receipts, records, projectId, outstanding, userId, record };
+  return { db, run, batch, receipts, records, projectId, workspaceId, outstanding, userId, record };
 }
+
+it('classicOutcome: replay a confirmed F cash-only purchase without repricing, replacing or repairing its ledger', async () => {
+  const { db, projectId, workspaceId, userId, batch, record } = await fixture('historiccash');
+  await db.insert(schema.workspaceMember).values({ id: 'merchant', workspaceId, userId, role: 'owner' });
+  const scope = { projectId, programId: 'classic' };
+  const source = batch.inventory.source;
+  source.counts['public.program'] = source.counts['public.reward_rule'] = '1';
+  source.counts['public.program_terms'] = source.counts['public.payout'] = '0';
+  const rule = { ...scope, id: 'historic', priority: 1, type: 'purchase_bonus', origin: 'custom', isActive: false,
+    effectiveConfig: { schemaVersion: 1, trigger: { event: 'purchase' }, participantType: 'referee',
+      reward: { type: 'cash', currency: 'USD', unit: 'fixed', amount: 90 } } };
+  const metadata = { schemaVersion: 1, source: 'api', orderId: 'original', orderAmount: 100,
+    customData: { userId: 'external-buyer', currency: 'USD' } };
+  const purchase = { buyerId: 'buyer', definitionId: 'sale', referralId: null, codeId: null, metadata };
+  const credit = { id: 'issued', ruleId: rule.id, participantId: 'buyer', type: 'cash',
+    initial: { amountMinor: '325', currency: 'USD', status: 'approved', disbursedAt: null, metadata: { notes: 'original' } } };
+  const approval = { ...scope, id: repeatId, profile: 'partner', transport: 'api', outcome: 'processed',
+    evidence: 'retained-worker-result', credits: [credit], purchase };
+  const origin = { sourceCatalog: source.schema, checkpoint: source.checkpoint, timeBasis: 'UTC',
+    archiveRef: 'synthetic', cutoverAt: '2025-01-04T00:00:00Z' };
+  const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const finance = Buffer.from(JSON.stringify({ ...origin, manual: [], payouts: [], acknowledgements: [] }));
+  const time = (row: SourceRecord, key: string) => row.values[key]!;
+  const load = (proof: object, config: string | null = null, buyer = 'buyer', facts = metadata) => db.transaction(async tx => {
+    const bytes = Buffer.from(JSON.stringify({ ...origin, programs: [batch.mapping.programs.get('classic')],
+      rules: [rule], terms: [], links: [], custom: [], orders: [], acknowledgements: [], claims: [], classicProcessing: [proof] }));
+    const mapping = parseHistoryMapping(bytes, digest(bytes));
+    const rows = historyRows([
+      record('program', 'classic', { product_id: projectId, name: 'Archived', status: 'archived', config,
+        program_template_id: 'double-sided', start_date: null, end_date: null }),
+      record('reward_rule', rule.id, { program_id: 'classic', type: rule.type, name: 'Changed', description: null,
+        priority: '1', is_active: 'false', config: JSON.stringify(rule.effectiveConfig) }),
+      record('event_definition', 'sale', { name: 'Sale', type: 'purchase', description: null, config: null }),
+      record('event', repeatId, { product_id: projectId, program_id: 'classic', participant_id: buyer, referral_id: null,
+        business_key: metadata.orderId, event_definition_id: 'sale', occurred_at: origin.cutoverAt, status: 'failed', metadata: JSON.stringify(facts) }),
+    ], time);
+    await importHistory(tx, { ...batch, rows, mapping });
+    await importFinance(tx, { ...batch, mapping: parseFinanceMapping(finance, digest(finance)),
+      rows: financeRows([record('reward', 'issued', { participant_id: buyer, program_id: 'classic', reward_rule_id: rule.id,
+        event_id: repeatId, reward_type: 'cash', amount: '3.25', currency: 'USD', status: 'approved',
+        disbursed_at: null, metadata: '{"notes":"original"}' })], time) });
+    await finalizeHistory(tx, mapping);
+  });
+  for (const patch of [{ buyerId: 'owner' }, { codeId: 'other' }, { metadata: { ...metadata, orderAmount: 101 } }])
+    await expect(load({ ...approval, purchase: { ...purchase, ...patch } })).rejects.toThrow('Unresolved transfer history');
+  const wrongBuyer = { ...purchase, metadata: { ...metadata, customData: { ...metadata.customData, userId: 'external-owner' } } };
+  await expect(load({ ...approval, purchase: wrongBuyer }, null, 'buyer', wrongBuyer.metadata)).rejects.toThrow('Unresolved transfer history');
+  await expect(load({ ...approval, credits: [credit, { ...credit, id: 'missing', ruleId: 'missing-rule' }] }))
+    .rejects.toThrow('Unresolved transfer history');
+  await expect(load({ ...approval, credits: [{ ...credit, ruleId: 'different' }] })).rejects.toThrow('Unresolved transfer history');
+  await expect(load(approval, '{"rewardConfig":{"firstPaidOnly":true}}')).rejects.toThrow('Unresolved transfer history');
+  const owned = { ...wrongBuyer, buyerId: 'owner' };
+  await expect(load({ ...approval, purchase: owned, credits: [{ ...credit, participantId: 'owner' }] }, null, 'owner', owned.metadata))
+    .rejects.toThrow('Unresolved transfer history');
+  await load(approval);
+  const retry = (patch: object = {}) => Effect.runPromise(acceptClassic({ id: 'classic-key', issuedBy: userId,
+    grant: { projectId, workspaceId, environment: 'live', programId: null, actions: ['classic'] } }, 'partner', 'purchase',
+    { productId: projectId, programId: 'classic', timestamp: '2026-02-01T00:00:00Z', payload: {
+      ...metadata.customData, orderId: 'original', orderAmount: 100, ...patch } }).pipe(Effect.provideService(Database, db),
+    Effect.match({ onSuccess: result => result.eventId, onFailure: error => error.code })));
+  const before = await db.select().from(p.commission);
+  expect(before).toMatchObject([{ id: 'issued', amountMinor: 325n, initialStatus: 'approved' }]);
+  expect(await retry()).toBe(repeatId);
+  for (const patch of [{ userId: 'external-owner' }, { orderAmount: 101 }, { currency: 'GBP' }])
+    expect(await retry(patch)).toBe('facts_conflict');
+  await db.transaction(tx => disburseLegacy(tx, { kind: 'user', id: userId, workspaceId }, { projectId, id: 'issued' }));
+  expect(await retry()).toBe(repeatId);
+  expect(await db.select().from(p.commission)).toEqual(before);
+  expect(await db.$count(p.purchase)).toBe(1);
+  await db.insert(p.rule).values({ ...scope, id: 'unexpected', name: 'Extra', type: rule.type, origin: 'custom',
+    config: rule.effectiveConfig, priority: 1, isActive: false });
+  await db.insert(p.commission).values({ ...before[0]!, id: 'extra', ruleId: 'unexpected' });
+  expect(await retry()).toBe('conflict');
+  expect(await db.$count(p.commission)).toBe(2);
+});
 
 it('currentEdition: import an enrolled F seller without reissuing the edition or losing a previous signed document', async () => {
   const { db, batch, record, projectId, userId } = await fixture('activeedition');
@@ -103,7 +180,7 @@ it('currentEdition: import an enrolled F seller without reissuing the edition or
   const config = { rewardConfig, selfService: { enabled: true, termsId: 'revision2' },
     serverTracking: { calculationVersion: 1, approvedAt: at, approvedBy: userId, ownershipVerified: true,
       termsFingerprint: createHash('sha256').update(JSON.stringify(rewardConfig)).digest('hex') } };
-  const rule = { id: 'commission', type: 'referrer_purchase_reward', priority: 1, origin: 'template' as const,
+  const rule = { id: 'rwr_abcdefghijklmnopqrstuvwx', type: 'referrer_purchase_reward', priority: 1, origin: 'template' as const,
     config: { schemaVersion: 1, trigger: { event: 'purchase' }, participantType: 'referrer',
       reward: { type: 'cash', unit: 'percent', currency: 'USD', amount: 5 } } };
   const commission = { basis: 'payable_amount', rules: [{ ruleId: rule.id, priority: 1, config: rule.config }] };
@@ -139,12 +216,20 @@ it('currentEdition: import an enrolled F seller without reissuing the edition or
     const [live] = await tx.select().from(p.program).where(eq(p.program.id, 'live'));
     expect(await currentTermsId(tx, live!)).toBe('revision2');
   });
+  expect(await db.select().from(p.rule)).toMatchObject([{ id: rule.id, priority: 1, config: { reward: { unit: 'percent', amount: 5 } } }]);
+  const read = (user: string | null, termsId: string) => Effect.runPromise(portalOperation(user, 'rules', { termsId })
+    .pipe(Effect.provideService(Database, db), Effect.match({ onSuccess: value => value, onFailure: error => error.code })));
   for (const t of terms) {
-    const document = await Effect.runPromise(portalOperation(t.version === 2 ? null : userId, 'rules', { termsId: t.id })
-      .pipe(Effect.provideService(Database, db)));
+    const document = await read(userId, t.id);
     expect(document).toMatchObject({ termsId: t.id, body: `Approved ${t.id}. `.repeat(20), version: t.version,
       effectiveRules: [{ id: rule.id, config: { reward: { amount: 5 } } }] });
+    expect(await read(null, t.id)).toEqual(t.version === 2 ? document : 'not_found');
   }
+  const join = (termsId: string) => Effect.runPromise(portalOperation(userId, 'join', { programId: 'live', termsId, code: 'fresh10', acceptRules: true })
+    .pipe(Effect.provideService(Database, db), Effect.match({ onSuccess: value => value.code, onFailure: error => error.code })));
+  expect(await join('revision1')).toBe('conflict');
+  expect(await db.$count(p.code)).toBe(0);
+  expect(await join('revision2')).toBe('fresh10');
   expect(await db.select({ id: p.acceptance.id, termsId: p.acceptance.termsId }).from(p.acceptance).orderBy(p.acceptance.id))
     .toEqual([{ id: 'accepted-1', termsId: 'revision1' }, { id: 'accepted-2', termsId: 'revision2' }]);
 });
@@ -181,7 +266,15 @@ it('oldTermsAndClaims: preserve the old acceptance, inactive codes, incomplete r
   expect(await db.$count(p.resourceOwner, eq(p.resourceOwner.projectId, projectId))).toBe(2);
   expect(await db.select().from(p.orderEvidence)).toEqual([{ ...outstanding, closedAt: new Date(outstanding.closedAt) }]);
   expect(await db.$count(p.purchase, eq(p.purchase.externalResourceId, 'unpaid'))).toBe(0);
-  expect(await db.select().from(p.purchase).where(eq(p.purchase.id, 'repeat'))).toMatchObject([{ currency: null, paidMinor: null, externalResourceId: 'B' }]);
+  expect(await db.select().from(p.purchase).where(eq(p.purchase.id, repeatId)))
+    .toMatchObject([{ eventId: repeatId, buyerId: 'buyer', currency: null, paidMinor: null, externalResourceId: 'B' }]);
+  expect(await db.select().from(p.event).where(eq(p.event.id, repeatId)))
+    .toMatchObject([{ businessKey: 'B', referralId: 'ref-null', definitionId: 'sale', programId: null }]);
+  expect(await db.select().from(p.referral).where(eq(p.referral.id, 'ref-null')))
+    .toMatchObject([{ externalId: 'external-buyer', programId: null, codeId: null, appliedCode: null }]);
+  expect(await db.$count(schema.referral, eq(schema.referral.projectId, projectId))).toBe(0);
+  await expect(db.update(p.event).set({ businessKey: 'new-order' }).where(eq(p.event.id, repeatId)))
+    .rejects.toMatchObject({ cause: { code: '23514' } });
   expect(await db.select({ origin: p.event.transport, outcome: p.event.outcome, micros: sql<string>`to_char(${p.event.occurredAt}, 'US')` })
     .from(p.event).where(eq(p.event.id, 'claimed'))).toEqual([{ origin: 'unknown', outcome: 'unknown', micros: '001234' }]);
   expect(await db.$count(schema.event, eq(schema.event.projectId, projectId))).toBe(0);
@@ -216,10 +309,12 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
   await source`INSERT INTO public.event(id,product_id,program_id,participant_id,event_definition_id,status,metadata)
     VALUES ('proven','shop','program','owner','signup','pending','{"schemaVersion":1,"source":"api"}'),
       ('unproven','shop','program','buyer','signup','processed','{"schemaVersion":1,"source":"api"}'),
-      ('declined','shop','program','buyer','signup','processed',NULL)`;
+      ('declined','shop','program','buyer','signup','processed',NULL),
+      ('standalone','shop','program','buyer','signup','pending','{"schemaVersion":1,"source":"api"}')`;
   await source`INSERT INTO public.reward(id,participant_id,program_id,reward_rule_id,event_id,reward_type,amount,currency,status,metadata)
     VALUES ('coupon','owner','program','rule0','proven','discount',10,'USD','approved','{"couponCode":"REF-OLD001"}'),
       ('cash','owner','program','rule4','proven','cash',6,'USD','approved',NULL),
+      ('independent','buyer','program','rule4','standalone','cash',3.25,'USD','approved',NULL),
       ('other','buyer','program','rule0','unproven','discount',10,'USD','approved','{"couponCode":"REF-OLD002"}'),
       ('unowned','buyer','program','rule4','unproven','cash',6,'USD','approved',NULL),
       ('rejected','buyer','program','rule1','declined','discount',9,'USD','rejected',NULL)`;
@@ -243,11 +338,15 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
   const finance = parseFinanceMapping(financeBytes, digest(financeBytes));
   const coupon = { id: 'coupon', ruleId: 'rule0', participantId: 'owner', type: 'discount' };
   const cash = { id: 'cash', ruleId: 'rule4', participantId: 'owner', type: 'cash' };
+  const initial = { amountMinor: '325', currency: 'USD', status: 'approved', disbursedAt: null, metadata: null };
+  const credit = { ...cash, id: 'independent', participantId: 'buyer', initial };
+  const standalone = { ...scope, id: 'standalone', profile: 'partner', transport: 'api', outcome: 'processed',
+    credits: [credit], evidence: 'independent-cash-register' };
   const proof = { ...scope, id: 'proven', profile: 'partner', transport: 'web', outcome: 'processed',
     credits: [coupon, cash, { ...coupon, id: 'delivered', ruleId: 'rule2' }], evidence: 'independent-worker-record' };
   const document = { ...origin, programs: [{ projectId: 'shop', id: 'program', templateId: 'single-sided',
     version: 2, revision: 3, mode: 'classic', reviews: [] }], rules, terms: [], links: [], custom: [],
-    acknowledgements: [], orders: [], claims: [], classicProcessing: [proof] };
+    acknowledgements: [], orders: [], claims: [], classicProcessing: [proof, standalone] };
   const bytes = Buffer.from(JSON.stringify(document));
   const parse = (patch: object) => {
     const changed = Buffer.from(JSON.stringify({ ...document, ...patch }));
@@ -287,13 +386,18 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
         { ...cash, id: 'unowned', participantId: 'buyer' }] }]) {
       await expect(load(parse({ classicProcessing: [{ ...proof, ...patch }] }))).rejects.toThrow('Unresolved transfer history');
     }
+    const alteredCash = (change: object) => parse({ classicProcessing: [proof, { ...standalone,
+      credits: [{ ...credit, initial: { ...initial, ...change } }] }] });
+    for (const change of [{ amountMinor: '326' }, { currency: 'EUR' }, { status: 'pending_disbursal' }, { metadata: { note: 'changed' } }])
+      await expect(load(alteredCash(change))).rejects.toThrow('Unresolved transfer history');
     await load(history);
     const counts = (await inspect(source, target, evidence)).target.counts;
     const audit = (mapping: typeof history) => target.begin(readOnly, tx => auditProjection(tx, read,
       { identities, history: mapping, finance, snapshot, source: inventory.source.counts, target: counts }));
     expect(await audit(history)).toMatchObject({ differences: [], newPayments: 0 });
     await target.begin(readOnly, tx => auditMoney(src, tx, finance));
-    await expect(audit(parse({ classicProcessing: [{ ...proof, credits: [coupon] }] }))).rejects.toThrow();
+    await expect(audit(parse({ classicProcessing: [{ ...proof, credits: [coupon] }, standalone] }))).rejects.toThrow();
+    await expect(audit(alteredCash({ amountMinor: '326' }))).rejects.toThrow();
   });
   expect(await db.select({ id: p.rule.id, active: p.rule.isActive }).from(p.rule).orderBy(p.rule.id))
     .toEqual(rules.map(r => ({ id: r.id, active: r.isActive })));
@@ -301,6 +405,7 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
     .from(p.event).orderBy(p.event.id)).toEqual([
     { id: 'declined', transport: 'unknown', outcome: 'unknown', status: 'processed' },
     { id: 'proven', transport: 'web', outcome: 'processed', status: 'pending' },
+    { id: 'standalone', transport: 'api', outcome: 'processed', status: 'pending' },
     { id: 'unproven', transport: 'unknown', outcome: 'unknown', status: 'processed' },
   ]);
   const actor = { workspaceId: 'w', kind: 'user' as const, id: 'admin' };
@@ -313,13 +418,22 @@ it('linkedDiscount: an admitted F processing record permits delivery of the orig
   expect(await db.transaction(tx => wallet(tx, 'shop', 'owner', 'USD'))).toMatchObject({ availableMinor: 600n });
   expect(await db.select().from(p.commission).where(eq(p.commission.id, 'coupon')))
     .toMatchObject([{ ruleId: 'rule0', eventId: 'proven', metadata: { couponCode: 'REF-OLD001' } }]);
-  expect(await db.$count(p.commission)).toBe(6);
+  await deliver('independent');
+  await expect(deliver('independent')).rejects.toMatchObject({ code: 'conflict' });
+  expect(await db.transaction(tx => commissionResult(tx, { projectId: 'shop', id: 'independent' })))
+    .toMatchObject({ status: 'disbursed', payoutManaged: false });
+  expect(await db.$count(p.commission)).toBe(7);
   expect(await db.$count(schema.rewardFulfillment)).toBe(0);
 });
 
 it('historyIsEvidenceNotReplay: mismatched participant claim rolls back all pages and order ownership', async () => {
   const { db, batch, run } = await fixture('contradiction');
-  batch.firstClaim = async () => 'repeat';
+  batch.mapping.claims[0]!.buyerId = 'owner';
+  await expect(run()).rejects.toThrow('Unresolved transfer history');
+  for (const table of [p.program, p.code, p.acceptance, p.event, p.purchase, p.firstClaim, p.resourceOwner, p.commission])
+    expect(await db.$count(table)).toBe(0);
+  batch.mapping.claims[0]!.buyerId = 'buyer';
+  batch.firstClaim = async () => repeatId;
   await expect(run()).rejects.toThrow('Unresolved transfer history');
   expect(await db.$count(p.program)).toBe(0);
   expect(await db.$count(p.resourceOwner)).toBe(0);

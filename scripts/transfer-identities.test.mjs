@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  identityRows, accountLinks, userAccess, memberAccess, participantBinding, keyLifetime, requireOrderDomains,
-} from '../packages/referral/src/transfer/identity-mapping.ts';
+import { transferSource } from './transfer-test-source.mjs';
+const { identityRows, accountLinks, userAccess, memberAccess, participantBinding, keyLifetime, requireOrderDomains } =
+  await transferSource(() => import('../packages/referral/src/transfer/identity-mapping.ts'));
 
 const at = '2025-01-01T00:00:00.123456Z';
 const party = {
@@ -27,6 +27,50 @@ test('mixed activation preserves a distinct partner buyer for every outstanding 
     ['partner', ['party', 'alias'], [{ projectId: 'live', buyerId: 'alias' }]],
     ['partner', ['party'], [], { ...tenant, origin: 'classic' }]])
     assert.throws(() => check(...args), /Unresolved transfer identity/);
+});
+
+function frozenOrder(orderId, externalId, firstPaidOnly = true, projectId = 'live') {
+  const programId = `program-${orderId}`;
+  return { orderId, externalId, projectId, programId, snapshot: { firstPaidOnly,
+    attribution: { productId: projectId, programId, referrerParticipantId: 'ref' } } };
+}
+
+test('partner cutover checks prior first claims by project and buyer kind, and rejects self even on repeat orders', () => {
+  const individual = { ...tenant, id: 'person', origin: 'classic' };
+  const ref = { ...individual, id: 'ref', externalId: 'affiliate' };
+  const participants = new Map([tenant, individual, ref].map(p => [p.id, p]));
+  const projects = new Map([['live', { ...project, ingress: 'partner', domains: [] }]]);
+  const first = frozenOrder('one', 'opaque');
+  const repeat = frozenOrder('two', 'opaque', false);
+  const check = (buyerId, orders) => requireOrderDomains({ projects, participants },
+    { orders, claims: [{ projectId: 'live', buyerId, eventId: 'paid' }] });
+  assert.throws(() => check('party', [first]), /Unresolved transfer identity/);
+  check('party', [repeat, frozenOrder('three', 'Opaque')]);
+  check('person', [first]);
+  assert.throws(() => check('party', [frozenOrder('self', 'affiliate', false)]), /Unresolved transfer identity/);
+  projects.get('live').customerKind = 'individual';
+  assert.throws(() => check('person', [first]), /Unresolved transfer identity/);
+});
+
+test('outstanding partner orders cannot compete across programs for an existing or creatable first buyer', () => {
+  const projects = new Map(['live', 'other'].map(id => [id, { ...project, id, ingress: 'partner', domains: [] }]));
+  const participants = new Map([['party', tenant]]);
+  const check = orders => requireOrderDomains({ projects, participants }, { orders, claims: [] });
+  for (const externalId of ['opaque', 'new']) {
+    const first = frozenOrder('one', externalId);
+    assert.throws(() => check([first, frozenOrder('two', externalId)]), /Unresolved transfer identity/);
+    check([frozenOrder('repeat', externalId, false), first, frozenOrder('other', externalId, true, 'other')]);
+  }
+});
+
+test('outstanding mixed orders share one first claim across partner aliases but not distinct tenants', () => {
+  const domains = [['party', 'alias'], ['different']].map(participantIds => ({ engine: 'partner', participantIds }));
+  const projects = new Map([['live', { ...project, ingress: 'mixed', domains }]]);
+  const participants = new Map(['party', 'alias', 'different'].map(id => [id, { ...tenant, id, externalId: id }]));
+  const check = orders => requireOrderDomains({ projects, participants }, { orders, claims: [] });
+  const first = frozenOrder('one', 'party');
+  assert.throws(() => check([first, frozenOrder('two', 'alias')]), /Unresolved transfer identity/);
+  check([first, frozenOrder('repeat', 'alias', false), frozenOrder('three', 'different')]);
 });
 
 test('doNotInferOwner: a matching address grants nothing; the attested project and subject choose the kind', () => {

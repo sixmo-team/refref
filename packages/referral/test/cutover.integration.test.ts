@@ -72,7 +72,8 @@ it.each([1, 2])('cutover drill %i: reissue before writes; after a charge fix for
   await fork.sql`INSERT INTO public."user"(id,name,email,email_verified) VALUES ('seller','Example','seller@example.invalid',true)`;
   await fork.sql`INSERT INTO public.session(id,user_id,token,expires_at,created_at,updated_at)
     VALUES ('old','seller',${session},now()+interval '1 day',now(),now())`;
-  await fork.sql`INSERT INTO product(id,name) VALUES (${p1.projectId},'Shop')`;
+  await fork.sql`INSERT INTO org(id,name,slug) VALUES (${world.workspaceA},'Shop','shop')`;
+  await fork.sql`INSERT INTO product(id,name,org_id) VALUES (${p1.projectId},'Shop',${world.workspaceA})`;
   await fork.sql`INSERT INTO product_secret(id,product_id,client_id,client_secret) VALUES ('old',${p1.projectId},'former',${old})`;
   const touch = { id: p1.touchId, projectId: p1.projectId, occurredAt: new Date() };
   const obsolete = await signHandoff(old, touch);
@@ -134,8 +135,11 @@ it.each([1, 2])('cutover drill %i: reissue before writes; after a charge fix for
     return { accepted: [...accepted], callbacks: [...callbacks], purchases: [...purchases] };
   }
   const stop = async () => ({ frozen, current: await tableChecksums(clients.forward), writers: await writers(),
-    ...await activity(), ...await facts(), externalEffects: 0 });
+    ...await activity(), ...await facts(), externalEffects: 0,
+    clients: [{ sourceId: 'old', clientId: 'former', workspaceId: world.workspaceA, environment: 'live',
+      access: { projectId: p1.projectId, purpose: 'handoff' }, expiresAt: null }] });
   const routes = async () => (await inbox<{ route: string }[]>`SELECT route FROM config`).map(r => r.route);
+  const replacement = randomUUID();
   async function observe(path: Path) {
     const [stale] = path === 'F'
       ? await clients.F`SELECT count(*)::int + (SELECT count(*)::int FROM public.session WHERE token=${session}) AS n
@@ -146,9 +150,15 @@ it.each([1, 2])('cutover drill %i: reissue before writes; after a charge fix for
       ? await clients.F`SELECT count(*)::int AS n FROM payout WHERE status='processing'`
       : await clients.forward`SELECT count(*)::int AS n FROM partner.payout WHERE status='processing'`;
     const ready = path === 'F'
-      ? await clients.F`SELECT id FROM product_secret WHERE product_id=${p1.projectId}`
-      : await clients.forward`SELECT id FROM project_secret WHERE project_id=${p1.projectId}`;
-    return { ...await facts(), ...await activity(), writers: await writers(), routes: await routes(),
+      ? await clients.F`SELECT client_id, client_secret, product_id AS project_id, org_id AS workspace_id, 'live' AS environment
+          FROM product_secret s JOIN product p ON s.product_id=p.id WHERE p.id=${p1.projectId}`
+      : await clients.forward`SELECT client_id, client_secret, project_id, workspace_id, environment
+          FROM project_secret s JOIN project p ON s.project_id=p.id WHERE p.id=${p1.projectId}`;
+    const handover = ready.map(row => ({ sourceId: 'old', clientId: 'former', keyId: row.client_id,
+      workspaceId: row.workspace_id, environment: row.environment, oldValid: stale!.n !== 0,
+      newValid: path === 'F' ? row.client_secret === replacement : row.client_secret === p1.clientSecret,
+      access: { projectId: row.project_id, purpose: 'handoff' }, expiresAt: null }));
+    return { ...await facts(), ...await activity(), writers: await writers(), routes: await routes(), handover,
       processing: pending!.n, staleAccess: stale!.n, ready: ready.length === 1 };
   }
 
@@ -179,7 +189,7 @@ it.each([1, 2])('cutover drill %i: reissue before writes; after a charge fix for
     const unready = await observe('F');
     expect(unready.ready).toBe(false);
     expect(() => checkRecovery(before, unready)).toThrow(/refused/);
-    await clients.F`INSERT INTO product_secret(id,product_id,client_id,client_secret) VALUES ('new',${p1.projectId},'new',${randomUUID()})`;
+    await clients.F`INSERT INTO product_secret(id,product_id,client_id,client_secret) VALUES ('new',${p1.projectId},'new',${replacement})`;
     checkRecovery(before, await observe('F'));
   } finally { await resumed.release(); }
 
@@ -247,6 +257,8 @@ it.each([1, 2])('cutover drill %i: reissue before writes; after a charge fix for
     expect(await restarted.$count(s.payoutAction)).toBe(3);
     expect(await restarted.transaction(tx => wallet(tx, p1.projectId, account.participantId, 'RUB')))
       .toMatchObject({ completedMinor: 100n, reservedMinor: 0n, availableMinor: 0n });
-    checkRecovery(after, await observe('forward'));
+    const recovered = await observe('forward');
+    expect(() => checkRecovery(after, { ...recovered, handover: [] })).toThrow(/refused/);
+    checkRecovery(after, recovered);
   } finally { await running.release(); }
 });

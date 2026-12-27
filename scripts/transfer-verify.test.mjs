@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { registerHooks } from 'node:module';
+import { transferSource } from './transfer-test-source.mjs';
 
-// Load the real input modules before any workspace build; Node cannot
-// resolve TypeScript's emitted .js names from a source-only runner.
-const hooks = registerHooks({ resolve(specifier, context, next) {
-  return next(specifier.replace(/^\.\/(finance|identity-mapping|history-mapping)\.js$/, './$1.ts'), context);
-} });
 const { compareRehearsals, computeSourceDigest, reconcileReceipts, sourceHasher } =
-  await import('../packages/referral/src/transfer/verify.ts');
-hooks.deregister();
+  await transferSource(() => import('../packages/referral/src/transfer/verify.ts'));
 
 const snapshot = 'a'.repeat(64);
 const table = 'public.reward';

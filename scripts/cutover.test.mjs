@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { recoveryPath, missingPurchases, checkRecovery } from './cutover.mjs';
+import { recoveryPath, missingPurchases, checkClientHandover, checkRecovery } from './cutover.mjs';
 
 const frozen = { 'partner.purchase': '0:d41d8cd98f00b204e9800998ecf8427e' };
 const changed = { 'partner.purchase': '1:5dbc98dcc983a70728bd082d1a47546e' };
 const stop = { frozen, current: frozen, writers: [], workers: [], inFlight: 0, externalEffects: 0,
-  accepted: [], callbacks: [], purchases: [] };
+  clients: [], accepted: [], callbacks: [], purchases: [] };
 const order = { projectId: 'live', programId: 'program', orderId: 'one', amountMinor: '101', currency: 'USD' };
 const second = { ...order, orderId: 'two' };
 const paid = { ...order, status: 'paid', chargeId: 'charge-1' };
@@ -47,11 +47,34 @@ test('a confirmed unpaid callback needs no replay and must have no purchase', ()
 test('recovery requires exactly one aligned writer/worker/route and reconciled processing before payouts', () => {
   const incident = { ...stop, accepted: [order], callbacks: [paid] };
   const healthy = { writers: ['forward'], workers: ['forward'], routes: ['forward'], ready: true,
-    processing: 0, staleAccess: 0, accepted: [order], callbacks: [paid], purchases: [order] };
+    processing: 0, staleAccess: 0, handover: [], accepted: [order], callbacks: [paid], purchases: [order] };
   checkRecovery(incident, healthy);
   for (const bad of [{ ready: false }, { writers: [] }, { writers: ['F', 'forward'] }, { workers: [] },
     { workers: ['forward', 'forward'] }, { routes: ['F'] }, { routes: ['forward', 'F'] },
     { writers: ['F'], workers: ['F'], routes: ['F'] }, { processing: 1 }, { staleAccess: 1 }, { purchases: [] },
     { accepted: [], callbacks: [], purchases: [] }, { callbacks: [{ ...paid, chargeId: 'other' }] }])
     assert.throws(() => checkRecovery(incident, { ...healthy, ...bad }), /refused/);
+});
+
+test('handover: require a fresh, scoped grant for each client of a shared legacy key, without extending expiry', () => {
+  const grant = { sourceId: 'old', clientId: 'checkout', workspaceId: 'shop', environment: 'live',
+    access: { projectId: 'p', programId: 'a', actions: ['resolve', 'purchase'] }, expiresAt: 2_000_000_000_000 };
+  const clients = [grant, { ...grant, clientId: 'preview', access: { ...grant.access, actions: ['resolve'] } },
+    { ...grant, sourceId: 'retired', access: null, expiresAt: null }];
+  const [a, b, retired] = clients.map((c, i) => ({ ...c, oldValid: false, newValid: !!c.access,
+    checkedAt: grant.expiresAt - 60_000, keyId: c.access ? `key-${i}` : null }));
+  const probe = { ...a, expiresAt: grant.expiresAt - 1000 };
+  checkClientHandover(clients, [b, retired, probe]);
+  for (const observed of [[a, b], [a, a, retired], [a, b, { ...retired, keyId: 'unexpected' }], [a, b, retired, a],
+    ...[{ keyId: b.keyId }, { keyId: 'retired' }, { keyId: null }, { oldValid: true }, { oldValid: undefined },
+      { newValid: false }, { newValid: undefined }, { checkedAt: grant.expiresAt }, { checkedAt: undefined },
+      { workspaceId: 'other' }, { environment: 'sandbox' }, { expiresAt: null }, { expiresAt: grant.expiresAt + 1 },
+      { access: { ...grant.access, actions: ['resolve', 'purchase', 'adjust'] } },
+      { access: { ...grant.access, projectId: 'sibling' } }].map(patch => [{ ...a, ...patch }, b, retired])])
+    assert.throws(() => checkClientHandover(clients, observed), /refused/);
+  const resumed = { ...stop, clients, externalEffects: 1 };
+  const healthy = { writers: ['forward'], workers: ['forward'], routes: ['forward'], ready: true,
+    processing: 0, staleAccess: 0, accepted: [], callbacks: [], purchases: [] };
+  assert.throws(() => checkRecovery(resumed, { ...healthy, handover: [a, retired] }), /refused/);
+  checkRecovery(resumed, { ...healthy, handover: [a, b, retired] });
 });

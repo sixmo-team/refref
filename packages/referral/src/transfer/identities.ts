@@ -187,7 +187,8 @@ export async function importIdentities(tx: Transaction, batch: IdentityBatch, ma
           sandbox: { projectId: project.sandboxId, slug: project.sandboxSlug, clientSecret: randomBytes(32).toString('hex') },
         });
         requireIdentity(pair.clientId !== pair.sandbox.clientId && pair.clientSecret !== pair.sandbox.clientSecret);
-        await tx.update(schema.project).set({ ...dates(row), metadata: JSON.stringify({ refref: row.onboarding }) })
+        await tx.update(schema.project).set({ ...dates(row),
+          metadata: JSON.stringify({ refref: row.onboarding, targetAudience: row.targetAudience }) })
           .where(eq(schema.project.id, sourceId));
         // Mixed must first bind both disjoint populations. Until then the
         // narrower ingress forbids all native sales on the imported Project.

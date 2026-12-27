@@ -1,3 +1,4 @@
+import { widgetAudience } from '../project-audience.js';
 import type { SourceRecord } from './preflight.js';
 import type { VerifiedMapping } from './identities.js';
 import type { HistoryMapping } from './history.js';
@@ -29,7 +30,8 @@ type IdentityRow =
   | Membership & { table: 'public.product_user'; productId: string }
   | Membership & { table: 'public.program_user'; programId: string }
   | Base & { table: 'public.product'; orgId: string | null; name: string; slug: string | null; logo: string | null;
-      url: string | null; onboarding: { appType: string | null; useCase: string | null; paymentProvider: string | null;
+      url: string | null; targetAudience?: ReturnType<typeof widgetAudience>;
+      onboarding: { appType: string | null; useCase: string | null; paymentProvider: string | null;
         onboardingCompleted: boolean | null; onboardingStep: number | null } }
   | Base & { table: 'public.participant'; productId: string; name: string | null; email: string | null;
       externalId: string | null; firstPurchaseEventId: string | null; ownerUserId: string | null; ownershipVerifiedBy: string | null;
@@ -115,6 +117,7 @@ function identityRow(record: SourceRecord, utc: NormalizeTime): IdentityRow {
     case 'public.product_user': return { table, ...membership(), productId: text('product_id') } as const;
     case 'public.program_user': return { table, ...membership(), programId: text('program_id') } as const;
     case 'public.product': return { table, ...base(), orgId: field('org_id'), name: text('name'), slug: field('slug'),
+      targetAudience: widgetAudience(values.metadata ?? null),
       logo: field('logo'), url: field('url'), onboarding: { appType: field('app_type'), useCase: field('use_case'),
         paymentProvider: field('payment_provider'), onboardingCompleted: bool('onboarding_completed'), onboardingStep: int('onboarding_step') } } as const;
     case 'public.participant': {
@@ -211,7 +214,16 @@ export function participantBinding(row: Row<'public.participant'>, proof: Entry<
 // participant FK. Mixed checkout cannot create a buyer or change their engine.
 export function requireOrderDomains(ids: VerifiedMapping, history: HistoryMapping) {
   if (!history.orders.length) return;
-  const claimed = new Set(history.claims.map(c => c.buyerId));
+  const claimed = new Set<string>();
+  const dedicated = new Set<string>();
+  for (const { projectId, buyerId } of history.claims) {
+    const project = ids.projects.get(projectId);
+    const party = ids.participants.get(buyerId);
+    requireIdentity(project && party && party.productId === projectId && party.origin !== 'archive-unused');
+    if (project.ingress === 'mixed') claimed.add(buyerId);
+    else if ((party.origin === 'tenant') === (project.customerKind === 'group'))
+      dedicated.add(`${projectId}\0${party.externalId}`);
+  }
   const buyers = new Map<string, { members: Set<string>; hasClaim: boolean }>();
   for (const project of ids.projects.values()) {
     if (project.ingress !== 'mixed') continue;
@@ -227,10 +239,28 @@ export function requireOrderDomains(ids: VerifiedMapping, history: HistoryMappin
     }
   }
   for (const { projectId, externalId, snapshot } of history.orders) {
-    if (ids.projects.get(projectId)?.ingress !== 'mixed') continue;
-    const buyer = buyers.get(`${projectId}\0${externalId}`);
-    requireIdentity(buyer && !buyer.members.has(snapshot.attribution.referrerParticipantId) &&
-      (!snapshot.firstPaidOnly || !buyer.hasClaim));
+    const project = ids.projects.get(projectId);
+    requireIdentity(project);
+    const referrerId = snapshot.attribution.referrerParticipantId;
+    const referrer = ids.participants.get(referrerId);
+    // Checkout also checks the individual identity when the buyer is a group.
+    if (referrer && referrer.productId === projectId && referrer.origin !== 'archive-unused')
+      requireIdentity(referrer.externalId !== externalId);
+    const key = `${projectId}\0${externalId}`;
+    if (project.ingress === 'partner') {
+      // The project's fixed buyer kind also applies to buyers created on payment.
+      if (snapshot.firstPaidOnly) {
+        requireIdentity(!dedicated.has(key));
+        dedicated.add(key);
+      }
+      continue;
+    }
+    const buyer = buyers.get(key);
+    requireIdentity(buyer && !buyer.members.has(referrerId));
+    if (snapshot.firstPaidOnly) {
+      requireIdentity(!buyer.hasClaim);
+      buyer.hasClaim = true;
+    }
   }
 }
 

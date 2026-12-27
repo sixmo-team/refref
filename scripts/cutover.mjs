@@ -61,6 +61,38 @@ export function recoveryPath(stop) {
     ? 'forward' : 'F';
 }
 
+// Compare an independently frozen consumer list with metadata from actual
+// credential probes. Never include a bearer, password or JWT in either list.
+export function checkClientHandover(expected, probes) {
+  requireFact(Array.isArray(expected) && Array.isArray(probes) && expected.length === probes.length);
+  const clients = new Map(), used = new Set();
+  const id = row => JSON.stringify([row.sourceId, row.clientId]);
+  for (const row of expected) {
+    requireFact([row.sourceId, row.clientId, row.workspaceId].every(value => typeof value === 'string' && value.trim()) &&
+      ['live', 'sandbox'].includes(row.environment) && !clients.has(id(row)));
+    clients.set(id(row), row);
+    used.add(row.sourceId);
+    used.add(row.clientId);
+  }
+  for (const probe of probes) {
+    const row = clients.get(id(probe));
+    requireFact(row && probe.oldValid === false && row.workspaceId === probe.workspaceId &&
+      row.environment === probe.environment && isDeepStrictEqual(row.access, probe.access));
+    clients.delete(id(probe));
+    if (row.access === null) {
+      requireFact(probe.keyId === null && probe.expiresAt === null && probe.newValid === false);
+      continue;
+    }
+    requireFact(probe.newValid === true && row.access && typeof row.access === 'object' && Object.keys(row.access).length &&
+      typeof probe.keyId === 'string' && probe.keyId.trim() && !used.has(probe.keyId));
+    used.add(probe.keyId);
+    requireFact(row.expiresAt === null ? probe.expiresAt === null :
+      Number.isSafeInteger(row.expiresAt) && Number.isSafeInteger(probe.expiresAt) &&
+      Number.isSafeInteger(probe.checkedAt) && probe.checkedAt > 0 &&
+      probe.expiresAt > probe.checkedAt && probe.expiresAt <= row.expiresAt);
+  }
+}
+
 export function checkRecovery(stop, observed) {
   const path = recoveryPath(stop);
   const { writers, workers, routes, ready, processing, staleAccess, accepted, callbacks, purchases } = observed;
@@ -68,4 +100,5 @@ export function checkRecovery(stop, observed) {
     ready === true && processing === 0 && staleAccess === 0 &&
     isDeepStrictEqual(accepted, stop.accepted) && isDeepStrictEqual(callbacks, stop.callbacks) &&
     !missingPurchases(accepted, callbacks, purchases).length);
+  checkClientHandover(stop.clients, observed.handover);
 }

@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { registerHooks } from 'node:module';
+import { transferSource } from './transfer-test-source.mjs';
 
-// Run the real sibling TS source before there is an admitted build.
-const hooks = registerHooks({ resolve(specifier, context, next) {
-  return next(specifier === './identity-mapping.js' ? './identity-mapping.ts' : specifier, context);
-} });
-const { financeRows, parseFinanceMapping } = await import('../packages/referral/src/transfer/finance.ts');
-hooks.deregister();
+const { financeRows, parseFinanceMapping } = await transferSource(() => import('../packages/referral/src/transfer/finance.ts'));
 
 const at = '2025-01-02T03:04:05.001234Z';
 const later = '2025-01-02T03:04:05.008Z';

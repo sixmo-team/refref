@@ -50,11 +50,13 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
   const ack = { success: true, message: 'Purchase tracked successfully.', productId: projectId, programId, orderId: 'order',
     codeId: 'code', eventId: 'sale', customerExternalId: 'outside', participantId: 'buyer', referralId: 'ref',
     referrerParticipantId: 'owner', rewards, rewardIds: ['earned-0', 'earned-1'], duplicate: true };
-  const payouts = ['requested', 'processing', 'completed', 'rejected'].map(status => ({ ...account, id: status, status,
+  const debtId = 'rwd_abcdefghijklmnopqrstuvwx';
+  const processingId = 'pay_abcdefghijklmnopqrstuvwx';
+  const payouts = ['requested', 'processing', 'completed', 'rejected'].map(status => ({ ...account, id: status === 'processing' ? processingId : status, status,
     amountMinor: '100', evidence: `ledger-${status}`, assignedTo: status === 'requested' ? null : operator,
     executionNamespace: status === 'requested' ? null : 'bank', externalReference: status === 'completed' ? 'wire' : null,
     outcome: status === 'completed' ? 'paid-no-refund' : 'unexecuted' }));
-  const manual = ([['debt', '-1'], ['coupon', null], ['paid', '456']] as const).map(([id, amountMinor]) => ({ ...account, programId, id,
+  const manual = ([[debtId, '-1'], ['coupon', null], ['paid', '456']] as const).map(([id, amountMinor]) => ({ ...account, programId, id,
     currency: id === 'coupon' ? null : 'USD', amountMinor, evidence: `manual-${id}` }));
   const document = { timeBasis: 'UTC', cutoverAt: '2025-01-04T00:00:00Z', sourceCatalog: catalogs.F!, checkpoint: '4:5:',
     archiveRef: 'synthetic', manual, payouts, acknowledgements: [{ id: 'sale', evidence: 'recovered-ack', ack }] };
@@ -79,7 +81,7 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
         '{"schemaVersion":1,"notes":"Generated from Sale event"}')`;
   }
   await src`INSERT INTO public.reward(id,created_at,updated_at,participant_id,program_id,reward_type,amount,currency,status,disbursed_at,metadata)
-    VALUES ('debt',${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'cash',-0.01,'USD','approved',NULL,NULL),
+    VALUES (${debtId},${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'cash',-0.01,'USD','approved',NULL,NULL),
     ('coupon',${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'discount',NULL,NULL,'approved',NULL,'{"couponCode":"REF-Z"}'),
     ('paid',${at}::text::timestamp,${end}::text::timestamp,'owner',${programId},'cash',4.56,'USD','disbursed',${end}::text::timestamp,NULL)`;
   for (const row of payouts) {
@@ -131,14 +133,21 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
   await expect(load(mapping({ ...document, payouts: payouts.map(r => r.status === 'processing' ? { ...r, assignedTo: user } : r) })))
     .rejects.toThrow('Unresolved transfer finance');
   expect(await db.$count(p.commission)).toBe(0);
-  expect(await load(finance)).toEqual(['completed', 'coupon', 'debt', 'earned-0', 'earned-1', 'paid', 'processing', 'rejected', 'requested']);
+  expect(await load(finance)).toEqual(['completed', 'coupon', debtId, 'earned-0', 'earned-1', 'paid', processingId, 'rejected', 'requested'].sort());
   await audit();
   expect(await db.transaction(tx => wallet(tx, projectId, 'owner', 'USD'))).toEqual({ eligibleMinor: 299n, reservedMinor: 200n, completedMinor: 100n, availableMinor: -1n });
   expect(await db.$count(s.payoutAction)).toBe(9);
   expect(await db.select().from(s.payoutRecipient)).toEqual([{ projectId, participantId: 'owner', recipient: current }]);
   expect(await db.$count(schema.rewardFulfillment)).toBe(0);
-  expect(await dst`SELECT status,assigned_to,execution_namespace,recipient FROM partner.payout WHERE id='processing'`)
-    .toMatchObject([{ status: 'processing', assigned_to: operator, execution_namespace: 'bank', recipient }]);
+  expect(await dst`SELECT participant_id,amount_minor::text AS minor,initial_status FROM partner.commission WHERE id=${debtId}`)
+    .toEqual([{ participant_id: 'owner', minor: '-1', initial_status: 'approved' }]);
+  expect(await dst`SELECT status,assigned_to,execution_namespace,recipient,amount_minor::text AS minor FROM partner.payout WHERE id=${processingId}`)
+    .toEqual([{ status: 'processing', assigned_to: operator, execution_namespace: 'bank', recipient, minor: '100' }]);
+  expect(await dst`SELECT status,external_reference,payment_and_no_refund_verified,transfer_not_executed_verified FROM partner.payout ORDER BY status`)
+    .toEqual(['completed', 'processing', 'rejected', 'requested'].map(status => ({
+      status, external_reference: status === 'completed' ? 'wire' : null, payment_and_no_refund_verified: status === 'completed' ? true : null,
+      transfer_not_executed_verified: status === 'rejected' ? true : null,
+    })));
   for (const patch of [{ referralId: 'elsewhere' }, { rewardIds: ['earned-1', 'earned-1'] }, { rewards: [{ ...rewards[0], amountMinor: 101 }, rewards[1]] }]) {
     const changed = mapping({ ...document, acknowledgements: [{ id: 'sale', evidence: 'recovered-ack', ack: { ...ack, ...patch } }] });
     await expect(audit(changed)).rejects.toThrow();

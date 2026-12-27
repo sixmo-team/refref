@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { frozenCommissionSchema, purchaseEventMetadataV2Schema, referralSnapshotV1Schema } from '@refref/api-contracts/v1';
-import { partnerSchema as p } from '@refref/coredb';
+import { partnerSchema as p, settlementSchema } from '@refref/coredb';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { apiSource, type Transaction } from '../service.js';
 import { partnerRewardConfig } from '@refref/api-contracts/apps/v1';
 import { approvedEconomics, buyerDiscount } from '../partner/program-policy.js';
 import { currentTermsId } from '../partner/membership.js';
+import { retainedCredit } from '../partner/commission.js';
 import { historicalKey, verifiedLandingPage } from '../partner/landing.js';
 import { utcInstant } from './identity-mapping.js';
 import type { Counts, IdentityBatch } from './identities.js';
@@ -37,7 +38,10 @@ const document = z.strictObject({
   acknowledgements: z.array(z.strictObject({ id, ...scope, orderId: id, buyerId: id, version, inputTimestamp: z.iso.datetime(), evidence: id })),
   classicProcessing: z.array(z.strictObject({ id, ...scope, evidence: id, outcome: z.literal('processed'),
     transport: z.enum(['web', 'api']), profile: z.enum(['direct', 'partner']),
-    credits: z.array(z.strictObject({ id, ruleId: id, participantId: id, type: z.enum(['discount', 'cash']) })),
+    purchase: z.strictObject({ definitionId: id, buyerId: id.nullable(), referralId: id.nullable(), codeId: id.nullable(), metadata: object }).optional(),
+    credits: z.array(z.strictObject({ id, ruleId: id, participantId: id, type: z.enum(['discount', 'cash']),
+      initial: z.strictObject({ amountMinor: z.string().regex(/^(0|-?[1-9]\d{0,9})$/).nullable(), currency: id.nullable(),
+        status: z.enum(['pending_disbursal', 'approved', 'rejected', 'disbursed']), metadata: z.json(), disbursedAt: id.nullable() }).optional() })),
   })).default([]),
 });
 type Document = z.output<typeof document>;
@@ -71,9 +75,10 @@ export function parseHistoryMapping(bytes: Buffer, approvedSha256: string): Hist
   const classic = index(classicProcessing);
   const credits = new Set<string>();
   for (const proof of classic.values()) {
-    check((proof.transport === 'api' || proof.profile === 'partner') && proof.credits.some(c => c.type === 'discount'));
+    check((proof.transport === 'api' || proof.profile === 'partner') && proof.credits.some(c => c.type === 'discount' || c.initial) &&
+      new Set(proof.credits.map(c => c.ruleId)).size === proof.credits.length);
     for (const credit of proof.credits) {
-      check(!credits.has(credit.id));
+      check(!credits.has(credit.id) && (!proof.purchase || credit.initial));
       credits.add(credit.id);
     }
   }
@@ -240,7 +245,22 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
           check(mode === 'classic' && classic.projectId === projectId && classic.programId === programId);
           // Ledger evidence, not an executable V1 snapshot. F did not store
           // the historical rule revision; don't borrow today's configuration.
-          ruleSnapshot = { revision: null, rules: classic.credits };
+          const { purchase, transport, profile } = classic;
+          check(!!payment === !!purchase);
+          if (purchase) {
+            check(isDeepStrictEqual(purchase, { definitionId, buyerId, referralId, codeId: ref?.codeId ?? null, metadata: row.metadata }) &&
+              purchase.metadata.schemaVersion === 1 && purchase.metadata.orderId === businessKey);
+            if (transport === 'api') {
+              const data = purchase.metadata.customData;
+              check(buyerId && purchase.metadata.source === 'api' && typeof purchase.metadata.orderAmount === 'number' &&
+                purchase.metadata.orderAmount > 0 && data && typeof data === 'object' && 'userId' in data && typeof data.userId === 'string' &&
+                'currency' in data && typeof data.currency === 'string' && data.currency.trim() &&
+                await tx.$count(p.identity, and(eq(p.identity.projectId, projectId), eq(p.identity.participantId, buyerId),
+                  eq(p.identity.externalId, data.userId))) === 1);
+            }
+          }
+          ruleSnapshot = { revision: null, rules: classic.credits,
+            ...(purchase && { purchase: { ...purchase, eventId: id, projectId, programId, transport, profile } }) };
           detail.classicProcessing = classic.evidence;
         }
         if (mode === 'frozen') {
@@ -300,13 +320,16 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
   }
   check(await tx.$count(p.event, eq(p.event.outcome, 'processed')) === map.acknowledgements.size + map.classicProcessing.size);
   // Processing belongs to the event, not just one reward. Cover its complete
-  // ledger after finance import: even a pending cash sibling could otherwise
-  // become directly payable on approval. An immutable owner keeps it managed.
-  const { commission: reward, event, owner } = p;
+  // ledger after finance import. A cash sibling without exact initial evidence
+  // is safe only when an immutable owner keeps it managed.
+  const { commission: reward, event, owner, rule } = p;
+  const net = settlementSchema.commissionNet;
   for (const proof of map.classicProcessing.values()) {
-    const rows = await tx.select({ id: reward.id, ruleId: reward.ruleId, participantId: reward.participantId,
-      type: reward.type, status: reward.initialStatus, delivered: reward.disbursedAt, owner: owner.userId,
+    const rows = await tx.select({ ...retainedCredit, owner: owner.userId, managed: net.payoutManaged,
+      origin: rule.origin, unrestricted: sql<boolean>`coalesce(${rule.config}#>'{conditions,firstPaidOnly}', 'false'::jsonb)='false'::jsonb`,
       coupon: sql<unknown>`${reward.metadata}->'couponCode'` }).from(reward)
+      .innerJoin(net, and(eq(net.projectId, reward.projectId), eq(net.id, reward.id)))
+      .leftJoin(rule, and(eq(rule.id, reward.ruleId), eq(rule.programId, reward.programId), eq(rule.projectId, reward.projectId)))
       .innerJoin(event, and(eq(event.id, reward.eventId), eq(event.projectId, reward.projectId)))
       .leftJoin(owner, and(eq(owner.projectId, reward.projectId), eq(owner.participantId, reward.participantId)))
       .where(and(eq(reward.projectId, proof.projectId), eq(reward.programId, proof.programId), eq(reward.eventId, proof.id),
@@ -318,12 +341,13 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
     for (const credit of proof.credits) {
       const row = byId.get(credit.id);
       check(row && row.type === credit.type && row.ruleId === credit.ruleId && row.participantId === credit.participantId);
-      if (credit.type === 'cash') check(row.owner);
-      else {
-        check(proof.transport === 'web' ? typeof row.coupon === 'string' && row.coupon.trim() : row.coupon === null);
-        if (row.status === 'approved' && !row.delivered) outstanding = true;
-        else check(row.status === 'disbursed' && row.delivered);
-      }
+      if (credit.initial) check(isDeepStrictEqual(credit.initial, row.initial));
+      if (credit.type === 'cash') {
+        if (row.owner) continue;
+        check(credit.initial && row.managed === false && row.origin && row.origin !== 'unresolved' && row.unrestricted);
+      } else check(proof.transport === 'web' ? typeof row.coupon === 'string' && row.coupon.trim() : row.coupon === null);
+      if (row.initial.status === 'approved' && !row.initial.disbursedAt) outstanding = true;
+      else check(row.initial.status === 'disbursed' && row.initial.disbursedAt);
     }
     check(outstanding);
   }
