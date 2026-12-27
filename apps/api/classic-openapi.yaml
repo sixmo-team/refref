@@ -1,0 +1,800 @@
+openapi: 3.1.0
+info:
+  title: RefRef Classic API
+  version: 0.1.0
+  description: JSON bodies are limited to 256 KiB. Schemas describe structural validation; ownership, history and arithmetic are checked by the server. An API key needs the listed action for the submitted form.
+servers:
+  - url: /
+paths:
+  /:
+    get:
+      operationId: getRootHealth
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /health:
+    get:
+      operationId: getHealth
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /openapi:
+    get:
+      operationId: getOpenApiDocument
+      security: []
+      responses:
+        "200":
+          description: This OpenAPI document
+          content:
+            text/yaml:
+              schema:
+                type: string
+  /v1/programs/{id}:
+    get:
+      operationId: getProgram
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - classic
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Published program
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProgramResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+  /v1/widget/init:
+    post:
+      operationId: initWidget
+      security:
+        - WidgetJWT: []
+      description: The productId must match the signed productId. A participantId in the body never selects the subject.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WidgetRequest"
+      responses:
+        "200":
+          description: Widget configuration and referral link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WidgetResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+  /v1/track/signup:
+    post:
+      operationId: trackSignup
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - classic
+      description: Records a signup at receipt time. Without programId the event remains unscoped even with a referral code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/trackSignupRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/trackSignupResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+  /v1/track/purchase:
+    post:
+      operationId: trackPurchase
+      security:
+        - ApiKey: []
+      x-partner-actions:
+        - classic
+      description: Major units only. Currency defaults to USD. The event ID does not confirm a payout.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/trackPurchaseRequest"
+      responses:
+        "200":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/trackPurchaseResponse"
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessOrTrackingError"
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "413":
+          description: Payload Too Large
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "415":
+          description: Unsupported Media Type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TrackingError"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessError"
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: Server-side only. Never send a key to the browser.
+    WidgetJWT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Classic HS256 JWT issued by the merchant backend. Requires productId, sub, iat and exp. Maximum lifetime one hour. No API key.
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        service:
+          type: string
+          const: refref-api
+        checks:
+          type: object
+          properties:
+            api:
+              type: object
+              properties:
+                ok:
+                  type: boolean
+              required:
+                - ok
+              additionalProperties: false
+            database:
+              type: object
+              properties:
+                ok:
+                  type: boolean
+              required:
+                - ok
+              additionalProperties: false
+          required:
+            - api
+            - database
+          additionalProperties: false
+      required:
+        - ok
+        - service
+        - checks
+      additionalProperties: false
+    AccessError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
+      additionalProperties: false
+    TrackingError:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: false
+        message:
+          type: string
+      required:
+        - success
+        - message
+      additionalProperties: false
+    AccessOrTrackingError:
+      anyOf:
+        - type: object
+          properties:
+            error:
+              type: string
+            message:
+              type: string
+          required:
+            - error
+            - message
+          additionalProperties: false
+        - type: object
+          properties:
+            success:
+              type: boolean
+              const: false
+            message:
+              type: string
+          required:
+            - success
+            - message
+          additionalProperties: false
+    ProgramResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          properties:
+            id:
+              type: string
+            productId:
+              type: string
+            programTemplateId:
+              type: string
+            name:
+              type: string
+            status:
+              type: string
+              const: active
+            startDate:
+              anyOf:
+                - type: string
+                  allOf:
+                    - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                    - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+                - type: "null"
+            endDate:
+              anyOf:
+                - type: string
+                  allOf:
+                    - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                    - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+                - type: "null"
+            createdAt:
+              type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            updatedAt:
+              type: string
+              allOf:
+                - pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+                - pattern: T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$
+            config:
+              anyOf:
+                - type: object
+                  properties:
+                    schemaVersion:
+                      type: number
+                    actions:
+                      type: array
+                      items: {}
+                    rewardConfig: {}
+                    brandConfig: {}
+                    notification: {}
+                    templateConfig: {}
+                    widgetConfig: {}
+                    selfService:
+                      type: object
+                      properties:
+                        enabled:
+                          type: boolean
+                        termsId:
+                          type: string
+                      additionalProperties: false
+                    serverTracking:
+                      type: object
+                      properties:
+                        calculationVersion:
+                          type: number
+                        approvedAt:
+                          type: string
+                        ownershipVerified:
+                          type: boolean
+                      required:
+                        - calculationVersion
+                        - approvedAt
+                        - ownershipVerified
+                      additionalProperties: false
+                  additionalProperties: false
+                - type: "null"
+          required:
+            - id
+            - productId
+            - programTemplateId
+            - name
+            - status
+            - startDate
+            - endDate
+            - createdAt
+            - updatedAt
+            - config
+          additionalProperties: false
+      required:
+        - success
+        - data
+      additionalProperties: false
+    WidgetRequest:
+      type: object
+      properties:
+        productId:
+          type: string
+          minLength: 1
+          maxLength: 512
+          pattern: \S
+        refcode:
+          type: string
+          minLength: 1
+          maxLength: 64
+        participantId:
+          type: string
+      required:
+        - productId
+      additionalProperties: false
+    WidgetResponse:
+      type: object
+      properties:
+        position:
+          type: string
+          enum:
+            - bottom-right
+            - bottom-left
+            - top-right
+            - top-left
+        triggerText:
+          type: string
+        icon:
+          type: string
+          enum:
+            - gift
+            - heart
+            - star
+            - zap
+        title:
+          type: string
+        subtitle:
+          type: string
+        logoUrl:
+          type: string
+        cssVariables:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+        shareMessage:
+          type: string
+        enabledPlatforms:
+          type: object
+          propertyNames:
+            type: string
+            enum:
+              - facebook
+              - twitter
+              - linkedin
+              - whatsapp
+              - email
+              - instagram
+              - telegram
+          additionalProperties:
+            type: boolean
+          required:
+            - facebook
+            - twitter
+            - linkedin
+            - whatsapp
+            - email
+            - instagram
+            - telegram
+        referralLink:
+          type: string
+        productName:
+          type: string
+      required:
+        - position
+        - triggerText
+        - icon
+        - title
+        - subtitle
+        - logoUrl
+        - shareMessage
+        - enabledPlatforms
+        - referralLink
+        - productName
+      additionalProperties: false
+    trackSignupRequest:
+      type: object
+      properties:
+        orderAmountMinor:
+          not: {}
+        referralSnapshot:
+          not: {}
+        customer:
+          not: {}
+        customerExternalId:
+          not: {}
+        projectId:
+          not: {}
+        workspaceId:
+          not: {}
+        environment:
+          not: {}
+        timestamp:
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+        productId:
+          type: string
+          minLength: 1
+        programId:
+          type: string
+          minLength: 1
+        payload:
+          type: object
+          properties:
+            orderAmountMinor:
+              not: {}
+            referralSnapshot:
+              not: {}
+            customer:
+              not: {}
+            customerExternalId:
+              not: {}
+            projectId:
+              not: {}
+            workspaceId:
+              not: {}
+            environment:
+              not: {}
+            productId:
+              not: {}
+            programId:
+              not: {}
+            userId:
+              type: string
+              minLength: 1
+            name:
+              type: string
+              maxLength: 200
+            email:
+              type: string
+              maxLength: 320
+              format: email
+              pattern: ^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+            refcode:
+              type: string
+              minLength: 1
+          required:
+            - userId
+      required:
+        - timestamp
+        - productId
+        - payload
+    trackSignupResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        eventId:
+          type: string
+        message:
+          type: string
+          const: Signup tracked successfully.
+      required:
+        - success
+        - eventId
+        - message
+      additionalProperties: false
+    trackPurchaseRequest:
+      type: object
+      properties:
+        orderAmountMinor:
+          not: {}
+        referralSnapshot:
+          not: {}
+        customer:
+          not: {}
+        customerExternalId:
+          not: {}
+        projectId:
+          not: {}
+        workspaceId:
+          not: {}
+        environment:
+          not: {}
+        timestamp:
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+        productId:
+          type: string
+          minLength: 1
+        programId:
+          type: string
+          minLength: 1
+        payload:
+          type: object
+          properties:
+            orderAmountMinor:
+              not: {}
+            referralSnapshot:
+              not: {}
+            customer:
+              not: {}
+            customerExternalId:
+              not: {}
+            projectId:
+              not: {}
+            workspaceId:
+              not: {}
+            environment:
+              not: {}
+            productId:
+              not: {}
+            programId:
+              not: {}
+            userId:
+              type: string
+              minLength: 1
+            orderAmount:
+              type: number
+              exclusiveMinimum: 0
+            orderId:
+              type: string
+              minLength: 1
+              maxLength: 200
+            productIds:
+              type: array
+              items:
+                type: string
+            currency:
+              default: USD
+              type: string
+              minLength: 1
+          required:
+            - userId
+            - orderAmount
+            - orderId
+      required:
+        - timestamp
+        - productId
+        - payload
+    trackPurchaseResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          const: true
+        eventId:
+          type: string
+        message:
+          type: string
+          const: Purchase tracked successfully.
+      required:
+        - success
+        - eventId
+        - message
+      additionalProperties: false
