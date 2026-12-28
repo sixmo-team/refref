@@ -56,6 +56,24 @@ test('recovery requires exactly one aligned writer/worker/route and reconciled p
     assert.throws(() => checkRecovery(incident, { ...healthy, ...bad }), /refused/);
 });
 
+test('recovery: reopen only the drained side and never replay a settled charge', () => {
+  const resumed = (path, incident) => ({ ...incident, writers: [path], workers: [path], routes: [path],
+    handover: [], ready: true, processing: 0, staleAccess: 0 });
+  const before = resumed('F', stop);
+  checkRecovery(stop, before);
+  for (const bad of [{ workers: ['forward'] }, { writers: ['F', 'forward'] }, { routes: [] }, { ready: false }])
+    assert.throws(() => checkRecovery(stop, { ...before, ...bad }), /refused/);
+
+  const after = { ...stop, accepted: [order, second], callbacks: [paid, later, paid], purchases: [order] };
+  assert.deepEqual(missingPurchases(after.accepted, after.callbacks, after.purchases), ['two']);
+  const settled = { ...after, purchases: [order, second] };
+  checkRecovery(after, resumed('forward', settled));
+  assert.throws(() => checkRecovery(after, resumed('F', settled)), /refused/);
+  assert.throws(() => checkRecovery(after, resumed('forward', after)), /refused/);
+  assert.throws(() => checkRecovery(after, resumed('forward', { ...settled, purchases: [order, second, order] })), /refused/);
+  assert.throws(() => checkRecovery({ ...after, inFlight: 1 }, resumed('forward', settled)), /refused/);
+});
+
 test('handover: require a fresh, scoped grant for each client of a shared legacy key, without extending expiry', () => {
   const grant = { sourceId: 'old', clientId: 'checkout', workspaceId: 'shop', environment: 'live',
     access: { projectId: 'p', programId: 'a', actions: ['resolve', 'purchase'] }, expiresAt: 2_000_000_000_000 };
