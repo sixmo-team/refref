@@ -272,3 +272,58 @@ it("a resolve queued behind a replacement sees inactive, then only the newly app
   expect(await db.$count(p.purchase, eq(p.purchase.projectId, scope.projectId))).toBe(0);
   expect(await db.$count(p.commission, eq(p.commission.projectId, scope.projectId))).toBe(0);
 });
+
+it("edits a B template from its reconciled fixed rule even when the old form was never stored", async () => {
+  const { workspaceId, projectId, programId } = await createWorkspaceProject(db.$client, "legacy-fixed");
+  const who = { ...actor(), workspaceId };
+  const scope = { projectId, programId };
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  await db.insert(p.program).values({ id: programId, projectId, name: "Imported Single", templateId: "single-sided",
+    mode: "classic", status: "active", config: { schemaVersion: 1 } });
+  const reward = { type: "cash", unit: "fixed", amount: 10, currency: "EUR" };
+  await db.insert(p.rule).values({ ...scope, id: "b-template", name: "Cash", type: "referrer_purchase_reward",
+    origin: "template", priority: 100, isActive: true, config: { schemaVersion: 1, trigger: { event: "purchase" },
+      participantType: "referrer", reward } });
+  const read = () => run(getPartnerProgram(who, scope));
+  const old = await read();
+  expect(old.rewardConfig?.referrer).toEqual({ type: "cash", currency: "EUR", value: 10, valueType: "fixed" });
+  const saved = await run(savePartnerProgram(who, { ...scope, revision: old.revision, firstPaidOnly: false,
+    serverTracking: true, basis: "base_amount", currency: "EUR" }));
+  const pending = await read();
+  expect(pending.rules).toMatchObject([{ id: "b-template", isActive: true, config: { reward } }]);
+  const first = await run(savePartnerProgram(who, { ...scope, revision: saved.revision, firstPaidOnly: true,
+    serverTracking: true, basis: "base_amount", currency: "EUR" }));
+  const draft = await read();
+  expect(draft.rules.filter(r => r.isActive)).toMatchObject([{ config: { reward, conditions: { firstPaidOnly: true } } }]);
+  await run(reviewEconomics(who, { ...scope, version: first.version, revision: first.revision,
+    termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint, reviewedPeriod: draft.period,
+    currency: "EUR", basis: "base_amount", calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true }));
+  expect((await db.transaction(tx => approvedEconomics(tx, projectId, programId))).commission.rules)
+    .toMatchObject([{ config: { reward } }]);
+});
+
+it.each(["affiliate", "minimum", "validity", "zero", "signup"])(
+  "does not grant a new approval for a pending imported %s", async kind => {
+    const { workspaceId, projectId, programId } = await createWorkspaceProject(db.$client, `pending-${kind}`);
+    const who = { ...actor(), workspaceId };
+    const scope = { projectId, programId };
+    const currency = "USD", basis = "payable_amount";
+    await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+    await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+    await db.insert(p.program).values({ id: programId, projectId, name: "Unreviewed",
+      templateId: kind === "affiliate" ? "affiliate" : "single-sided", status: "pending_approval", mode: "classic",
+      config: { rewardConfig: { referrer: { type: "cash", currency, basis, valueType: "fixed", value: 10 } } } });
+    await db.insert(p.rule).values({ ...scope, id: `pending-rule-${kind}`, name: "Legacy", type: "cash", origin: "custom",
+      priority: 1, isActive: true, config: { schemaVersion: 1, participantType: "referrer",
+        trigger: { event: kind === "signup" ? "signup" : "purchase" },
+        reward: { type: "cash", currency, amount: kind === "zero" ? 0 : 10, unit: "fixed",
+          ...(kind === "minimum" && { minPurchaseAmount: 25 }), ...(kind === "validity" && { validityDays: 7 }) } } });
+    const draft = await run(getPartnerProgram(who, scope));
+    const review = { ...scope, version: draft.version, revision: draft.revision,
+      termsFingerprint: draft.termsFingerprint, reviewFingerprint: draft.reviewFingerprint, reviewedPeriod: draft.period,
+      currency, basis, calculationVersion: 1, edgeExamplesApproved: true, ownershipPolicyVerified: true };
+    expect(await outcome(reviewEconomics(who, review))).toBe("conflict");
+    expect(await db.$count(p.programReview, eq(p.programReview.programId, programId))).toBe(0);
+  },
+);

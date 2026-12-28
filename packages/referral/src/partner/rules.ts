@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import type { partnerSchema as partner } from "@refref/coredb";
 import { isBuiltInEventType, legacyRewardMinor } from "@refref/types";
+import { admitsClassicEvents } from "./program-policy.js";
 
 type RuleRow = typeof partner.rule.$inferSelect;
 type RuleConfig = {
@@ -118,9 +119,8 @@ function admitProgram({ program, projectId, programId, receivedAt, rules }: Clas
   const config = program.config;
   if (config !== null && !object(config)) throw new Error("Invalid classic program config");
   const rewards = config?.rewardConfig;
-  if (program.projectId !== projectId || program.id !== programId || program.mode !== "classic" ||
-    program.status !== "active" || program.serverTracking || config?.serverTracking ||
-    (rewards != null && (!object(rewards) || rewards.firstPaidOnly || program.templateId === "double-sided")) ||
+  if (program.projectId !== projectId || program.id !== programId || program.status !== "active" ||
+    (rewards != null && !object(rewards)) || !admitsClassicEvents(program) ||
     !Number.isFinite(receivedAt.getTime()) || (program.startDate && receivedAt < program.startDate) ||
     (program.endDate && receivedAt > program.endDate))
     throw new Error("Program does not admit new classic events");

@@ -1,9 +1,15 @@
 import type { ParticipantRef } from "@refref/api-contracts/v1";
 import { partnerInstalled, partnerSchema as partner, schema, verifiedPerson } from "@refref/coredb";
-import type { PartnerGrant } from "@refref/types";
+import type { PartnerGrant, PartnerKey } from "@refref/types";
 import { and, eq, inArray } from "drizzle-orm";
 import { participantByRef } from "../participants.js";
-import { apiSource, fail, type Transaction } from "../service.js";
+import { apiSource, fail, type Principal, type Transaction } from "../service.js";
+
+/** Only for Core's ownership and environment checks. A partner grant is
+ * never a workspace-wide API key, nor a substitute for checking its actions. */
+export function partnerPrincipal({ id, grant: { projectId, workspaceId, environment } }: PartnerKey): Principal {
+  return { kind: "api_key", id, workspaceId, environment, projectIds: [projectId] };
+}
 
 /** Both issuance and each operation require a current administrator of the
  * admitted Project. A key, token or session never supplies a membership. */
@@ -21,6 +27,19 @@ export async function partnerKeyMember(tx: Transaction, issuedBy: string, grant:
   return !!actor && await verifiedPerson(tx, issuedBy);
 }
 
+export async function requireClassicKey(tx: Transaction, issuedBy: string, grant: PartnerGrant) {
+  if (grant.programId !== null || grant.actions.length !== 1 || grant.actions[0] !== "classic" ||
+    !await partnerKeyMember(tx, issuedBy, grant)) fail("forbidden", "Partner key not allowed.");
+}
+
+export async function purchaseDomain(tx: Transaction, projectId: string, participantId: string,
+  engine: typeof partner.purchaseDomain.$inferSelect.engine) {
+  const { purchaseScope: scope, purchaseDomain: domain } = partner;
+  const [match] = await tx.select({ id: domain.id }).from(scope)
+    .innerJoin(domain, and(eq(domain.projectId, scope.projectId), eq(domain.id, scope.domainId)))
+    .where(and(eq(scope.projectId, projectId), eq(scope.participantId, participantId), eq(domain.engine, engine)));
+  return match?.id;
+}
 
 /** Never let a project-wide classic key turn an arbitrary external ID into
  * evidence of a trusted tenant. Retired aliases are not tenant bindings. */
@@ -70,13 +89,7 @@ export async function nativePurchaseScope(
   if (buyer === undefined) return "mixed";
   const id = typeof buyer === "string" ? buyer : (await participantByRef(tx, projectId, buyer))?.id;
   if (!id) return "denied";
-  const { purchaseScope: scope, purchaseDomain: domain } = partner;
-  const [match] = await tx
-    .select({ id: domain.id })
-    .from(scope)
-    .innerJoin(domain, and(eq(domain.projectId, scope.projectId), eq(domain.id, scope.domainId)))
-    .where(and(eq(scope.projectId, projectId), eq(scope.participantId, id), eq(domain.engine, "native")));
-  return match ? "mixed" : "denied";
+  return await purchaseDomain(tx, projectId, id, "native") !== undefined ? "mixed" : "denied";
 }
 
 /** Read-only admission before participant creation. The insert triggers, not

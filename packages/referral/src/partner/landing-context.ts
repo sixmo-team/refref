@@ -5,12 +5,12 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { publishedProgram } from "./access.js";
 import { fail, parse, transaction } from "../service.js";
 import { verifiedLandingPage } from "./landing.js";
+import { partnerKeyMember, partnerPrincipal } from "./scope.js";
 
-import { partnerKeyMember } from "./scope.js";
-
-export function landingContext({ id, issuedBy, grant }: PartnerKey, raw: unknown) {
-  const { projectId, workspaceId, environment } = grant;
-  return transaction({ kind: "api_key", id, workspaceId, environment, projectIds: [projectId] }, projectId, async tx => {
+export function landingContext(key: PartnerKey, raw: unknown) {
+  const { id, issuedBy, grant } = key;
+  const { projectId } = grant;
+  return transaction(partnerPrincipal(key), projectId, async tx => {
     const { programId, code } = parse(landingContextRequestSchema, raw);
     if (grant.actions.length !== 1 || grant.actions[0] !== "landing:read" || grant.programId !== programId ||
       !await partnerKeyMember(tx, issuedBy, grant)) fail("forbidden", "Context not available.");

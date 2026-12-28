@@ -8,7 +8,7 @@ import { participantByRef } from "../participants.js";
 import { serverNow } from "../programs.js";
 import { fail, type Transaction } from "../service.js";
 import { readProgram } from "./admission.js";
-import { activeAt, currentTermsId, partnerEffectiveRules, partnerTermsFingerprint, requireOwner } from "./membership.js";
+import { activeAt, currentPublication, requireOwner } from "./membership.js";
 import { canReserve, eligibleAt } from "./offer-policy.js";
 import { matchingApproval } from "./program-policy.js";
 import { checkBuyer } from "./resolve.js";
@@ -73,8 +73,9 @@ export async function quote(tx: Transaction, request: PartnerOfferRequest<"resol
     fail("conflict", "Inactive offer.");
   const { owner: o, acceptance: a, offerAdmission: adm } = p;
   const c = offerCode;
-  const termsId = await currentTermsId(tx, program);
-  if (!termsId || ("termsId" in request && request.termsId !== termsId)) fail("conflict", "Offer terms changed.");
+  const publication = await currentPublication(tx, program);
+  if (!publication?.id || ("termsId" in request && request.termsId !== publication.id)) fail("conflict", "Offer terms changed.");
+  const { id: termsId, rules, fingerprint } = publication;
   const [code] = await tx.select({ id: c.id, code: c.code, participantId: c.participantId, userId: o.userId }).from(c)
     .innerJoin(o, and(eq(o.projectId, c.projectId), eq(o.participantId, c.participantId)))
     .innerJoin(a, and(eq(a.projectId, c.projectId), eq(a.programId, programId), eq(a.participantId, c.participantId),
@@ -87,8 +88,7 @@ export async function quote(tx: Transaction, request: PartnerOfferRequest<"resol
   const person = await participantByRef(tx, projectId, { kind: "individual", externalId: customerExternalId });
   if (person?.id === code.participantId) fail("conflict", "Self-referral is not eligible.");
   const reviewed = partnerOfferTerms.safeParse(program.approvedEconomics);
-  const rules = await partnerEffectiveRules(tx, projectId, programId);
-  if (!reviewed.success || !await matchingApproval(tx, program, partnerTermsFingerprint(program, rules)))
+  if (!reviewed.success || !await matchingApproval(tx, program, fingerprint))
     fail("conflict", "Offer requires an approved economic version.");
   const result = partnerOfferResolution.safeParse({ ...reviewed.data, codeId: code.id, canonicalCode: code.code,
     referrerParticipantId: code.participantId, termsId });

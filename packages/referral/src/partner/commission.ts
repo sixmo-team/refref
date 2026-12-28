@@ -9,6 +9,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect, Exit } from "effect";
 import { fail, transaction, type Principal, type ReferralError, type Transaction } from "../service.js";
+import { utc } from "./program-policy.js";
 import { evaluateClassicRules, type ClassicRuleSnapshot } from "./rules.js";
 
 type PartnerEvent = typeof p.event.$inferSelect;
@@ -71,11 +72,17 @@ export async function post(tx: Transaction, event: PartnerEvent, expected: Posti
   return byRule;
 }
 
-function classicPostings(event: PartnerEvent, eventType: string, referrerId: string | null) {
-  const snapshot = event.ruleSnapshot as ClassicRuleSnapshot | null;
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Bind the stored envelope to the locked event. evaluateClassicRules checks
+// the revision, decision identities, rule configs and award metadata.
+function requireClassicSnapshot(snapshot: unknown, event: PartnerEvent, eventType: string, referrerId: string | null):
+  asserts snapshot is ClassicRuleSnapshot {
   const metadata = event.metadata;
   const orderAmount = metadata && typeof metadata === "object" && "orderAmount" in metadata ? metadata.orderAmount : null;
-  if (event.mode !== "classic" || event.outcome === "unknown" || !snapshot || snapshot.schemaVersion !== 1 ||
+  if (event.mode !== "classic" || event.outcome === "unknown" || !record(snapshot) || snapshot.schemaVersion !== 1 ||
     !Array.isArray(snapshot.rules) || snapshot.orderAmount !== orderAmount ||
     snapshot.projectId !== event.projectId || snapshot.programId !== event.programId ||
     snapshot.definitionId !== event.definitionId || snapshot.eventType !== eventType ||
@@ -83,7 +90,11 @@ function classicPostings(event: PartnerEvent, eventType: string, referrerId: str
     snapshot.referrerId !== referrerId || (metadata !== null && (typeof metadata !== "object" ||
       !("schemaVersion" in metadata) || metadata.schemaVersion !== 1)))
     fail("conflict", "Unproven classic event snapshot.");
+}
 
+function classicPostings(event: PartnerEvent, eventType: string, referrerId: string | null) {
+  const snapshot = event.ruleSnapshot;
+  requireClassicSnapshot(snapshot, event, eventType, referrerId);
   const rows = evaluateClassicRules(snapshot);
   for (const rule of snapshot.rules) {
     if (typeof rule.ruleId !== "string" ||
@@ -111,21 +122,22 @@ export const retainedCredit = {
   id: c.id, ruleId: c.ruleId, participantId: c.participantId, type: c.type,
   initial: {
     amountMinor: sql<string | null>`${c.amountMinor}::text`, currency: c.currency, status: c.initialStatus, metadata: c.metadata,
-    disbursedAt: sql<string | null>`to_char(${c.disbursedAt} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    disbursedAt: utc(c.disbursedAt),
   },
 };
 
 async function replayHistoricalPurchase(tx: Transaction, event: PartnerEvent, proof: object & { purchase: unknown }) {
   const { id: eventId, projectId, programId, transport, profile, definitionId, participantId: buyerId, referralId, codeId, metadata } = event;
   if (!("revision" in proof) || proof.revision !== null || "schemaVersion" in proof ||
-    !("rules" in proof) || !Array.isArray(proof.rules) || !proof.rules.length ||
+    !("rules" in proof) || !Array.isArray(proof.rules) ||
     !isDeepStrictEqual(proof.purchase, { eventId, projectId, programId, transport, profile, definitionId, buyerId, referralId, codeId, metadata }))
     fail("conflict", "Unproven historical purchase.");
   const rows = await tx.select(retainedCredit).from(c).where(and(eq(c.projectId, projectId), eq(c.eventId, eventId)));
   if (rows.length !== proof.rules.length) fail("conflict", "Incomplete historical commission set.");
   const byId = new Map(rows.map(row => [row.id, row]));
-  for (const credit of proof.rules) {
-    if (!credit || !byId.has(credit.id) || !isDeepStrictEqual(credit, byId.get(credit.id)))
+  const credits: unknown[] = proof.rules;
+  for (const credit of credits) {
+    if (!record(credit) || typeof credit.id !== "string" || !isDeepStrictEqual(credit, byId.get(credit.id)))
       fail("conflict", "Historical commission differs from accepted facts.");
     byId.delete(credit.id);
   }

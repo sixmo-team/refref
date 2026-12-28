@@ -93,11 +93,11 @@ export function templateChanges(program: Program, rules: readonly Rule[], input:
     if (row?.origin === "custom" && create.some(next => next.config.trigger.event === trigger.event &&
       next.config.participantType === participantType && next.config.reward.type === reward.type)) stack.push(row.id);
     if (!server) return;
-    if (reward.type !== "cash") {
+    if (reward.type !== "cash" || trigger.event !== "purchase" || participantType !== "referrer") {
       if (row) exclusions.push(row.id);
       return;
     }
-    if (trigger.event !== "purchase" || participantType !== "referrer" || !input.currency ||
+    if (!input.currency ||
       reward.currency !== input.currency || !["percent", "fixed"].includes(reward.unit ?? "") ||
       (conditions?.firstPaidOnly ?? false) !== (input.firstPaidOnly ?? false) ||
       reward.minPurchaseAmount !== undefined || reward.validityDays !== undefined)

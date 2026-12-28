@@ -7,7 +7,7 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startPostgres } from "../../coredb/test/disposable-postgres.js";
 import { createTenantWorld, migratedDatabase, type TenantWorld } from "../../coredb/test/tenant-world.js";
-import { createPartnerProgram, savePartnerProgram } from "../src/index.js";
+import { createPartnerProgram, rekeyParticipant, savePartnerProgram } from "../src/index.js";
 import { finishClassic } from "../src/partner/commission.js";
 import { acceptClassic, createPartnerEvent, updatePartnerEventStatus } from "../src/partner/events.js";
 import type { ReferralError } from "../src/service.js";
@@ -441,4 +441,39 @@ it.each([
   const rows = await db.select().from(p.event).where(eq(p.event.programId, id));
   expect(rows).toMatchObject([{ outcome: "failed", transport }]);
   expect(await posted(rows[0]!.id)).toEqual([]);
+});
+
+it("replays optional and signed-zero manual metadata as JSON without reissuing a coupon", async () => {
+  const { programId } = await program("manual-json", [rule("manual-coupon", percent)]);
+  const body = web(programId, "manual-json-order");
+  const input = { ...body, metadata: { ...body.metadata, customData: { total: -0 } } };
+  const send = (payload: unknown) => run(createPartnerEvent(actor(), payload));
+  const first = await send(input);
+  const rows = await posted(first.eventId);
+  expect(rows).toMatchObject([{ amountMinor: 1000n, metadata: { couponCode: expect.stringMatching(/^REF-/) } }]);
+  expect(await send(input)).toEqual(first);
+  expect(await send(JSON.parse(JSON.stringify(input)))).toEqual(first);
+  expect(await posted(first.eventId)).toEqual(rows);
+  expect(await result(createPartnerEvent(actor(), { ...body, metadata: { ...input.metadata, orderAmount: 0 } })))
+    .toBe("facts_conflict");
+});
+
+it("keeps a single signup binding across a buyer rekey and either classic profile", async () => {
+  const scope = await program("alias-signup", [rule("alias-cash", fixed, "purchase", "referrer")]);
+  const refcode = "readerrekey";
+  await db.insert(p.code).values({ ...scope, id: "alias-code", code: refcode, participantId: world.p2.referrerParticipantId });
+  const signup = (profile: "partner" | "direct", userId: string) => run(acceptClassic(key(), profile, "signup", {
+    productId: scope.projectId, timestamp, payload: { userId, refcode },
+  }));
+  const first = await event((await signup("direct", "buyer-old")).eventId);
+  expect(first).toMatchObject({ programId: null, referralId: expect.any(String) });
+  await run(rekeyParticipant(actor(), { projectId: scope.projectId,
+    participant: { kind: "individual", externalId: "buyer-old" }, newExternalId: "buyer-new" }));
+  const again = await event((await signup("partner", "buyer-new")).eventId);
+  expect(again.id).not.toBe(first.id);
+  expect(again).toMatchObject({ programId: scope.programId, participantId: first.participantId, referralId: first.referralId });
+  expect(await db.$count(p.referral, eq(p.referral.programId, scope.programId))).toBe(1);
+  const paid = await run(api(scope.programId, "alias-order", "buyer-new"));
+  expect(await event(paid.eventId)).toMatchObject({ referralId: first.referralId });
+  expect(await posted(paid.eventId)).toMatchObject([{ participantId: world.p2.referrerParticipantId, amountMinor: 1000n }]);
 });

@@ -95,6 +95,7 @@ function activityRows(tx: Transaction, projectId: string, filter?: SQL) {
     profile: event.profile,
     source: sql<string | null>`case when ${event.metadata}->>'source' in ('api','auto') then ${event.metadata}->>'source' end`,
     schemaVersion: sql<number | null>`(${event.metadata}->>'schemaVersion')::int`,
+    codeValue: sql<string | null>`case when ${event.mode}='frozen' then ${event.metadata}#>>'{referralSnapshot,attribution,codeValue}' end`,
     orderId: sql<string | null>`coalesce(${event.businessKey}, ${event.metadata}->>'orderId')`,
     orderAmount: sql<string | null>`case when jsonb_typeof(${event.metadata}->'orderAmount')='number' then ${event.metadata}->>'orderAmount' end`,
     orderAmountMinor: sql<bigint | null>`case when ${event.mode}<>'classic' then coalesce(${purchase.paidMinor},
@@ -134,13 +135,14 @@ export const partnerEvent = read(contracts["partner.event"].request.extend(proje
   return { ...row, history, rewardIds: rewards.map(reward => reward.id) };
 }, true);
 
-function commissionRows(tx: Transaction, projectId: string, filter?: SQL) {
+function commissionRows(tx: Transaction, projectId: string, filter?: SQL, detail = false) {
   const { rule, commission } = p;
   return tx.select({ id: net.id, projectId: net.projectId, createdAt: net.createdAt, updatedAt: commission.updatedAt,
     participantId: net.participantId, ...personFields, programId: net.programId, programName: program.name,
     ruleId: net.ruleId, ruleName: rule.name, eventId: net.eventId, eventType: definition.type, rewardType: net.type,
     amountMinor: net.originalMinor, adjustedMinor: net.adjustedMinor, netMinor: net.netMinor, currency: net.currency,
     status: net.status, disbursedAt: net.disbursedAt, payoutManaged: net.payoutManaged,
+    ...(detail && { metadata: commission.metadata }),
     legacyDelivery: sql<boolean>`coalesce(${event.mode}='classic' and ${event.outcome}='processed'
       and ${net.type} in ('cash', 'discount'), false)`,
   }).from(net).innerJoin(commission, and(eq(commission.projectId, net.projectId), eq(commission.id, net.id)))
@@ -163,9 +165,12 @@ export const partnerRewards = read(contracts["partner.rewards"].request.extend({
 }, true);
 
 export const partnerReward = read(contracts["partner.reward"].request.extend(project), async (tx, { projectId, id }) => {
-  const [row] = await commissionRows(tx, projectId, eq(net.id, id));
+  const [row] = await commissionRows(tx, projectId, eq(net.id, id), true);
   if (!row) fail("not_found", "Partner reward not found.");
-  return row;
+  // Project the issued coupon, never arbitrary imported notes or a newly calculated expiry.
+  const metadata = row.rewardType === "discount"
+    ? contracts["partner.reward"].response.shape.metadata.safeParse(row.metadata).data : undefined;
+  return { ...row, metadata };
 }, true);
 
 export const partnerCustomer = read(contracts["partner.customer"].request.extend(project), async (tx, { projectId, id }) => {
@@ -175,7 +180,8 @@ export const partnerCustomer = read(contracts["partner.customer"].request.extend
   const owns = and(eq(code.projectId, projectId), eq(code.participantId, id));
   const referralCount = await tx.$count(referral, outgoing);
   const eventsCount = await tx.$count(event, and(eq(event.projectId, projectId), eq(event.participantId, id)));
-  const recentReferrals = await tx.select({ id: referral.id, name: referral.name, createdAt: referral.createdAt, programId: referral.programId })
+  const recentReferrals = await tx.select({ id: referral.id, name: referral.name, email: referral.email, externalId: referral.externalId,
+    createdAt: referral.createdAt, programId: referral.programId })
     .from(referral).where(outgoing).orderBy(desc(referral.createdAt), referral.id).limit(5);
   const codes = await tx.select({ codeId: code.id, programId: code.programId, code: code.code, isActive: code.isActive })
     .from(code).where(owns).orderBy(desc(code.createdAt), code.id);
@@ -233,7 +239,7 @@ export const partnerBreakdown = read(contracts["partner.breakdown"].request.exte
     .orderBy(definition.type, event.status);
   const recentEvents = await activityRows(tx, projectId, scope).orderBy(desc(event.createdAt), event.id).limit(10);
   const rewards = await tx.select({ currency: net.currency, rewardType: net.type, status: net.status, count: count(),
-    amountMinor: sql`sum(${net.netMinor})`.mapWith((value): bigint | null => value === null ? null : BigInt(value)),
+    amountMinor: sql<bigint | null>`case when count(${net.netMinor})=count(*) then sum(${net.netMinor}) end`.mapWith(BigInt),
   }).from(net).where(and(eq(net.projectId, projectId), eq(net.programId, programId)))
     .groupBy(net.currency, net.type, net.status).orderBy(net.currency, net.type, net.status);
   return { events, recentEvents, rewards };

@@ -16,7 +16,7 @@ import { lockResource } from "./order.js";
 import { hasOfferAccess, quote } from "./offer-access.js";
 import { checkProof, endsAt } from "./offer-policy.js";
 import { paidSale } from "./offer-sale.js";
-import { partnerKeyMember } from "./scope.js";
+import { partnerKeyMember, partnerPrincipal } from "./scope.js";
 
 const r = p.reservation;
 const conflict = (): never => fail("conflict", "Reservation facts or transition differ; reconcile before retrying.");
@@ -70,7 +70,7 @@ async function transition(tx: Transaction, input: Request<"release" | "bind" | "
   }
   if ("invoiceId" in input) {
     const proof = checkProof(row.phase, "bind", row.binding, input);
-    if (proof === "conflict" || original.periodStart !== input.periodStart ||
+    if (proof === "conflict" || (proof === "apply" && input.invoiceId === original.checkoutId) || original.periodStart !== input.periodStart ||
       (offer.accessGrant && (input.agreedMinor !== "0" ||
         new Date(input.periodEnd).toISOString() !== endsAt(input.periodStart, offer.accessGrant.benefitTerm)))) return conflict();
     if (proof === "apply") await tx.update(r).set({ phase: "bound", binding: input, invoiceId: input.invoiceId, updatedAt: now }).where(target);
@@ -108,8 +108,8 @@ async function transition(tx: Transaction, input: Request<"release" | "bind" | "
 
 export function partnerOffer<T extends Operation>(key: PartnerKey, operation: T, raw: unknown):
   Effect.Effect<Response<T>, ReferralError, Database> {
-  const { environment, workspaceId, projectId, programId, actions } = key.grant;
-  const actor: Principal = { id: key.id, kind: "api_key", environment, workspaceId, projectIds: [projectId] };
+  const { projectId, programId, actions } = key.grant;
+  const actor = partnerPrincipal(key);
   return transaction(actor, projectId, async tx => {
     if (!programId || !actions.includes(partnerOfferAction(operation)) ||
       actions.includes("purchase") || actions.includes("classic") || !await partnerKeyMember(tx, key.issuedBy, key.grant))

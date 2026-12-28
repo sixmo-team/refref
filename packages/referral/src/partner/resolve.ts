@@ -3,15 +3,14 @@ import {
 } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
-import type { PartnerKey } from "@refref/types";
-import { and, eq, inArray, lte, sql } from "drizzle-orm";
+import { utcNotAfter, type PartnerKey } from "@refref/types";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Effect } from "effect";
-import { participantByRef } from "../participants.js";
-import { serverNow } from "../programs.js";
+import { participantByRef, type Participant } from "../participants.js";
 import { fail, ReferralError, transaction, type Transaction } from "../service.js";
-import { activeAt, currentTermsId, requireOwner } from "./membership.js";
-import { approvedEconomics } from "./program-policy.js";
-import { partnerKeyMember, requireTenantIdentity } from "./scope.js";
+import { currentTermsId, requireOwner } from "./membership.js";
+import { bounds, discountValid, inPeriod, lockedEconomics, utc } from "./program-policy.js";
+import { partnerKeyMember, partnerPrincipal, purchaseDomain, requireTenantIdentity } from "./scope.js";
 
 // Preserve the distinction on the partner wire without expanding native error codes.
 export class EligibilityError extends ReferralError {
@@ -21,27 +20,27 @@ export class EligibilityError extends ReferralError {
 }
 
 export async function checkAcceptance(tx: Transaction, program: typeof p.program.$inferSelect, participantId: string,
-  userId: string, acceptedBy?: Date) {
+  userId: string, acceptedBy?: string) {
   const a = p.acceptance;
-  const accepted = (termsId?: string) => tx.select({ id: a.id }).from(a).where(and(
+  const accepted = (termsId?: string) => tx.select({ at: utc<string>(a.createdAt) }).from(a).where(and(
     eq(a.projectId, program.projectId), eq(a.programId, program.id), eq(a.participantId, participantId),
     eq(a.userId, userId), termsId === undefined ? undefined : eq(a.termsId, termsId),
-    termsId && acceptedBy ? lte(a.createdAt, acceptedBy) : undefined,
   )).limit(1);
   // Closing enrollment does not waive a previous participant's consent. An
   // administrative enrollment alone, however, was never a personal acceptance.
   if (!program.selfService && !(await accepted()).length) return;
   const termsId = await currentTermsId(tx, program);
-  if (!termsId || !(await accepted(termsId)).length) fail("conflict", "Current acceptance required.");
+  const [consent] = termsId ? await accepted(termsId) : [];
+  if (!consent || (acceptedBy && !utcNotAfter(consent.at, acceptedBy))) fail("conflict", "Current acceptance required.");
 }
 
 export async function checkBuyer(
   tx: Transaction, projectId: string, customerExternalId: string, referrerId: string,
-  kind: "individual" | "group", ingress: "partner" | "mixed", firstPaidOnly: boolean, claim = false,
+  kind: "individual" | "group", ingress: "partner" | "mixed", firstPaidOnly: boolean, lockedBuyer?: Participant,
 ) {
   // Current and retired IDs address the same party, scoped to exactly one
   // kind. A verified owner is unique per project and participant.
-  const buyer = await participantByRef(tx, projectId, { kind, externalId: customerExternalId });
+  const buyer = lockedBuyer ?? await participantByRef(tx, projectId, { kind, externalId: customerExternalId });
   if (!buyer) {
     if (ingress === "mixed") fail("conflict", "Unmapped buyer.");
     return; // A preview never creates the first checkout's participant.
@@ -51,15 +50,12 @@ export async function checkBuyer(
     if (buyer.externalId !== customerExternalId) fail("conflict", "Unverified tenant.");
     await requireTenantIdentity(tx, projectId, buyer.id, customerExternalId);
   }
-  const { purchaseScope: scope, purchaseDomain: domain, firstClaim } = p;
+  const { purchaseScope: scope, firstClaim } = p;
   let subject: string | undefined;
   if (ingress === "mixed") {
-    const [mapped] = await tx.select({ id: domain.id }).from(scope)
-      .innerJoin(domain, and(eq(domain.projectId, scope.projectId), eq(domain.id, scope.domainId)))
-      .where(and(eq(scope.projectId, projectId), eq(scope.participantId, buyer.id), eq(domain.engine, "partner")));
-    if (!mapped) fail("conflict", "Unmapped buyer.");
-    subject = mapped.id;
-    if (claim && firstPaidOnly) {
+    subject = await purchaseDomain(tx, projectId, buyer.id, "partner");
+    if (subject === undefined) fail("conflict", "Unmapped buyer.");
+    if (lockedBuyer && firstPaidOnly) {
       // Different participant aliases can name one approved economic subject.
       // Read the claim after the domain lock, never in the locking statement.
       const key = JSON.stringify(["partner.first", projectId, subject]);
@@ -80,10 +76,11 @@ export async function checkBuyer(
   }
 }
 
-export function resolveReferralCode({ id, grant, issuedBy }: PartnerKey, input: unknown):
+export function resolveReferralCode(key: PartnerKey, input: unknown):
   Effect.Effect<ReferralCodeResolution, ReferralError | EligibilityError, Database> {
-  const { workspaceId, environment, projectId } = grant;
-  return transaction({ kind: "api_key", id, workspaceId, environment, projectIds: [projectId] }, projectId, async tx => {
+  const { grant, issuedBy } = key;
+  const { projectId } = grant;
+  return transaction(partnerPrincipal(key), projectId, async tx => {
     if (!grant.actions.includes("resolve") || !grant.programId || !await partnerKeyMember(tx, issuedBy, grant))
       fail("forbidden", "Partner key not allowed.");
     const request = resolveReferralRequestSchema.safeParse(input);
@@ -91,16 +88,17 @@ export function resolveReferralCode({ id, grant, issuedBy }: PartnerKey, input: 
     const { productId, programId, code, customerExternalId } = request.data;
     if (projectId !== productId || grant.programId !== programId) fail("forbidden", "Partner key not allowed.");
 
-    const [row] = await tx.select({ program: p.program, codeId: p.code.id, active: p.code.isActive,
+    const [row] = await tx.select({ program: p.program, ...bounds(p.program), codeId: p.code.id, active: p.code.isActive,
       participantId: p.code.participantId }).from(p.code)
       .innerJoin(p.program, and(eq(p.program.projectId, p.code.projectId), eq(p.program.id, p.code.programId)))
       .where(and(eq(p.code.projectId, projectId), eq(p.code.programId, programId), eq(p.code.code, code))).for("share");
     if (!row) throw new EligibilityError("missing", "Referral code not found");
     const { program, participantId } = row;
-    const now = await serverNow(tx);
-    if (!row.active || !activeAt(program, now)) throw new EligibilityError("inactive", "Referral code is inactive");
-    const { validityDays, ...terms } = await approvedEconomics(tx, projectId, programId);
-    if (validityDays !== null && (!program.startDate || now.getTime() > program.startDate.getTime() + validityDays * 86_400_000))
+    const [clock] = await tx.execute<{ now: string }>(sql`SELECT ${utc<string>(sql`clock_timestamp()`)} AS now`);
+    if (!row.active || program.status !== "active" || !inPeriod(clock!.now, row))
+      throw new EligibilityError("inactive", "Referral code is inactive");
+    const { validityDays, ...terms } = await lockedEconomics(tx, program);
+    if (!discountValid(clock!.now, row.startDate, validityDays))
       throw new EligibilityError("inactive", "Discount validity has ended or is not configured");
 
     const { participant, participantRekey: retired } = schema;

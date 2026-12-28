@@ -4,7 +4,7 @@ import { consoleContracts, type ConsoleRequest } from "@refref/api-contracts/app
 import { classicPurchaseSchema, classicSignupSchema, inputRefcodeSchema, type ClassicSignup } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema } from "@refref/coredb";
 import { isBuiltInEventType, type PartnerKey } from "@refref/types";
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, notExists, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   factParties, lockCodeOwners, lockExternalIds, lockParty, participantByRef, updateParticipantProfile, type Participant,
@@ -16,9 +16,9 @@ import { admin, project, readProgram } from "./admission.js";
 import { finishClassic } from "./commission.js";
 import { activeAt } from "./membership.js";
 import { checkOfferHold, lockOrder } from "./order.js";
-import { settingsOf } from "./program-policy.js";
+import { admitsClassicEvents } from "./program-policy.js";
 import { snapshotClassicRules } from "./rules.js";
-import { partnerKeyMember, requireTenantIdentity } from "./scope.js";
+import { partnerPrincipal, purchaseDomain, requireClassicKey, requireTenantIdentity } from "./scope.js";
 
 type Policy = Pick<typeof p.projectPolicy.$inferSelect, "projectId" | "customDefinitionIds" | "customerKind" | "ingress">;
 type Referral = Pick<typeof p.referral.$inferSelect, "id" | "programId" | "referrerId" | "codeId" | "externalId">;
@@ -32,12 +32,6 @@ type Intake = {
 } & ({ transport: "web"; profile: "partner" } | {
   transport: "api"; profile: "direct" | "partner"; timestamp?: string; currency?: string;
 });
-
-// PostgreSQL cannot store NUL; a lone UTF-16 surrogate would become a
-// different identifier when encoded as UTF-8. Never silently change facts.
-function checkText(value: string) {
-  if (/[\u0000\uD800-\uDFFF]/u.test(value)) fail("invalid", "Invalid text in event.");
-}
 
 async function policyFor(tx: Transaction, projectId: string): Promise<Policy> {
   const { customDefinitionIds, customerKind, ingress } = p.projectPolicy;
@@ -84,24 +78,40 @@ async function checkParties(tx: Transaction, policy: Policy, party: Participant 
   }
   if (policy.ingress !== "mixed") return;
   if (!party) fail("forbidden", "Unmapped participant.");
-  const { purchaseScope: scope, purchaseDomain: domain } = p;
-  const [mapped] = await tx.select({ id: domain.id }).from(scope)
-    .innerJoin(domain, and(eq(domain.projectId, scope.projectId), eq(domain.id, scope.domainId)))
-    .where(and(eq(scope.projectId, projectId), eq(scope.participantId, party.id), eq(domain.engine, "partner")));
-  if (!mapped) fail("forbidden", "Unmapped participant.");
+  const subject = await purchaseDomain(tx, projectId, party.id, "partner");
+  if (subject === undefined) fail("forbidden", "Unmapped participant.");
   if (referral) {
+    const scope = p.purchaseScope;
     const [self] = await tx.select({ id: scope.participantId }).from(scope).where(and(
-      eq(scope.projectId, projectId), eq(scope.domainId, mapped.id), eq(scope.participantId, referral.referrerId),
+      eq(scope.projectId, projectId), eq(scope.domainId, subject), eq(scope.participantId, referral.referrerId),
     ));
     if (self) fail("forbidden", "Self-referral is not allowed.");
   }
 }
 
-export function admitsClassicEvents(program: typeof p.program.$inferSelect) {
-  const config = settingsOf(program.config);
-  return program.mode === "classic" && !program.serverTracking && !config.serverTracking &&
-    !settingsOf(config.rewardConfig).firstPaidOnly &&
-    !(config.rewardConfig != null && program.templateId === "double-sided");
+/** Only first delivery of a positive, attributed payment. Both contracts
+ * write the same linked facts; each supplies its own immutable proof. */
+export async function insertPaidSale(tx: Transaction, sale: {
+  mode: "frozen" | "offer"; projectId: string; programId: string; buyerId: string; sourceNamespaceId: string;
+  purchaseId: string; orderId: string; paidMinor: bigint; currency: string; firstPaidOnly: boolean;
+  externalId: string; referrerId: string; codeId: string; appliedCode: string;
+  occurredAt: Date; metadata: object; ruleSnapshot: object;
+}) {
+  const { projectId, programId, buyerId, mode, sourceNamespaceId, purchaseId, orderId, paidMinor, currency, firstPaidOnly,
+    externalId, referrerId, codeId, appliedCode, occurredAt, metadata, ruleSnapshot } = sale;
+  const scope = { projectId, programId };
+  const referralId = randomUUID();
+  const eventId = randomUUID();
+  const definition = await definitionId(tx, projectId, "purchase");
+  await tx.insert(p.referral).values({ ...scope, id: referralId, externalId, referrerId, codeId, appliedCode });
+  const [created] = await tx.insert(p.event).values({ ...scope, id: eventId, participantId: buyerId, codeId, referralId,
+    definitionId: definition, mode, profile: "partner", transport: "api", status: "processed", outcome: "processed",
+    occurredAt, businessKey: orderId, metadata, ruleSnapshot }).returning();
+  if (!created) throw new Error("Missing accepted event");
+  await tx.insert(p.purchase).values({ ...scope, id: purchaseId, mode, sourceNamespaceId, eventId, buyerId,
+    resourceType: mode === "offer" ? "invoice" : "order", externalResourceId: orderId, paidMinor, currency, firstPaidOnly });
+  if (firstPaidOnly) await tx.insert(p.firstClaim).values({ projectId, buyerId, eventId });
+  return created;
 }
 
 async function record(tx: Transaction, policy: Policy, input: Intake) {
@@ -114,7 +124,6 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
   if (eventType === "purchase" && (!businessKey?.trim() || businessKey.length > 200))
     fail("invalid", "Purchase requires an order ID of 1 to 200 characters.");
 
-  if (businessKey) checkText(businessKey);
   if (transport !== "api" || eventType !== "signup")
     await lockCodeOwners(tx, projectId, referrals.map(row => row.referrerId));
   const order = businessKey ? await lockOrder(tx, projectId, businessKey) : null;
@@ -126,7 +135,8 @@ async function record(tx: Transaction, policy: Policy, input: Intake) {
     if (event.outcome === "unknown" || event.transport !== transport ||
       event.programId !== programId || purchase.sourceNamespaceId !== order.sourceNamespaceId ||
       (transport === "web" && (event.participantId !== participantId || event.referralId !== referralId)) ||
-      !isDeepStrictEqual(event.metadata, metadata))
+      // F compared the JSON value, not optional JS properties or signed zero.
+      !isDeepStrictEqual(event.metadata, transport === "web" ? JSON.parse(JSON.stringify(metadata)) : metadata))
       fail("facts_conflict", "Order already accepted with different facts.");
     return event.id;
   }
@@ -183,7 +193,8 @@ async function bindSignup(tx: Transaction, projectId: string, code: typeof p.cod
       codeId: r.codeId, referrerId: r.referrerId }).from(r)
       .innerJoin(e, and(eq(e.projectId, r.projectId), eq(e.referralId, r.id), eq(e.codeId, code.id)))
       .innerJoin(d, eq(d.id, e.definitionId))
-      .where(and(eq(r.projectId, projectId), eq(r.externalId, externalId), eq(r.programId, code.programId),
+      // The locked signup participant survives a rekey; its external ID need not.
+      .where(and(eq(r.projectId, projectId), eq(r.programId, code.programId),
         eq(r.codeId, code.id), eq(e.participantId, existingBuyerId), eq(e.mode, "classic"), eq(d.type, "signup")))
       .orderBy(r.createdAt, r.id).limit(1);
     if (prior) return prior;
@@ -207,8 +218,6 @@ export async function recordWidgetSignup(tx: Transaction, profile: "direct" | "p
 async function signup(tx: Transaction, principal: Principal, policy: Policy, profile: "direct" | "partner", body: ClassicSignup) {
   const { projectId, customerKind: kind } = policy;
   const { userId: externalId, name, email, refcode } = body.payload;
-  checkText(externalId);
-  if (name) checkText(name);
   const ref = { kind, externalId };
   await lockExternalIds(tx, projectId, [ref]);
   const existing = await participantByRef(tx, projectId, ref);
@@ -234,39 +243,41 @@ async function signup(tx: Transaction, principal: Principal, policy: Policy, pro
     participant, referrals, metadata: { schemaVersion: 1, source: "api" } });
 }
 
-export function acceptClassic({ id, issuedBy, grant }: PartnerKey, profile: "direct" | "partner",
+export function acceptClassic(key: PartnerKey, profile: "direct" | "partner",
   kind: "signup" | "purchase", input: unknown) {
-  const { projectId, workspaceId, environment } = grant;
-  const principal: Principal = { kind: "api_key", id, workspaceId, environment, projectIds: [projectId] };
+  const { grant, issuedBy } = key;
+  const { projectId } = grant;
+  const principal = partnerPrincipal(key);
   const intake = transaction(principal, projectId, async tx => {
-    if (grant.programId !== null || grant.actions.length !== 1 || grant.actions[0] !== "classic" ||
-      !await partnerKeyMember(tx, issuedBy, grant)) fail("forbidden", "Partner key not allowed.");
+    await requireClassicKey(tx, issuedBy, grant);
     const policy = await policyFor(tx, projectId);
     if (kind === "signup") {
       const body = classicSignupSchema.safeParse(input);
-      if (!body.success || !body.data.payload.userId.trim()) fail("invalid", "Invalid request body.");
+      if (!body.success) fail("invalid", "Invalid request body.");
       if (body.data.productId !== projectId) fail("forbidden", "Partner key not allowed.");
       return signup(tx, principal, policy, profile, body.data);
     }
     const parsed = classicPurchaseSchema.safeParse(input);
-    if (!parsed.success || !parsed.data.payload.userId.trim()) fail("invalid", "Invalid request body.");
+    if (!parsed.success) fail("invalid", "Invalid request body.");
     const { timestamp, productId, programId, payload: { userId, orderId, orderAmount, currency, productIds } } = parsed.data;
     if (productId !== projectId) fail("forbidden", "Partner key not allowed.");
-    checkText(userId);
-    checkText(currency);
-    productIds?.forEach(checkText);
     const ref = { kind: policy.customerKind, externalId: userId };
     await lockExternalIds(tx, projectId, [ref]);
     const named = await participantByRef(tx, projectId, ref);
     const participant = named && await lockParty(tx, projectId, named.id, "no key update");
     if (policy.customerKind === "group" && participant && participant.externalId !== userId)
       fail("conflict", "Unverified tenant.");
-    const r = p.referral, retired = schema.participantRekey;
+    const r = p.referral, e = p.event, retired = schema.participantRekey;
     // Repeated signups through the same code agree. Two different owners,
     // programs or codes require reconciliation, not an arbitrary LIMIT 1.
     const referrals = participant ? await tx.selectDistinctOn([r.programId, r.referrerId, r.codeId], {
       id: r.id, programId: r.programId, referrerId: r.referrerId, codeId: r.codeId, externalId: r.externalId,
-    }).from(r).where(and(eq(r.projectId, projectId), programId ? eq(r.programId, programId) : undefined,
+    }).from(r).where(and(eq(r.projectId, projectId),
+      // A frozen order or bound invoice owns its attribution. It is not a
+      // standing signup referral for a later V1 order without a program.
+      programId ? eq(r.programId, programId) : notExists(tx.select({ id: e.id }).from(e).where(and(
+        eq(e.projectId, projectId), eq(e.codeId, r.codeId), eq(e.referralId, r.id), ne(e.mode, "classic"),
+      ))),
       or(eq(r.externalId, participant.externalId), inArray(r.externalId,
         tx.select({ id: retired.previousExternalId }).from(retired).where(and(
           eq(retired.projectId, projectId), eq(retired.participantId, participant.id),

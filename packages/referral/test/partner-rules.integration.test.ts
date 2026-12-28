@@ -14,7 +14,7 @@ import {
 import type { ReferralError } from "../src/service.js";
 import { hold, lockWaiters, waitingFor } from "./helpers.js";
 
-let close: () => Promise<void>, world: TenantWorld, db: DBType;
+let close: (() => Promise<void>) | undefined, world: TenantWorld, db: DBType;
 beforeAll(async () => {
   const cluster = await startPostgres();
   close = () => cluster.close();
@@ -61,7 +61,9 @@ it("scopedRuleWriters: legacy NULL activation in an unavailable template invalid
   expect(before).toMatchObject({ config, name: "Starter", priority: null });
   const remove = await run(removePartnerRule(who, { ...scope, revision: 4, id }));
   expect(remove).toMatchObject({ id, isActive: false, revision: 5, version: 4 });
-  expect(await rule()).toEqual({ ...before, updatedAt: expect.any(Date), isActive: false });
+  const removed = await rule();
+  expect(removed.updatedAt).toBeInstanceOf(Date);
+  expect(removed).toEqual({ ...before, updatedAt: removed.updatedAt, isActive: false });
   expect(await run(removePartnerRule(who, { ...scope, revision: 5, id }))).toEqual(remove);
 });
 
@@ -107,6 +109,23 @@ it("explicitSideAndStack: an edited template becomes custom without silently sta
   expect((await current()).rules).toMatchObject([{ id: initial.id, config, origin: "custom", isActive: true }]);
   await run(savePartnerProgram(who, { ...save, stackIds: [initial.id] }));
   expect((await current()).rules.filter(r => r.isActive).map(r => r.origin).sort()).toEqual(["custom", "template"]);
+});
+
+it("converts a customized purchase rule in its own currency without reviving the old template rate", async () => {
+  const who = actor();
+  const projectId = world.p1.sandboxProjectId;
+  const shell = await run(createPartnerProgram(who, { projectId, name: "Custom commission", templateId: "single-sided" }));
+  const scope = { projectId, programId: shell.programId };
+  const read = () => run(getPartnerProgram(who, scope));
+  const saved = await run(savePartnerProgram(who, { ...scope, revision: shell.revision, cash }));
+  const initial = (await read()).rules[0]!;
+  const config = { ...initial.config, reward: { ...initial.config.reward, amount: 7, currency: "EUR" } };
+  const changed = await run(updatePartnerRule(who, { ...scope, revision: saved.revision, id: initial.id, config }));
+  expect((await read()).rewardConfig).not.toHaveProperty("referrer");
+  await run(savePartnerProgram(who, { ...scope, revision: changed.revision, serverTracking: true,
+    firstPaidOnly: false, currency: "EUR", basis: "payable_amount" }));
+  expect(await read()).toMatchObject({ status: "pending_approval", currency: "EUR",
+    rules: [{ id: initial.id, origin: "custom", isActive: true, config }] });
 });
 
 it("direct writes cannot bypass server settings or reconcile unknown provenance", async () => {
@@ -268,4 +287,28 @@ it("retains welcome history, refuses unsafe custom purchases on save and review,
   { productId: projectId, programId: scope.programId, code: owner.code, customerExternalId: "other-buyer" }));
   expect(resolved.commission.rules).toMatchObject([{ config: { reward: { amount: 1, currency: "RUB" } } }, { ruleId: custom.id, config }]);
   expect(await posted()).toEqual(history);
+});
+
+it("distinguishes an imported Double's reconstructed form from stored checkout terms", async () => {
+  const { workspaceId, projectId, programId } = await createWorkspaceProject(db.$client, "double-rules");
+  const who = { ...actor(), workspaceId };
+  const scope = { projectId, programId }, id = "double-template";
+  await db.insert(schema.workspaceMember).values({ workspaceId, userId: who.id, role: "admin" });
+  await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+  await db.insert(p.program).values({ id: programId, projectId, name: "Double", templateId: "double-sided",
+    mode: "classic", status: "active", config: { schemaVersion: 1 } });
+  await db.insert(p.rule).values({ ...scope, id, name: "Cash", type: "referrer_purchase_reward", origin: "template",
+    priority: 1, isActive: true, config: { ...bonus.config, trigger: { event: "purchase" }, participantType: "referrer" } });
+  const read = () => run(getPartnerProgram(who, scope));
+  const imported = await read();
+  expect(imported).toMatchObject({ rulesEditable: true, rewardConfig: { referrer: { value: 5 } } });
+  const toggled = await run(togglePartnerRule(who, { ...scope, id, revision: imported.revision }));
+  expect(await read()).toMatchObject({ mode: "classic", rules: [{ id, origin: "custom", isActive: false }] });
+  let revision = toggled.revision;
+  for (const rewardConfig of [imported.rewardConfig, []]) {
+    revision++;
+    await db.update(p.program).set({ revision, config: { rewardConfig } }).where(eq(p.program.id, programId));
+    expect(await read()).toMatchObject({ revision, rulesEditable: false, rewardConfig: Array.isArray(rewardConfig) ? null : rewardConfig });
+    expect(await result(togglePartnerRule(who, { ...scope, id, revision }))).toBe("forbidden");
+  }
 });

@@ -5,8 +5,8 @@ import { and, eq, sql } from "drizzle-orm";
 import { serverNow } from "../programs.js";
 import { fail, ReferralError, transaction, type Transaction } from "../service.js";
 import { activeAt, currentTermsId } from "./membership.js";
-import { approvedEconomics } from "./program-policy.js";
-import { partnerKeyMember } from "./scope.js";
+import { lockedEconomics } from "./program-policy.js";
+import { partnerKeyMember, partnerPrincipal, requireClassicKey } from "./scope.js";
 import { hasOfferAccess } from "./offer-access.js";
 import { orderedChannels } from "./design.js";
 
@@ -61,7 +61,7 @@ export async function canIssuePartnerKey(tx: Transaction, userId: string, grant:
     const now = await serverNow(tx);
     if (activeAt(program, now) || (purchaseOnly && program.endDate && program.endDate < now)) {
       try {
-        await approvedEconomics(tx, projectId, programId);
+        await lockedEconomics(tx, program);
         return true;
       } catch (error) {
         if (!(error instanceof ReferralError) || error.code !== "conflict") throw error;
@@ -82,13 +82,11 @@ export async function canIssuePartnerKey(tx: Transaction, userId: string, grant:
   return !!receipt;
 }
 
-/** A verified partner key is not a native API principal. Construct a
- * single-project principal only for this transaction's ownership checks. */
-export function readPartnerProgram({ id, grant, issuedBy }: PartnerKey, programId: string) {
-  const { workspaceId, environment, projectId } = grant;
-  return transaction({ kind: "api_key", id, workspaceId, environment, projectIds: [projectId] }, projectId, async tx => {
-    if (grant.programId !== null || grant.actions.length !== 1 || grant.actions[0] !== "classic" ||
-        !(await partnerKeyMember(tx, issuedBy, grant))) fail("forbidden", "Partner key not allowed.");
+export function readPartnerProgram(key: PartnerKey, programId: string) {
+  const { grant, issuedBy } = key;
+  const { projectId } = grant;
+  return transaction(partnerPrincipal(key), projectId, async tx => {
+    await requireClassicKey(tx, issuedBy, grant);
     const program = await publishedProgram(tx, projectId, programId);
     if (!program) fail("not_found", "Program not found");
     const { templateId, name, status, startDate, endDate, config, createdAt, updatedAt } = program;

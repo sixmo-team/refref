@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { partnerSchema as p, schema, verifiedPerson } from "@refref/coredb";
+import { hasPostgresCode, partnerSchema as p, schema, verifiedPerson } from "@refref/coredb";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   ensureParticipants,
   lockExternalIds,
@@ -11,7 +12,6 @@ import { serverNow } from "../programs.js";
 import { lockLinkProject } from "../link-destinations.js";
 import { codeSuggestions, requestedCode, suggestCode } from "./codes.js";
 import { fail, fingerprint, type Transaction } from "../service.js";
-import { hasPostgresCode } from "../transaction-retry.js";
 
 // IDs come from the authenticated session, never the enrollment payload. A
 // normal native user need not have an account_state row. A ban needs an
@@ -84,14 +84,24 @@ export async function verifyOwnership(tx: Transaction, input: Proof): Promise<st
 }
 
 type Program = typeof p.program.$inferSelect;
-type EffectiveRule = Pick<typeof p.rule.$inferSelect, "id" | "type" | "origin" | "priority" | "config">;
+export type EffectiveRule = Pick<typeof p.rule.$inferSelect, "id" | "type" | "origin" | "priority" | "config">;
 
+// PostgreSQL requires an unqualified relation name in FOR SHARE OF.
+const effectiveRule = alias(p.rule, "effective_rule");
 /** Publication and acceptance both read this projection under the program lock. */
 async function resolvedRules(tx: Transaction, projectId: string, programId: string) {
-  const { id, type, origin, priority, config } = p.rule;
-  const rules = await tx.select({ id, type, origin, priority, config }).from(p.rule)
-    .where(and(eq(p.rule.projectId, projectId), eq(p.rule.programId, programId), eq(p.rule.isActive, true)))
-    .orderBy(asc(priority), sql`${id} COLLATE "C"`).for("share");
+  const { id, type, origin, priority, config } = effectiveRule;
+  const g = p.program;
+  // F left unrelated V1 rows active, but its accepted edition contained only
+  // purchase cash for referrers. Keep every row for proposals and new reviews.
+  const rules = await tx.select({ id, type, origin, priority, config }).from(effectiveRule)
+    .innerJoin(g, and(eq(g.projectId, effectiveRule.projectId), eq(g.id, effectiveRule.programId)))
+    .where(and(eq(effectiveRule.projectId, projectId), eq(effectiveRule.programId, programId), eq(effectiveRule.isActive, true),
+      sql`((${g.mode} = 'frozen' AND ${g.serverTracking}
+        AND ${g.config} ? 'serverTracking' AND NOT (${g.config} ? 'serverProposal')) IS NOT TRUE
+        OR ${origin} = 'unresolved'
+        OR ${config} @> '{"trigger":{"event":"purchase"},"participantType":"referrer","reward":{"type":"cash"}}'::jsonb)`))
+    .orderBy(asc(priority), sql`${id} COLLATE "C"`).for("share", { of: effectiveRule });
   return rules.some((rule) => rule.origin === "unresolved") ? null : rules;
 }
 
@@ -111,11 +121,16 @@ export function partnerTermsFingerprint(program: Program, effectiveRules: readon
   });
 }
 
-export async function currentTermsId(tx: Transaction, program: Program) {
+export async function currentPublication(tx: Transaction, program: Program) {
   const rules = await resolvedRules(tx, program.projectId, program.id);
   if (!rules) return null;
   const current = await latestTerms(tx, program, rules, false);
-  return current?.matches && current.fingerprint === partnerTermsFingerprint(program, rules) ? current.id : null;
+  if (!current?.matches || current.fingerprint !== partnerTermsFingerprint(program, rules)) return null;
+  return { id: current.id, fingerprint: current.fingerprint, rules };
+}
+
+export async function currentTermsId(tx: Transaction, program: Program) {
+  return (await currentPublication(tx, program))?.id ?? null;
 }
 
 export async function latestTerms(tx: Transaction, program: Program, rules: readonly EffectiveRule[], withText: boolean) {
@@ -139,6 +154,12 @@ export async function latestTerms(tx: Transaction, program: Program, rules: read
   return current;
 }
 
+// Checkout uses updatedAt as the last activation boundary. A retry isn't a new activation.
+export const codeActivation = (isActive: boolean) => ({
+  isActive,
+  updatedAt: sql`case when ${p.code.isActive} = ${isActive} then ${p.code.updatedAt} else clock_timestamp() end`,
+});
+
 export function activeAt(program: Program, now: Date) {
   return program.status === "active" && (!program.startDate || program.startDate <= now)
     && (!program.endDate || program.endDate >= now);
@@ -157,8 +178,8 @@ export async function issueCode(
       // partner code itself was free. Roll back only this generated attempt.
       const [created] = await tx.transaction((savepoint) => savepoint.insert(p.code)
         .values({ id: randomUUID(), projectId, programId, participantId, code, createdAt: sql`clock_timestamp()` })
-        .onConflictDoNothing({ target: p.code.code }).returning({ id: p.code.id }));
-      if (created) return created.id;
+        .onConflictDoNothing({ target: p.code.code }).returning({ id: p.code.id, code: p.code.code }));
+      if (created) return created;
     } catch (error) {
       if (!hasPostgresCode(error, ["23505"], "code_key_pkey")) throw error;
     }
@@ -219,7 +240,7 @@ export async function enrollProgram(
       if (prior?.evidence !== enrollment.evidence) fail("conflict", "Ownership evidence cannot be replaced.");
     } else await bindOwner(tx, { projectId, userId, participantId, verifiedAt: now,
       verifiedBy: enrollment.actorId, evidence: enrollment.evidence });
-    const codeId = first?.id ?? await issueCode(tx, projectId, programId, participantId, undefined, 3);
+    const { id: codeId } = first ?? await issueCode(tx, projectId, programId, participantId, undefined, 3);
     return { participantId, codeId };
   }
   const { termsId, chosen } = enrollment;
@@ -232,7 +253,7 @@ export async function enrollProgram(
   if (!activeAt(program, now))
     fail("forbidden", "Program is outside its active period.");
   if (!owned) await bindOwner(tx, { projectId, userId, participantId, verifiedBy: userId, verifiedAt: now });
-  const codeId = first?.id ?? await issueCode(tx, projectId, programId, participantId, chosen);
+  const { id: codeId } = first ?? await issueCode(tx, projectId, programId, participantId, chosen);
   await tx.insert(p.acceptance).values({
     id: randomUUID(), projectId, programId, participantId, userId, termsId, createdAt: now, updatedAt: now,
   }).onConflictDoNothing({ target: [p.acceptance.projectId, p.acceptance.programId, p.acceptance.userId, p.acceptance.termsId] });

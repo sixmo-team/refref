@@ -4,7 +4,7 @@ import { matchesPurchaseAck, minorPurchaseRequestSchema, minorPurchaseResponseSc
   type PurchaseAck, type PurchaseEventMetadataV2, type ReferralSnapshotV1 } from "@refref/api-contracts/v1";
 import { partnerSchema as p } from "@refref/coredb";
 import type { Database } from "@refref/coredb/effect";
-import type { PartnerKey } from "@refref/types";
+import { utcNotAfter, type PartnerKey } from "@refref/types";
 import { and, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Effect } from "effect";
@@ -13,12 +13,12 @@ import { ensureParticipants, lockCodeOwners, lockExternalIds, lockParty, partici
 import { fail, parse, transaction, type Principal, type ReferralError, type Transaction } from "../service.js";
 import { finishAdjustments } from "./adjustment-posting.js";
 import { postFrozenCommissions } from "./commission.js";
-import { definitionId } from "./events.js";
+import { insertPaidSale } from "./events.js";
 import { requireOwner } from "./membership.js";
 import { checkOfferHold, lockOrder } from "./order.js";
-import { approvedEconomics } from "./program-policy.js";
+import { bounds, lockedEconomics, utc, withinWindow } from "./program-policy.js";
 import { checkAcceptance, checkBuyer, EligibilityError } from "./resolve.js";
-import { partnerKeyMember } from "./scope.js";
+import { partnerKeyMember, partnerPrincipal } from "./scope.js";
 
 type Payment = typeof p.purchase.$inferSelect;
 type Event = typeof p.event.$inferSelect;
@@ -54,12 +54,6 @@ function samePayment(previous: { purchase: Payment; event: Event }, buyerId: str
     event.occurredAt?.getTime() === Date.parse(input.timestamp) && isDeepStrictEqual(event.metadata, metadata);
 }
 
-function withinWindow(accepted: Date, review: { approvedAt: Date; startDate: Date | null; endDate: Date | null }, days: number | null) {
-  return accepted >= review.approvedAt && (!review.startDate || accepted >= review.startDate) &&
-    (!review.endDate || accepted <= review.endDate) && (days === null || (review.startDate !== null &&
-      Number.isSafeInteger(days) && days > 0 && accepted.getTime() <= review.startDate.getTime() + days * 86_400_000));
-}
-
 function submittedEconomics(snapshot: ReferralSnapshotV1, validityDays: number | null) {
   const { calculationVersion, firstPaidOnly, buyerDiscount, commission, pricing } = snapshot;
   return { calculationVersion, firstPaidOnly, buyerDiscount, commission, currency: pricing.currency, validityDays };
@@ -73,17 +67,18 @@ const reviewedCode = alias(p.code, "reviewed_code");
 async function approvedVersion(tx: Transaction, input: FrozenPurchase) {
   const { productId: projectId, programId, payload: { orderId, userId, referralSnapshot: snapshot } } = input;
   const { codeId, codeValue, referrerParticipantId } = snapshot.attribution;
-  const accepted = new Date(snapshot.acceptedAt);
+  const accepted = snapshot.acceptedAt;
   const { owner: o, orderEvidence: a, programReview: r } = p;
   const g = reviewedProgram, c = reviewedCode;
-  const [row] = await tx.select({ program: g, active: c.isActive, createdAt: c.createdAt, updatedAt: c.updatedAt, userId: o.userId })
+  const [row] = await tx.select({ program: g, ...bounds(g), active: c.isActive,
+    createdAt: utc<string>(c.createdAt), updatedAt: utc<string>(c.updatedAt), userId: o.userId })
     .from(g).innerJoin(c, and(eq(c.projectId, g.projectId), eq(c.programId, g.id)))
     .innerJoin(o, and(eq(o.projectId, g.projectId), eq(o.participantId, c.participantId)))
     .where(and(eq(g.projectId, projectId), eq(g.id, programId), eq(c.id, codeId), eq(c.code, codeValue),
       eq(c.participantId, referrerParticipantId))).for("share", { of: [g, c] });
-  if (!row || row.createdAt > accepted) fail("conflict", "Invalid referral attribution.");
-  const [evidence] = await tx.select({ snapshot: a.snapshot, externalId: a.externalId, closedAt: a.closedAt,
-    programId: r.programId, version: r.version, economics: r.economics, startDate: r.startDate, endDate: r.endDate, approvedAt: r.approvedAt })
+  if (!row || !utcNotAfter(row.createdAt, accepted)) fail("conflict", "Invalid referral attribution.");
+  const [evidence] = await tx.select({ snapshot: a.snapshot, externalId: a.externalId, closedAt: utc<string>(a.closedAt),
+    programId: r.programId, version: r.version, economics: r.economics, ...bounds(r) })
     .from(a).innerJoin(r, and(eq(r.projectId, a.projectId), eq(r.programId, a.programId), eq(r.version, a.version)))
     .where(and(eq(a.projectId, projectId), eq(a.orderId, orderId)));
   if (evidence) {
@@ -91,16 +86,16 @@ async function approvedVersion(tx: Transaction, input: FrozenPurchase) {
     if (!terms || typeof terms !== "object" || !("validityDays" in terms) ||
       (terms.validityDays !== null && typeof terms.validityDays !== "number") ||
       evidence.programId !== programId || evidence.externalId !== userId || !isDeepStrictEqual(evidence.snapshot, snapshot) ||
-      accepted > evidence.closedAt || !withinWindow(accepted, evidence, terms.validityDays) ||
+      !utcNotAfter(accepted, evidence.closedAt) || !withinWindow(accepted, evidence, terms.validityDays) ||
       !isDeepStrictEqual(terms, submittedEconomics(snapshot, terms.validityDays)))
       fail("conflict", "Order differs from verified acceptance.");
     return evidence.version;
   }
   const { program } = row;
-  if (!row.active || row.updatedAt > accepted || !program.approvedAt)
+  if (!row.active || !utcNotAfter(row.updatedAt, accepted) || !program.approvedAt)
     fail("conflict", "Order requires confirmed acceptance.");
-  const terms = await approvedEconomics(tx, projectId, programId);
-  if (!withinWindow(accepted, { ...program, approvedAt: program.approvedAt }, terms.validityDays) ||
+  const terms = await lockedEconomics(tx, program);
+  if (!withinWindow(accepted, row, terms.validityDays) ||
     !isDeepStrictEqual(terms, submittedEconomics(snapshot, terms.validityDays)))
     fail("conflict", "Unapproved economic terms.");
   await requireOwner(tx, row.userId, projectId);
@@ -123,34 +118,11 @@ async function checkAttribution(tx: Transaction, input: FrozenPurchase, event: E
   }
 }
 
-async function insertSale(tx: Transaction, input: FrozenPurchase, buyerId: string,
-  metadata: PurchaseEventMetadataV2, sourceNamespaceId: string, version: number) {
-  const { productId: projectId, programId, payload } = input;
-  const { orderId, currency, referralSnapshot: snapshot } = payload;
-  const { codeId, codeValue, referrerParticipantId } = snapshot.attribution;
-  const referralId = randomUUID();
-  const eventId = randomUUID();
-  const scope = { projectId, programId };
-  const definition = await definitionId(tx, projectId, "purchase");
-  await tx.insert(p.referral).values({ ...scope, id: referralId, externalId: payload.userId,
-    referrerId: referrerParticipantId, codeId, appliedCode: codeValue });
-  const [created] = await tx.insert(p.event).values({ ...scope, id: eventId, participantId: buyerId, codeId, referralId,
-    definitionId: definition, mode: "frozen", profile: "partner", transport: "api", status: "processed", outcome: "processed",
-    occurredAt: new Date(input.timestamp), businessKey: orderId, metadata,
-    ruleSnapshot: { revision: version, rules: snapshot.commission.rules, inputTimestamp: input.timestamp } }).returning();
-  if (!created) throw new Error("Missing accepted event");
-  await tx.insert(p.purchase).values({ ...scope, id: randomUUID(), eventId, buyerId, sourceNamespaceId,
-    resourceType: "order", externalResourceId: orderId, paidMinor: BigInt(payload.orderAmountMinor), currency,
-    mode: "frozen", firstPaidOnly: snapshot.firstPaidOnly });
-  if (snapshot.firstPaidOnly) await tx.insert(p.firstClaim).values({ projectId, buyerId, eventId });
-  return created;
-}
-
 export function recordMinorPurchase(key: PartnerKey, raw: unknown):
   Effect.Effect<PurchaseAck, ReferralError | EligibilityError, Database> {
-  const { grant, id, issuedBy } = key;
-  const { environment, workspaceId, projectId } = grant;
-  const principal: Principal = { id, kind: "api_key", environment, workspaceId, projectIds: [projectId] };
+  const { grant, issuedBy } = key;
+  const { projectId } = grant;
+  const principal = partnerPrincipal(key);
   return transaction(principal, projectId, async tx => {
     if (!grant.actions.includes("purchase") || !grant.programId || !await partnerKeyMember(tx, issuedBy, grant))
       fail("forbidden", "Partner purchase grant required.");
@@ -168,12 +140,18 @@ export function recordMinorPurchase(key: PartnerKey, raw: unknown):
       event = previous.event;
       await checkAttribution(tx, input, event);
     } else {
-      const self = await participantByRef(tx, projectId, { kind: "individual", externalId: userId });
-      if (self?.id === referrerParticipantId) throw new EligibilityError("self", "Self-referral is not eligible");
-      await checkBuyer(tx, projectId, userId, referrerParticipantId, policy.kind, policy.ingress, referralSnapshot.firstPaidOnly, true);
+      if (policy.kind === "group") {
+        const self = await participantByRef(tx, projectId, { kind: "individual", externalId: userId });
+        if (self?.id === referrerParticipantId) throw new EligibilityError("self", "Self-referral is not eligible");
+      }
+      await checkBuyer(tx, projectId, userId, referrerParticipantId, policy.kind, policy.ingress, referralSnapshot.firstPaidOnly, buyer);
       if (policy.kind === "group") await checkOfferHold(tx, projectId, buyer.id, codeId, referralSnapshot.firstPaidOnly);
       const version = await approvedVersion(tx, input);
-      event = await insertSale(tx, input, buyer.id, metadata, sourceNamespaceId, version);
+      event = await insertPaidSale(tx, { mode: "frozen", projectId, programId: input.programId, buyerId: buyer.id,
+        sourceNamespaceId, purchaseId: randomUUID(), orderId, paidMinor: BigInt(orderAmountMinor), currency,
+        firstPaidOnly: referralSnapshot.firstPaidOnly, externalId: userId, referrerId: referrerParticipantId,
+        codeId, appliedCode: referralSnapshot.attribution.codeValue, occurredAt: new Date(input.timestamp), metadata,
+        ruleSnapshot: { revision: version, rules: referralSnapshot.commission.rules, inputTimestamp: input.timestamp } });
     }
     const duplicate = previous !== null;
     const rewards = await postFrozenCommissions(tx, event, referralSnapshot, duplicate);

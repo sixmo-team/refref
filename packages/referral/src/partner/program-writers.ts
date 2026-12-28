@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { consoleContracts, type ConsoleRequest, type PartnerRewardConfig } from "@refref/api-contracts/apps/v1";
+import { frozenCommissionRuleConfigSchema } from "@refref/api-contracts/v1";
 import { partnerSchema as p } from "@refref/coredb";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { lockLinkProject } from "../link-destinations.js";
@@ -11,7 +12,7 @@ import { programDesign } from "./design.js";
 import { programHistory } from "./program-history.js";
 import { verifiedLandingPage } from "./landing.js";
 import { partnerEffectiveRules, partnerTermsFingerprint } from "./membership.js";
-import { freezeEconomics, periodOf, reviewOf, settingsOf } from "./program-policy.js";
+import { freezeEconomics, periodOf, reviewOf, rulesEditable, settingsOf, type EconomicsDraft } from "./program-policy.js";
 import { templateChanges } from "./programs.js";
 
 const programs = p.program;
@@ -49,6 +50,18 @@ export const createPartnerProgram = member(consoleContracts["partner.create"].re
 // Keep its actual rule (including retired rows), not a second checkout benefit.
 function editableReview(row: Program, all: (typeof rules.$inferSelect)[]) {
   const review = reviewOf(row, all);
+  // B saved the template row but not the form. Use only its proven, effective
+  // unit (including legacy percentage → fixed), never a custom or retired rate.
+  if (row.mode === "classic" && settingsOf(row.config).rewardConfig == null) {
+    const templates = all.filter(r => r.isActive && r.origin === "template" && r.type === "referrer_purchase_reward");
+    const config = templates.length === 1 && frozenCommissionRuleConfigSchema.safeParse(templates[0]!.config).data;
+    if (config && config.reward.amount > 0 && !config.conditions?.firstPaidOnly &&
+      config.reward.minPurchaseAmount === undefined && config.reward.validityDays === undefined) {
+      const { amount, unit, currency } = config.reward;
+      review.currency = currency;
+      review.rewardConfig = { referrer: { type: "cash", value: amount, valueType: unit === "percent" ? "percentage" : "fixed", currency } };
+    }
+  }
   if (row.templateId !== "double-sided" && review.rewardConfig) delete review.rewardConfig.referee;
   return review;
 }
@@ -62,7 +75,7 @@ export const getPartnerProgram = member(consoleContracts["partner.get"].request.
   const legacy = config.notification !== undefined || config.actions !== undefined ? programHistory(config) : null;
   const brand = shape.shape.brandConfig.safeParse(config.brandConfig).data;
   return shape.parse({ ...stamp(row), templateId: row.templateId, name: row.name, mode: row.mode,
-    serverTracking: row.serverTracking, ...editableReview(row, all), rules: all,
+    serverTracking: row.serverTracking, rulesEditable: rulesEditable(row), ...editableReview(row, all), rules: all,
     ...(legacy && { history: { installationComplete: legacy.installationComplete,
       referralReward: legacy.reward && { amount: legacy.reward.amount, currency: legacy.reward.currency } } }),
     brandConfig: brand && verifiedLandingPage(brand.landingPageUrl, [brand.landingPageUrl]) ? brand : null,
@@ -104,7 +117,7 @@ function dates(row: Program, input: { startDate?: string | null; endDate?: strin
   return { startDate, endDate };
 }
 
-function proposed(row: Program, review: ReturnType<typeof reviewOf>, input: ConsoleRequest<"partner.configure">) {
+function proposed(row: Program, review: EconomicsDraft, input: ConsoleRequest<"partner.configure">) {
   const previous = review.rewardConfig;
   const config = settingsOf(row.config);
   if (row.status === "paused" || row.mode === "offer" || (!previous && config.rewardConfig != null))
@@ -190,7 +203,9 @@ export const savePartnerProgram = admin(consoleContracts["partner.configure"].re
 
 export const reviewEconomics = admin(consoleContracts["partner.approve"].request.extend(project), async (tx, input, actor) => {
   const row = await lock(tx, input);
-  if (row.mode === "offer" || row.status !== "pending_approval") fail("conflict", "A pending economic review is required.");
+  if (row.mode === "offer" || row.status !== "pending_approval" ||
+    (row.templateId !== "single-sided" && row.templateId !== "double-sided"))
+    fail("conflict", "A pending review of an available template is required.");
   const { projectId, programId } = input;
   const draft = reviewOf(row, await allRules(tx, input));
   // A pre-existing pending proposal must be corrected and reviewed anew.

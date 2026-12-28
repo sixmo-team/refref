@@ -12,10 +12,11 @@ import { serverNow } from "../programs.js";
 import { fail, transaction, type Principal, type Transaction } from "../service.js";
 import { finishClassic } from "./commission.js";
 import { programDesign } from "./design.js";
-import { admitsClassicEvents, recordWidgetSignup } from "./events.js";
+import { recordWidgetSignup } from "./events.js";
 import { activeAt, currentTermsId, issueCode, requireOwner, requirePerson } from "./membership.js";
-import { settingsOf } from "./program-policy.js";
+import { admitsClassicEvents, settingsOf } from "./program-policy.js";
 import { checkBuyer } from "./resolve.js";
+import { purchaseDomain } from "./scope.js";
 
 type Program = typeof p.program.$inferSelect;
 type Profile = "partner" | "direct";
@@ -108,15 +109,8 @@ export async function legacyWidget(tx: Transaction, claims: LegacyClaims, input:
   if ((publication || program.selfService || config.selfService !== undefined) && !termsId)
     fail("forbidden", "Current acceptance required.");
   if (existing) await checkIssuer(tx, program, existing.id, termsId, externalId, session);
-  if (scope.ingress === "mixed") {
-    if (!existing) fail("forbidden", "Unmapped participant.");
-    const [mapped] = await tx.select({ id: p.purchaseDomain.id }).from(p.purchaseScope)
-      .innerJoin(p.purchaseDomain, and(eq(p.purchaseDomain.projectId, p.purchaseScope.projectId),
-        eq(p.purchaseDomain.id, p.purchaseScope.domainId)))
-      .where(and(eq(p.purchaseScope.projectId, projectId), eq(p.purchaseScope.participantId, existing.id),
-        eq(p.purchaseDomain.engine, "partner")));
-    if (!mapped) fail("forbidden", "Unmapped participant.");
-  }
+  if (scope.ingress === "mixed" && (!existing || await purchaseDomain(tx, projectId, existing.id, "partner") === undefined))
+    fail("forbidden", "Unmapped participant.");
 
   let incoming: typeof p.code.$inferSelect | undefined;
   if (input.refcode !== undefined) {
@@ -163,13 +157,7 @@ export async function legacyWidget(tx: Transaction, claims: LegacyClaims, input:
   if (name !== undefined || email !== undefined) await updateParticipantProfile(tx, projectId, party.id, { name, email });
   const profile = source === "direct" ? "direct" : "partner";
   const eventId = !existing && incoming ? await recordWidgetSignup(tx, profile, party, incoming, { name, email }) : undefined;
-  let code = own?.code;
-  if (!code) {
-    const id = await issueCode(tx, projectId, program.id, party.id, undefined);
-    const [issued] = await tx.select({ code: p.code.code }).from(p.code).where(and(eq(p.code.projectId, projectId), eq(p.code.id, id)));
-    if (!issued) throw new Error("Widget code was not issued.");
-    code = issued.code;
-  }
+  const code = own?.code ?? (await issueCode(tx, projectId, program.id, party.id, undefined)).code;
   const { referralLink: _storedLink, ...presentation } = design;
   return { config: presentation, code, eventId };
 }

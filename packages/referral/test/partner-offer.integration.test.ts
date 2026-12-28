@@ -47,6 +47,20 @@ it("mixedActivation: an open reservation or invoice cannot be stranded by a new 
   await activate();
   expect(await db.select().from(p.projectPolicy).where(eq(p.projectPolicy.projectId, projectId))).toMatchObject([{ ingress: "mixed" }]);
 });
+it("replays an already bound legacy invoice with the checkout ID without admitting a different proof", async () => {
+  const { key, request, bind, settle } = await offerFixture(db, world, "legacybind");
+  const { reservationId } = await run(partnerOffer(key, "reserve", request));
+  const binding = bind(reservationId, "1005", request.checkoutId);
+  await db.update(p.reservation).set({ phase: "bound", invoiceId: binding.invoiceId, binding })
+    .where(eq(p.reservation.id, reservationId));
+  expect(await run(partnerOffer(key, "bind", binding))).toMatchObject({ state: "bound", reservationId });
+  const payment = settle(reservationId, "1005", binding.invoiceId);
+  const ack = await run(partnerOffer(key, "settle", payment));
+  expect(await run(partnerOffer(key, "bind", binding))).toMatchObject({ state: "consumed", reservationId });
+  expect(await result(partnerOffer(key, "bind", { ...binding, agreedMinor: "1006" }))).toBe("conflict");
+  expect(await run(partnerOffer(key, "settle", payment))).toMatchObject({ applicationId: ack.applicationId, duplicate: true });
+});
+
 it("sameTenantAThenBThenA: a zero invoice uses a code but never counts as a paid sale", async () => {
   const { key, request, bind, settle, b, resolve } = await offerFixture(db, world, "once");
   const projectId = request.productId;

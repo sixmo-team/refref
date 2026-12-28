@@ -9,7 +9,7 @@ import { serverNow } from "../programs.js";
 import { buyerDiscount, matchingApproval } from "./program-policy.js";
 import { fail, operation, type Principal, type Transaction } from "../service.js";
 import {
-  activeAt, currentTermsId, enrollProgram, latestTerms, partnerEffectiveRules, partnerTermsFingerprint,
+  activeAt, codeActivation, currentTermsId, enrollProgram, latestTerms, partnerEffectiveRules, partnerTermsFingerprint,
   requirePerson, verifyOwnership,
 } from "./membership.js";
 
@@ -208,7 +208,7 @@ export const enrollPartnerReferrer = admin(consoleContracts["partner.enrollRefer
 
 export const setPartnerCodeActive = admin(consoleContracts["partner.setCodeActive"].request.extend(project),
   async (tx, { projectId, codeId, isActive }) => {
-    const [code] = await tx.update(p.code).set({ isActive, updatedAt: sql`clock_timestamp()` })
+    const [code] = await tx.update(p.code).set(codeActivation(isActive))
       .where(and(eq(p.code.projectId, projectId), eq(p.code.id, codeId)))
       .returning({ codeId: p.code.id, isActive: p.code.isActive });
     if (!code) fail("not_found", "Partner code not found.");

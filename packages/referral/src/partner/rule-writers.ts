@@ -6,7 +6,7 @@ import { isBuiltInEventType, legacyRewardMinor } from "@refref/types";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { fail, type Transaction } from "../service.js";
 import { admin, project, readProgram, scope } from "./admission.js";
-import { settingsOf } from "./program-policy.js";
+import { rulesEditable } from "./program-policy.js";
 import type { ClassicRule } from "./rules.js";
 
 const rules = p.rule;
@@ -16,20 +16,24 @@ type Change = { projectId: string; programId: string; revision: number };
 async function lock(tx: Transaction, { projectId, programId, revision }: Change) {
   const row = await readProgram(tx, projectId, programId, "update");
   if (row.revision !== revision) fail("conflict", "Reload the current program before editing rules.");
-  const config = settingsOf(row.config);
-  if (row.mode !== "classic" || (row.status !== "active" && row.status !== "pending_setup") ||
-    row.serverTracking || config.serverTracking || settingsOf(config.rewardConfig).firstPaidOnly ||
-    (config.rewardConfig != null && row.templateId === "double-sided"))
+  if (!rulesEditable(row))
     fail("forbidden", "Only classic programs accept direct rule changes.");
   return row;
 }
 
+// A direct edit makes a template custom. Its old rate must not carry over
+// into the next economic review as a second, possibly different currency.
+function detachesCash(rule: Pick<typeof rules.$inferSelect, "origin" | "type" | "isActive">) {
+  return rule.isActive === true && rule.origin === "template" && rule.type === "referrer_purchase_reward";
+}
+
 // Only active rule identity, order and terms are in the published snapshot.
-async function save(tx: Transaction, row: Program, economic: boolean) {
+async function save(tx: Transaction, row: Program, economic: boolean, detachCash = false) {
   const revision = row.revision + 1;
   const version = economic ? row.version + 1 : row.version;
   await tx.update(p.program).set({ revision, version, updatedAt: sql`clock_timestamp()`,
     ...(economic && { approvedEconomics: null, approvedBy: null, approvedAt: null }),
+    ...(detachCash && { config: sql`${p.program.config} #- '{rewardConfig,referrer}'` }),
   }).where(scope(row.projectId, row.id));
   return { programId: row.id, revision, version };
 }
@@ -83,12 +87,12 @@ async function edit(tx: Transaction, input: Change & { id: string }, change: Par
   }
   await tx.update(rules).set({ ...patch, origin: "custom", updatedAt: sql`clock_timestamp()` }).where(target);
   const economic = (before.isActive === true || isActive === true) && (termsChanged || before.origin === "template");
-  return { ...await save(tx, row, economic), id, isActive };
+  return { ...await save(tx, row, economic, detachesCash(before)), id, isActive };
 }
 
 export const updatePartnerRule = admin(consoleContracts["partner.ruleUpdate"].request.extend(project),
   (tx, { projectId, programId, revision, id, ...patch }) => {
-    if (!Object.values(patch).some(value => value !== undefined)) fail("invalid", "Specify a rule change.");
+    if (!Object.values(patch).some((value: unknown) => value !== undefined)) fail("invalid", "Specify a rule change.");
     return edit(tx, { projectId, programId, revision, id }, patch);
   });
 export const togglePartnerRule = admin(consoleContracts["partner.ruleToggle"].request.extend(project),
@@ -102,7 +106,7 @@ export const reorderPartnerRules = admin(consoleContracts["partner.ruleReorder"]
     const { projectId, programId, ruleOrders } = input;
     const target = and(eq(rules.projectId, projectId), eq(rules.programId, programId));
     const priorities = new Map(ruleOrders.map(({ ruleId, priority }) => [ruleId, priority]));
-    const selected = await tx.select({ id: rules.id, priority: rules.priority, origin: rules.origin, isActive: rules.isActive })
+    const selected = await tx.select({ id: rules.id, priority: rules.priority, origin: rules.origin, type: rules.type, isActive: rules.isActive })
       .from(rules).where(and(target, inArray(rules.id, [...priorities.keys()]))).for("update");
     if (selected.length !== ruleOrders.length) fail("not_found", "Rule not found.");
     if (selected.some(r => r.origin === "unresolved")) fail("conflict", "Reconcile the imported rules before reordering.");
@@ -111,5 +115,5 @@ export const reorderPartnerRules = admin(consoleContracts["partner.ruleReorder"]
     await tx.execute(sql`UPDATE ${rules} SET priority = requested.priority, origin = 'custom', updated_at = clock_timestamp()
       FROM jsonb_to_recordset(${JSON.stringify(ruleOrders)}::jsonb) AS requested("ruleId" text, priority integer)
       WHERE ${target} AND ${rules.id} = requested."ruleId" AND ${rules.priority} IS DISTINCT FROM requested.priority`);
-    return { ...await save(tx, row, changed.some(r => r.isActive)), ruleOrders };
+    return { ...await save(tx, row, changed.some(r => r.isActive), changed.some(detachesCash)), ruleOrders };
   });
