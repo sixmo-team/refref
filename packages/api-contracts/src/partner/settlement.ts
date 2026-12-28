@@ -1,6 +1,6 @@
 import { minorUnitsSchema, referralInstantSchema } from "@refref/types";
 import { z } from "zod";
-import { type AppsV1Contract, byId, id } from "../apps/v1/common";
+import { type AppsV1Contract, byId, id, text } from "../apps/v1/common";
 import { partnerCurrencySchema as currency } from "./checkout";
 
 const field = (limit: number) => z.string().trim().min(1).max(limit).regex(/^[^\0]+$/);
@@ -21,11 +21,16 @@ export const payoutViewSchema = z.strictObject({
   recipient: recipient.optional(),
 });
 export type PayoutView = z.output<typeof payoutViewSchema>;
+export const payoutAuditSchema = z.array(z.strictObject({
+  actorId: id, status: payoutViewSchema.shape.status, at: text, reason: text.optional(),
+}));
 
 export const settlementContracts = {
   "partner.commissionDecision": { request: byId.extend({ status: decision }), response: commissionResult },
   "partner.commissionDisburse": { request: byId, response: commissionResult },
-  "partner.payoutClaim": { request: byId, response: payoutViewSchema },
+  "partner.payoutClaim": { request: byId, response: payoutViewSchema.extend({
+    executionMethod: text.optional(), provider: text.optional(), audit: payoutAuditSchema.optional(),
+  }) },
   "partner.payoutComplete": {
     request: byId.extend({ amountMinor, currency, externalReference: field(200), completedAt: referralInstantSchema,
       idempotencyKey, paymentAndNoRefundVerified: z.literal(true) }), response: payoutViewSchema,

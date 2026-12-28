@@ -1,10 +1,10 @@
-import { projectEnvironments, referralCurrencySchema } from "@refref/types";
+import { buyerDiscountSpecSchema, projectEnvironments, referralCurrencySchema } from "@refref/types";
 import { z } from "zod";
 import { aggregateInteger as minor } from "../apps/v1/analytics";
 import {
   type AppsV1Contract, consoleDateSchema as date, count, id, noInput, text,
 } from "../apps/v1/common";
-import { buyerDiscountSpecSchema, frozenCommissionSchema, inputRefcodeSchema } from "./checkout";
+import { frozenCommissionSchema, inputRefcodeSchema } from "./checkout";
 import { partnerOfferConsent } from "./offer";
 import { ownerPayoutContracts } from "./payout-views";
 

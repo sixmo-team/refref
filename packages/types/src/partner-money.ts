@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { halfUp, majorToMinor } from "./referral-values";
 
 // Only the classic and frozen partner contracts use two decimal places.
@@ -5,10 +6,21 @@ export const MAX_REWARD_MINOR = 9_999_999_999;
 export const partnerRewardPattern = /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/;
 export const partnerPercentPattern = /^(?:100(?:\.0{1,6})?|(?:0|[1-9]\d?)(?:\.\d{1,6})?)$/;
 
-export type BuyerDiscount =
-  | { kind: "none" }
-  | { kind: "fixed"; amountMinor: number; minPurchaseAmountMinor: number | null }
-  | { kind: "percent"; percentDecimal: string; minPurchaseAmountMinor: number | null };
+const minor = z.int().nonnegative();
+export const buyerDiscountSpecSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("none") }),
+  z.strictObject({ kind: z.literal("fixed"), amountMinor: minor, minPurchaseAmountMinor: minor.nullable() }),
+  z.strictObject({
+    kind: z.literal("percent"),
+    percentDecimal: z.string().regex(partnerPercentPattern),
+    minPurchaseAmountMinor: minor.nullable(),
+  }),
+]);
+export type BuyerDiscount = z.infer<typeof buyerDiscountSpecSchema>;
+
+export function validPartnerRate(unit: "fixed" | "percentage" | "percent", amount: number) {
+  return (unit === "fixed" ? partnerRewardPattern : partnerPercentPattern).test(String(amount));
+}
 
 export function checkedMinor(value: number | bigint): number {
   if (typeof value === "bigint") value = Number(value);

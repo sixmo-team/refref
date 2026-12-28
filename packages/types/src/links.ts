@@ -1,3 +1,5 @@
+import { parseUrl } from "./http-url";
+
 /**
  * The share link of a referral code on the origin of the redirect service.
  */
@@ -31,21 +33,12 @@ export function allowedDestination(
 ): string | null {
   const value = candidate.trim();
   // Only an absolute URL: `//evil.com` and `\\evil.com` have no scheme.
-  if (
-    value.length > linkDestinationMaxLength ||
-    !/^https?:\/\//i.test(value) ||
-    !URL.canParse(value)
-  )
-    return null;
-  const url = new URL(value);
-  if (url.username || url.password) return null;
-  const origins = new Set(
-    allowedOrigins.flatMap((origin) => {
-      const parsed = URL.canParse(origin) ? new URL(origin) : null;
-      return parsed?.protocol === "https:" || parsed?.protocol === "http:"
-        ? [parsed.origin]
-        : [];
-    }),
-  );
-  return origins.has(url.origin) ? url.toString() : null;
+  if (value.length > linkDestinationMaxLength || !/^https?:\/\//i.test(value)) return null;
+  const url = parseUrl(value);
+  if (!url || url.username || url.password) return null;
+  for (const origin of allowedOrigins) {
+    const parsed = parseUrl(origin);
+    if (parsed?.protocol === url.protocol && parsed.origin === url.origin) return url.href;
+  }
+  return null;
 }

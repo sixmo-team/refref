@@ -1,8 +1,8 @@
-import { minorUnitsSchema, referralIdentifierSchema, referralInstantSchema as time } from "@refref/types";
+import { minorUnitsSchema, referralInstantSchema as time } from "@refref/types";
 import { z } from "zod";
 import { frozenCommissionRuleConfigSchema, frozenCommissionSchema, inputRefcodeSchema } from "./checkout";
+import { operationId as id } from "./text";
 
-const id = referralIdentifierSchema.max(200).refine(value => !value.includes("\0"));
 const currency = z.literal("RUB");
 const scope = { productId: id, programId: id, customerExternalId: id };
 const quote = { ...scope, applyAt: time, periodStart: time, planVersion: id };

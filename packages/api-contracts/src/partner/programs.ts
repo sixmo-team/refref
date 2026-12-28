@@ -1,21 +1,20 @@
-import { legacyWidgetConfigSchema, partnerPercentPattern, partnerRewardPattern, validClassicVariable } from "@refref/types";
+import { legacyWidgetConfigSchema, parseUrl, validPartnerRate, validClassicVariable } from "@refref/types";
 import { z } from "zod";
 import { type AppsV1Contract, count, id, noInput, text } from "../apps/v1/common";
-import { partnerCurrencySchema as currency } from "./checkout";
+import { partnerCommissionBasisSchema as basis, partnerCurrencySchema as currency } from "./checkout";
 import { portalTermsSnapshot } from "./portal";
 
 const positive = z.number().positive();
-const fixed = positive.refine(value => partnerRewardPattern.test(String(value)), "Invalid fixed amount");
-const validRate = ({ valueType, value }: { valueType: string; value: number }) =>
-  (valueType === "fixed" ? partnerRewardPattern : partnerPercentPattern).test(String(value));
-const rate = { currency, value: positive, valueType: z.enum(["percentage", "fixed"]) };
-const cash = z.strictObject(rate).refine(validRate, "Invalid cash rate");
-const discount = z.strictObject({ ...rate, minPurchaseAmount: fixed.optional(), validityDays: z.int().positive().max(100_000_000).optional() })
-  .refine(validRate, "Invalid buyer discount");
+const limits = {
+  minPurchaseAmount: positive.refine(value => validPartnerRate("fixed", value), "Invalid fixed amount").optional(),
+  validityDays: z.int().positive().max(100_000_000).optional(),
+};
+const rate = z.strictObject({ currency, value: positive, valueType: z.enum(["percentage", "fixed"]) });
+const validRate = ({ valueType, value }: z.infer<typeof rate>) => validPartnerRate(valueType, value);
+const cash = rate.refine(validRate, "Invalid cash rate");
+const discount = rate.extend(limits).refine(validRate, "Invalid buyer discount");
 const coupon = z.strictObject({ type: z.literal("discount"), amount: positive, unit: z.enum(["fixed", "percent"]),
-  currency, minPurchaseAmount: fixed.optional(), validityDays: z.int().positive().max(100_000_000).optional() })
-  .refine(v => validRate({ value: v.amount, valueType: v.unit }), "Invalid signup discount");
-const basis = z.enum(["base_amount", "payable_amount"]);
+  currency, ...limits }).refine(v => validPartnerRate(v.unit, v.amount), "Invalid signup discount");
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const date = z.iso.datetime().refine(value => !/\.\d{4,}Z$/.test(value), "Use millisecond precision").nullable();
 const period = z.strictObject({ startDate: date, endDate: date });
@@ -30,7 +29,7 @@ const design = legacyWidgetConfigSchema.extend({ enabledPlatforms: legacyWidgetC
 // Only widget init can issue a referral link. A blocked historical image is
 // readable but a new image must at least be an HTTPS resource without userinfo.
 const logo = z.union([z.literal(""), z.url({ protocol: /^https$/ }).refine(value => {
-  const url = URL.parse(value);
+  const url = parseUrl(value);
   return !!url && !url.username && !url.password && !/[\\\s]/.test(value);
 })]);
 const designPatch = design.omit({ referralLink: true }).extend({ logoUrl: logo }).partial().strict().refine(value => !value.cssVariables ||
@@ -42,8 +41,8 @@ const rule = publicRule.extend({
 });
 export const partnerRewardConfig = z.strictObject({
   firstPaidOnly: z.boolean().optional(),
-  referrer: z.strictObject({ ...rate, type: z.literal("cash"), basis: basis.optional() }).refine(validRate).optional(),
-  referee: z.strictObject({ ...discount.shape, type: z.literal("discount") }).refine(validRate).optional(),
+  referrer: cash.safeExtend({ type: z.literal("cash"), basis: basis.optional() }).optional(),
+  referee: discount.safeExtend({ type: z.literal("discount") }).optional(),
 });
 export type PartnerRewardConfig = z.infer<typeof partnerRewardConfig>;
 
@@ -56,7 +55,7 @@ export const partnerProgramContracts = {
   "partner.get": {
     request: z.strictObject({ programId: id }),
     response: result.extend({ name: text, templateId: text, mode,
-      serverTracking: z.boolean(), period, currency: currency.nullable(), basis: basis.nullable(),
+      serverTracking: z.boolean(), rulesEditable: z.boolean(), period, currency: currency.nullable(), basis: basis.nullable(),
       termsFingerprint: hash, reviewFingerprint: hash, rewardConfig: partnerRewardConfig.nullable(),
       history: z.object({ installationComplete: z.boolean(),
         referralReward: z.object({ amount: z.number(), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).nullable(),

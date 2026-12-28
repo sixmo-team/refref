@@ -2,7 +2,7 @@ import { z } from "zod";
 import { aggregateInteger as minor } from "../apps/v1/analytics";
 import { type AppsV1Contract, consoleDateSchema as date, count, id, nullableText, text } from "../apps/v1/common";
 import { partnerCurrencySchema as currency } from "./checkout";
-import { payoutViewSchema, requestPayoutSchema } from "./settlement";
+import { payoutAuditSchema, payoutViewSchema, requestPayoutSchema } from "./settlement";
 
 const balance = z.strictObject({
   currency, eligibleMinor: minor, reservedMinor: minor, completedMinor: minor, availableMinor: minor,
@@ -21,10 +21,14 @@ const filters = z.strictObject({ currency: currency.optional(), cursor: cursor.o
 const payoutFilters = filters.extend({ status: payoutViewSchema.shape.status.optional() });
 // A list, even for the assignee, cannot carry the claim's bank details.
 const listed = payoutViewSchema.omit({ recipient: true });
-const page = z.strictObject({ items: z.array(listed), nextCursor: cursor.nullable() });
+const history = listed.extend({
+  executionMethod: text.optional(), provider: text.optional(), externalReference: text.optional(),
+});
+const page = z.strictObject({ items: z.array(history), nextCursor: cursor.nullable() });
 
 export const payoutViewContracts = {
-  "partner.payouts": { request: payoutFilters.extend({ participantId: id.optional() }), response: page },
+  "partner.payouts": { request: payoutFilters.extend({ participantId: id.optional() }),
+    response: page.extend({ items: z.array(history.extend({ audit: payoutAuditSchema.optional() })) }) },
 } satisfies Record<string, AppsV1Contract>;
 
 export const ownerPayoutContracts = {

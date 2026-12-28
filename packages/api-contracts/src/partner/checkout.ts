@@ -2,12 +2,13 @@ import {
   buyerDiscountMinor,
   decimalToMinor,
   MAX_REWARD_MINOR,
-  partnerPercentPattern,
-  partnerRewardPattern,
+  buyerDiscountSpecSchema,
   percentOfMinor,
-  type BuyerDiscount,
+  utcNotAfter,
+  validPartnerRate,
 } from "@refref/types";
 import { z } from "zod";
+import { validText } from "./text";
 
 // Classic tolerates unrelated extensions, but never let Zod erase a second
 // scope or downgrade even a malformed frozen purchase to a major-unit event.
@@ -21,23 +22,25 @@ const classicOnly = {
   workspaceId: forbidden,
   environment: forbidden,
 };
+const text = z.string().refine(validText);
+const nonBlank = text.min(1).refine(value => value.trim() !== "");
 const classicEvent = {
   ...classicOnly,
   timestamp: z.iso.datetime(),
-  productId: z.string().min(1),
-  programId: z.string().min(1).optional(),
+  productId: text.min(1),
+  programId: text.min(1).optional(),
 };
 const classicUser = {
   ...classicOnly,
   productId: forbidden,
   programId: forbidden,
-  userId: z.string().min(1),
+  userId: nonBlank,
 };
 export const classicSignupSchema = z.object({
   ...classicEvent,
   payload: z.object({
     ...classicUser,
-    name: z.string().max(200).optional(),
+    name: text.max(200).optional(),
     email: z.email().max(320).optional(),
     refcode: z.string().min(1).optional(),
   }),
@@ -49,9 +52,9 @@ export const classicPurchaseSchema = z.object({
   payload: z.object({
     ...classicUser,
     orderAmount: z.number().positive(),
-    orderId: z.string().min(1).max(200),
-    productIds: z.array(z.string()).optional(),
-    currency: z.string().min(1).default("USD"),
+    orderId: nonBlank.max(200),
+    productIds: z.array(text).optional(),
+    currency: text.min(1).default("USD"),
   }),
 });
 export type ClassicPurchase = z.infer<typeof classicPurchaseSchema>;
@@ -71,19 +74,7 @@ export const resolveReferralRequestSchema = z.strictObject({
 });
 export type ResolveRequest = z.infer<typeof resolveReferralRequestSchema>;
 
-export const buyerDiscountSpecSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("none") }),
-  z.strictObject({
-    kind: z.literal("fixed"),
-    amountMinor: minor,
-    minPurchaseAmountMinor: minor.nullable(),
-  }),
-  z.strictObject({
-    kind: z.literal("percent"),
-    percentDecimal: z.string().regex(partnerPercentPattern),
-    minPurchaseAmountMinor: minor.nullable(),
-  }),
-]) satisfies z.ZodType<BuyerDiscount>;
+export const partnerCommissionBasisSchema = z.enum(["base_amount", "payable_amount"]);
 
 export const frozenCommissionRuleConfigSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -97,15 +88,12 @@ export const frozenCommissionRuleConfigSchema = z.strictObject({
     currency: partnerCurrencySchema,
     minPurchaseAmount: z.number().nonnegative().optional(),
     validityDays: z.int().positive().optional(),
-  }).refine(({ unit, amount }) =>
-    (unit === "fixed" ? partnerRewardPattern : partnerPercentPattern).test(String(amount)),
-    "Invalid exact native amount",
-  ),
+  }).refine(({ unit, amount }) => validPartnerRate(unit, amount), "Invalid exact native amount"),
 });
 export type FrozenCommissionRuleConfig = z.infer<typeof frozenCommissionRuleConfigSchema>;
 
 export const frozenCommissionSchema = z.strictObject({
-  basis: z.enum(["base_amount", "payable_amount"]).nullable(),
+  basis: partnerCommissionBasisSchema.nullable(),
   rules: z.array(z.strictObject({
     ruleId: id,
     priority: z.int(),
@@ -156,14 +144,14 @@ const snapshotFields = z.strictObject({
     referrerParticipantId: id,
   }),
   pricing: z.strictObject({
-    planCode: z.string().min(1).max(100),
-    priceVersion: z.string().min(1).max(200),
+    planCode: text.min(1).max(100),
+    priceVersion: text.min(1).max(200),
     currency: partnerCurrencySchema,
     baseAmountMinor: minor,
     discountAmountMinor: minor,
     payableAmountMinor: minor.positive(),
     buyerDiscountApplicable: z.boolean(),
-    buyerDiscountReason: z.string().max(200).nullable(),
+    buyerDiscountReason: text.max(200).nullable(),
   }),
 });
 export type ReferralSnapshotV1 = z.infer<typeof snapshotFields>;
@@ -209,13 +197,6 @@ function matchesPricing(value: { orderAmountMinor: number; currency: string; ref
   return value.orderAmountMinor === pricing.payableAmountMinor && value.currency === pricing.currency;
 }
 
-// UTC only. Date.parse would silently discard fractional digits beyond milliseconds.
-function acceptedBy(acceptedAt: string, timestamp: string) {
-  const accepted = acceptedAt.replace(/\D/g, "");
-  const paid = timestamp.replace(/\D/g, "");
-  return accepted.padEnd(paid.length, "0") <= paid.padEnd(accepted.length, "0");
-}
-
 export const minorPurchaseRequestSchema = z.strictObject({
   ...scope,
   timestamp: z.iso.datetime(),
@@ -223,14 +204,14 @@ export const minorPurchaseRequestSchema = z.strictObject({
     ...order,
     userId: id,
     customer: z.strictObject({
-      name: z.string().trim().min(1).max(200),
+      name: text.trim().min(1).max(200),
       email: z.email().max(320),
     }),
   }),
 }).refine(({ productId, programId, timestamp, payload }) => {
   const { attribution, acceptedAt } = payload.referralSnapshot;
   return attribution.productId === productId && attribution.programId === programId &&
-    matchesPricing(payload) && acceptedBy(acceptedAt, timestamp);
+    matchesPricing(payload) && utcNotAfter(acceptedAt, timestamp);
 }, "Purchase scope, amount or time differs from frozen terms");
 export type FrozenPurchase = z.infer<typeof minorPurchaseRequestSchema>;
 

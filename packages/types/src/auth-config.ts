@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseUrl } from "./http-url";
 
 /**
  * An HTTP(S) origin: a scheme, a host, and a port, with no path or trailing
@@ -7,8 +8,7 @@ import { z } from "zod";
  * use it.
  */
 export const originSchema = z.url({ protocol: /^https?$/ }).refine(
-  // The URL check reports a value that is not a URL.
-  (value) => !URL.canParse(value) || new URL(value).origin === value,
+  (value) => parseUrl(value)?.origin === value,
   "Expected an origin, such as https://app.example.com, with no path or trailing slash",
 );
 
@@ -51,6 +51,9 @@ export function safeProfileImage(value: unknown): string | undefined {
   }
 }
 
+/** Unlike Zod's permissive defaults, operator flags only accept these two literals. */
+export const envFlag = z.stringbool({ truthy: ["true"], falsy: ["false"], case: "sensitive" });
+
 /** Both SPAs expose only the login methods enabled by their operator. */
 export function signInMethodsFromEnv(env: {
   VITE_ENABLE_PASSWORD_AUTH?: string;
@@ -71,7 +74,7 @@ export function signInMethodsFromEnv(env: {
 /** `true` or `false`. An empty or missing value gives the fallback. */
 function flag(name: string, value: string | undefined, fallback: boolean) {
   if (!value) return fallback;
-  if (value !== "true" && value !== "false")
-    throw new Error(`${name} must be true or false`);
-  return value === "true";
+  const flag = envFlag.safeParse(value);
+  if (!flag.success) throw new Error(`${name} must be true or false`);
+  return flag.data;
 }

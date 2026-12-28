@@ -1,9 +1,8 @@
-import { minorUnitsSchema, referralIdentifierSchema, referralInstantSchema, resourceTypes } from "@refref/types";
+import { minorUnitsSchema, referralInstantSchema, resourceTypes } from "@refref/types";
 import { z } from "zod";
 import { partnerCurrencySchema } from "./checkout";
+import { operationId as id } from "./text";
 
-// Offer and provider IDs are opaque, not frozen's ASCII-only identifiers.
-const id = referralIdentifierSchema.max(200).refine((value) => !value.includes("\0"));
 const fields = {
   productId: id,
   programId: id,

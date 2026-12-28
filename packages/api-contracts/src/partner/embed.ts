@@ -1,11 +1,9 @@
 import { referralIdentifierSchema } from "@refref/types";
 import { z } from "zod";
+import { validText } from "./text";
 
 export { legacyWidgetConfigSchema, type LegacyWidgetConfig } from "@refref/types";
 
-// Compare opaque identifiers as signed. Neither PostgreSQL NUL nor an unpaired
-// surrogate can round-trip through the database as the same identifier.
-const validText = (value: string) => !/[\u0000\uD800-\uDFFF]/u.test(value);
 const id = referralIdentifierSchema.refine(validText);
 const claims = z.strictObject({
   productId: id,

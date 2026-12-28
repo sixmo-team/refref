@@ -2,6 +2,7 @@
  * The callback page of the auth app, shared by the auth app, which builds
  * the callback URL of each sign-in method, and core.
  */
+import { parseUrl } from "./http-url";
 
 // base64url without padding. A verify route can decode its callback URL one
 // more time than a URL parser does, which breaks a percent-encoded `redirectTo` at its first "&" or "#". A base64url
@@ -55,24 +56,28 @@ export function callbackRedirectTo(
 
 export type ReturnOrigins = { appURL: string; trustedOrigins: readonly string[] };
 
-function destination(value: unknown, authOrigin: string): URL | undefined {
+function destination(value: unknown, authOrigin: string) {
   if (typeof value !== "string" || !value || value.length > 8192 || value !== value.trim() ||
       /%(?:2e|2f|5c|25)/i.test(value.split(/[?#]/, 1)[0] ?? "") ||
       /[\\\p{Cc}]/u.test(value) || /^(?:https?:\/\/[^/?#]*@|\/\/)/i.test(value)) return;
   if (!value.startsWith("/") && !/^https?:\/\/[^/]/i.test(value)) return;
-  const url = URL.parse(value, authOrigin);
+  const url = parseUrl(value, authOrigin);
   if (!url || url.username || url.password || /\/\//.test(url.pathname + url.search + url.hash)) return;
   try {
     if (/[\\\p{Cc}]/u.test(decodeURIComponent(value))) return;
   } catch { return; }
-  if (new Set(url.searchParams.keys()).size !== url.searchParams.size) return;
-  return url;
+  const keys = new Set<string>();
+  for (const key of url.searchParams.keys()) {
+    if (keys.has(key)) return;
+    keys.add(key);
+  }
+  return { url, size: keys.size };
 }
 
 /** Only Console pages may be opened from the OAuth callback, never Auth itself. */
 export function consoleDestination(value: unknown, config: ReturnOrigins, authOrigin: string): string | undefined {
-  const url = destination(value, authOrigin);
-  return url && trustedPage(url, value, config, authOrigin);
+  const target = destination(value, authOrigin);
+  return target && trustedPage(target.url, value, config, authOrigin);
 }
 
 function trustedPage(url: URL, value: unknown, config: ReturnOrigins, authOrigin: string) {
@@ -91,23 +96,24 @@ function trustedPage(url: URL, value: unknown, config: ReturnOrigins, authOrigin
 
 /** Relative Auth callbacks are resolved only against the configured Auth app. */
 export function checkedCallback(value: unknown, config: ReturnOrigins, authOrigin: string): string | undefined {
-  const url = destination(value, authOrigin);
-  if (!url) return;
+  const target = destination(value, authOrigin);
+  if (!target) return;
+  const { url, size } = target;
   if (url.origin !== authOrigin) return trustedPage(url, value, config, authOrigin);
   if (typeof value !== "string" || value.includes("#") ||
       value.split("?", 1)[0] !== (value.startsWith("/") ? url.pathname : url.origin + url.pathname)) return;
   if (url.pathname === "/callback") {
-    if (!url.searchParams.size) return url.href;
+    if (!size) return url.href;
     const encoded = url.searchParams.get("redirectTo");
-    if (url.searchParams.size !== 1 || !encoded) return;
+    if (size !== 1 || !encoded) return;
     const next = callbackRedirectTo(encoded);
     if (!next || toBase64Url(next) !== encoded || !consoleDestination(next, config, authOrigin)) return;
     return url.href;
   }
   if (!/^\/accept-invitation\/[\w-]{1,200}$/.test(url.pathname)) return;
-  if (!url.searchParams.size) return url.href;
+  if (!size) return url.href;
   const email = url.searchParams.get("email");
-  if (url.searchParams.size === 1 && email && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email))
+  if (size === 1 && email && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email))
     return url.origin + url.pathname;
 }
 
@@ -119,11 +125,12 @@ export function resetReturn(value: unknown, config: ReturnOrigins, authOrigin: s
 }
 
 export function checkedResetReturn(value: unknown, config: ReturnOrigins, authOrigin: string): string | undefined {
-  const url = destination(value, authOrigin);
-  if (typeof value !== "string" || !url || value.includes("#") ||
+  const target = destination(value, authOrigin);
+  if (typeof value !== "string" || !target || value.includes("#") ||
       value.split("?", 1)[0] !== `${authOrigin}/reset-password`) return;
-  if (!url.searchParams.size) return url.href;
+  const { url, size } = target;
+  if (!size) return url.href;
   const next = url.searchParams.get("redirectTo");
-  if (url.searchParams.size !== 1 || !checkedCallback(next, config, authOrigin)) return;
+  if (size !== 1 || !checkedCallback(next, config, authOrigin)) return;
   return resetReturn(next, config, authOrigin);
 }

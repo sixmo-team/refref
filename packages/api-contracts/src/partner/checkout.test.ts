@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { programOfferSchema } from "../v1/program-offer";
+import { adjustmentRequestSchema } from "./adjustment";
+import { partnerOfferContracts } from "./offer";
 import {
   classicPurchaseSchema,
   classicSignupSchema,
@@ -88,11 +90,31 @@ describe("classicWireIsNotV2", () => {
       expect(classicSignupSchema.safeParse({ ...classic, payload: { userId, ...extra } }).success).toBe(false);
     }
     expect(classicPurchaseSchema.safeParse(purchase).success).toBe(false);
-    for (const change of [{ userId: "" }, { orderId: "" }, { orderId: "x".repeat(201) }, { orderAmount: 0 }, { orderAmount: -1 }, { orderAmount: "0.01" }, { currency: 1 }])
+    for (const change of [{ userId: "" }, { userId: " " }, { orderId: "" }, { orderId: "\t" }, { orderId: "x".repeat(201) },
+      { orderAmount: 0 }, { orderAmount: -1 }, { orderAmount: "0.01" }, { currency: 1 }])
       expect(classicPurchaseSchema.safeParse({ ...classic, payload: { ...major, ...change } }).success).toBe(false);
     for (const change of [{ productId: "" }, { programId: "" }, { timestamp: "2026-02-30T00:00:00Z" }])
       expect(classicPurchaseSchema.safeParse({ ...classic, ...change }).success).toBe(false);
   });
+});
+
+it("rejects text that would corrupt a customer or change a stored order, invoice or refund key", () => {
+  const bind = { ...scope, customerExternalId: "tenant", reservationId: "hold", currency: "RUB",
+    periodStart: timestamp, periodEnd: "2026-02-03T00:00:00Z", agreedMinor: "50" };
+  const refund = { ...scope, customerExternalId: "tenant", orderId: "invoice", resourceType: "invoice",
+    kind: "refund", amountMinor: "50", currency: "RUB", occurredAt: timestamp, evidenceId: "receipt" };
+  for (const value of ["bad\0key", "bad\uD800key", "bad\uDC00key", "𠮷-東京"]) {
+    const valid = value === "𠮷-東京";
+    expect(classicSignupSchema.safeParse({ productId: "shop", timestamp, programId: value,
+      payload: { userId: "buyer" } }).success).toBe(valid);
+    expect(classicPurchaseSchema.safeParse({ productId: "shop", timestamp,
+      payload: { userId: "buyer", orderId: value, orderAmount: 1 } }).success).toBe(valid);
+    expect(minorPurchaseRequestSchema.safeParse({ ...purchase, payload: { ...payload,
+      customer: { ...payload.customer, name: value } } }).success).toBe(valid);
+    expect(referralSnapshotV1Schema.safeParse({ ...snapshot, pricing: { ...pricing, priceVersion: value } }).success).toBe(valid);
+    expect(partnerOfferContracts.bind.request.safeParse({ ...bind, invoiceId: value }).success).toBe(valid);
+    expect(adjustmentRequestSchema.safeParse({ ...refund, externalOperationId: value }).success).toBe(valid);
+  }
 });
 
 it("keeps modern offers on digit strings or bps rather than frozen numeric cash", () => {

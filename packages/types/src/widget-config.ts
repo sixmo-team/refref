@@ -143,22 +143,32 @@ export const widgetConfigPatchSchema = widgetConfigSchema
     theme: widgetThemeSchema.partial(),
     launcher: widgetLauncherSchema.partial(),
     share: widgetShareSchema.partial(),
+    // A default belongs to a complete legacy config, not an unrelated edit.
+    showRefereeNames: z.boolean(),
   })
   .partial();
 export type WidgetConfigPatch = z.infer<typeof widgetConfigPatchSchema>;
+
+// JS callers can pass explicit undefined where JSON would omit the key.
+function overlay<T extends object>(base: T, patch?: Partial<T>): T {
+  const result = { ...base };
+  for (const key in patch) {
+    if (Object.hasOwn(patch, key) && patch[key] !== undefined) result[key] = patch[key];
+  }
+  return result;
+}
 
 /** A config with a patch: the nested settings merge one level deep. */
 export function mergeWidgetConfig(
   base: WidgetConfigType,
   patch: WidgetConfigPatch,
 ): WidgetConfigType {
-  return {
-    ...base,
-    ...patch,
-    theme: { ...base.theme, ...patch.theme },
-    launcher: { ...base.launcher, ...patch.launcher },
-    share: { ...base.share, ...patch.share },
-  };
+  const { theme, launcher, share, ...fields } = patch;
+  const config = overlay(base, fields);
+  config.theme = overlay(base.theme, theme);
+  config.launcher = overlay(base.launcher, launcher);
+  config.share = overlay(base.share, share);
+  return config;
 }
 
 /**

@@ -60,7 +60,7 @@ describe("allowedDestination", () => {
 
   it("ignores an origin that is not HTTP(S)", () => {
     expect(
-      allowedDestination("https://acme.com/", ["javascript:x", "bad"]),
+      allowedDestination("https://acme.com/", ["javascript:x", "bad", "blob:https://acme.com/id"]),
     ).toBeNull();
   });
 });

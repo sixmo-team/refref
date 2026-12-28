@@ -7,6 +7,8 @@ import { participantContracts, participant } from "../apps/v1/participants";
 import { reward } from "../apps/v1/rewards";
 
 const filter = text.trim().min(1).max(500).regex(/^[^\0]+$/).optional();
+// ISO 8601 has a year zero; PostgreSQL calendar dates do not.
+const calendarDay = z.iso.date().refine(value => !value.startsWith("0000-")).optional();
 const direction = z.enum(["asc", "desc"]);
 const page = z.int().positive().max(2_147_483_647);
 const pageSize = z.int().min(1).max(100);
@@ -23,7 +25,7 @@ const activity = z.object({
   source: nullableText, profile: z.enum(["direct", "partner", "unknown"]),
   outcome: z.enum(["pending", "processed", "failed", "unknown"]), occurredAt: date.nullable(),
   schemaVersion: z.int().nullable(), orderId: nullableText, orderAmount: nullableText,
-  orderAmountMinor: minor.nullable(), currency: nullableText,
+  orderAmountMinor: minor.nullable(), currency: nullableText, codeValue: nullableText.optional(),
 });
 const commission = z.object({
   ...projectRecord, ...person, participantId: id, programId: id, programName: text,
@@ -37,7 +39,7 @@ const definition = { definitionId: id, eventName: text, eventType: text, status:
 export const directoryContracts = {
   "customers.directory": {
     request: z.strictObject({ ...jsonPage, sort: z.enum(["name", "email", "externalId", "createdAt"]),
-      name: filter, email: filter, externalId: filter, kind: participant.shape.kind.optional(), createdAt: z.iso.date().optional() }),
+      name: filter, email: filter, externalId: filter, kind: participant.shape.kind.optional(), createdAt: calendarDay }),
     response: rows(participantContracts["participants.getAll"].response.element),
   },
   "events.directory": {
@@ -68,17 +70,23 @@ export const directoryContracts = {
       group: z.enum(["exact", "noCurrency"]).optional() }),
     response: rows(commission),
   },
-  "partner.reward": { request: byId, response: commission },
+  "partner.reward": {
+    request: byId,
+    response: commission.extend({ metadata: z.object({
+      couponCode: text.min(1), validUntil: z.iso.date().or(z.iso.datetime({ offset: true })).optional(),
+      minPurchaseAmount: z.number().optional(),
+    }).optional() }),
+  },
   "partner.customer": {
     request: byId,
     response: z.object({ referralCount: count, eventsCount: count,
-      recentReferrals: z.array(z.object({ id, name: nullableText, createdAt: date, programId: nullableText })),
+      recentReferrals: z.array(z.object({ id, name: nullableText, email: nullableText, externalId: text, createdAt: date, programId: nullableText })),
       codes: z.array(z.object({ codeId: id, programId: id, code: text, isActive: z.boolean() })),
       links: z.array(z.object({ codeId: id, productSlug: text, slug: text })) }),
   },
   "partner.performance": {
     request: z.strictObject({ programId: id.optional(), days: decimal(z.int().min(1).max(365)).optional(),
-      startDate: z.iso.date().optional(), endDate: z.iso.date().optional() }),
+      startDate: calendarDay, endDate: calendarDay }),
     response: z.object({ participants: count, referrals: count, participantTrend: z.number(), referralTrend: z.number(),
       series: z.array(z.object({ date: z.iso.date(), referrals: count })),
       top: z.array(z.object({ id, name: nullableText, email: nullableText, referralCount: count })) }),
