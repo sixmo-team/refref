@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 
 const validId = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const validMembers = members => Array.isArray(members) && members.every(validId) && new Set(members).size === members.length;
@@ -24,11 +23,11 @@ export function checkedBillingBridge(network, id, members) {
   return network.Name;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   try {
     const [id, ...members] = process.argv.slice(2);
     const socket = process.env.REFREF_DB_TEST_SOCKET;
-    if (!/^[a-f0-9]{64}$/.test(id ?? "") || process.env.REFREF_DB_TEST_VM !== "isolated" ||
+    if (!validId(id) || process.env.REFREF_DB_TEST_VM !== "isolated" ||
         !/^\/run\/refref-test\/[a-z0-9-]+\.sock$/.test(socket ?? "")) throw new Error("Not an isolated engine");
     const [network] = JSON.parse(execFileSync("/usr/bin/docker", ["network", "inspect", id], {
       env: { DOCKER_HOST: `unix://${socket}`, HOME: "/nonexistent", PATH: "/usr/bin:/bin" },

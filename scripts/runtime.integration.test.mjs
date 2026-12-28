@@ -95,8 +95,7 @@ test("operatorCli: singleProcessAndBootstrap keeps one owner and the durable vol
       first ??= fingerprint(owner);
       assert.equal(cli("bootstrap").verifiedOwner, true);
       assert.equal(first, fingerprint(owner));
-      const result = run("/admission/tools/pnpm", ["dev:local", "status"]);
-      assert.equal(JSON.parse(result).version, release.report);
+      assert.equal(cli("status").version, release.report);
       assert.ok(cli("logs").length <= 100);
       if (i === 0) {
         const active = `${local}/active.json`;

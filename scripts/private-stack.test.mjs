@@ -275,6 +275,13 @@ test("operatorCli: only an isolated bounded builder may write a candidate, never
   assert.ok(featureBuild.includes("build-arg:VITE_REFREF_LOCAL_DIAGNOSTICS=true"));
   assert.ok(featureBuild.includes("build-arg:VITE_CONSOLE_INVITE_ENABLED=true"));
   assert.ok(!featureBuild.some(arg => arg.includes("server-only")));
+  const community = communityURL => buildOptions({ ...builder, communityURL }, installation, report, "gateway", "/tmp/operator");
+  assert.ok(!args.some(arg => arg.startsWith("build-arg:VITE_COMMUNITY_URL=")));
+  const address = "https://community.example.test/groups/referrals";
+  assert.ok(community(address).includes(`build-arg:VITE_COMMUNITY_URL=${address}`));
+  for (const invalid of ["http://community.example.test", "https://operator@community.example.test",
+    `${address}?token=private`, `${address}#fragment`, `${address}/../other`, "https://community.example.test:0"])
+    assert.throws(() => community(invalid));
   assert.ok(args.includes("attest:provenance=mode=max"));
   assert.ok(args.includes(`build-arg:VERIFIER_SHA256=${builder.verifier}`));
   assert.ok(args.includes("type=oci,dest=/tmp/operator/gateway.oci.tar"));

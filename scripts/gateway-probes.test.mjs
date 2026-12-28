@@ -21,6 +21,7 @@ const root = resolve(import.meta.dirname, "..");
 const read = file => readFileSync(join(root, file), "utf8");
 const address = "127.0.0.1";
 const origin = name => `https://${name}.refref.test:4310`;
+const siteName = "docs.".repeat(47) + "manual"; // 253 bytes with the .refref.test suffix.
 const origins = Object.fromEntries(["auth", "app", "api", "refer", "partner", "core", "assets"].map(name => [name, origin(name)]));
 const classic = { api: origin("classic-api"), refer: origin("classic-refer"), assets: origin("classic-assets") };
 
@@ -28,9 +29,9 @@ async function gateway(dir) {
   const prefix = process.env.REFREF_NGINX_ROOT ?? "/";
   const ca = join(dir, "tls.crt");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=refref.test",
-    "-addext", "subjectAltName=DNS:*.refref.test", "-keyout", join(dir, "tls.key"), "-out", ca], { stdio: "ignore" });
+    "-addext", `subjectAltName=DNS:*.refref.test,DNS:${siteName}.refref.test`, "-keyout", join(dir, "tls.key"), "-out", ca], { stdio: "ignore" });
   const html = { auth: read("apps/auth/dist/index.html"), app: read("apps/webapp/dist/index.html") };
-  writeFileSync(join(dir, "private-hosts.conf"), gatewayHosts({ origins, classic }, html));
+  writeFileSync(join(dir, "private-hosts.conf"), gatewayHosts({ origins: { ...origins, site: origin(siteName) }, classic }, html));
   // Substitute only the private mount paths and private DNS entries. Leave
   // the production routing, checks, rewrites and header policy intact.
   writeFileSync(join(dir, "billing.conf"), read("infra/nginx-billing.conf").replace("listen refref-gateway:", "listen 127.0.0.3:"));
@@ -178,6 +179,7 @@ for (const partner of [false, true]) test(`issued ingest42 on ${partner ? "B/F" 
       });
       if (partner) await t.test("apiProfiles: compare served YAML to every rendered endpoint, access rule and body", child => servedDocs(child, get));
       await billingOnly();
+      assert.equal((await get(siteName, "/healthz")).status, 200);
       await readiness(get, true);
       pg.stop();
       try { await readiness(get, false); } finally { pg.start(); }

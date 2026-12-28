@@ -118,7 +118,7 @@ When signup is enabled, verify an account using the configured mail receiver. Do
 
 ### Private operator commands
 
-Use `node scripts/dev.mjs <command>` (or `pnpm dev:local <command>` after admission) in the signed export on the private worker, never on a production engine. `init` creates the installation ID and the original credentials in `../.local`. Supply `tls.crt` and `tls.key` there as separate 0600 files, covering all approved hostnames. The worker UID is 1000, matching the private runtime. Use a private parent directory per installation.
+Use `node scripts/dev.mjs <command>` in the signed export on the private worker, never on a production engine. Use `pnpm dev:local <command>` only in a prepared working copy: pnpm can try to install dependencies before running the command, even for `status`. `init` creates the installation ID and the original credentials in `../.local`. Supply `tls.crt` and `tls.key` there as separate 0600 files, covering all approved hostnames. The worker UID is 1000, matching the private runtime. Use a private parent directory per installation.
 
 - `build` writes a candidate OCI set under `../.local`. It does not publish, tag, approve or activate images. Supply the set for independent provenance, SBOM, advisory and content review; load only approved manifests on the dedicated engine.
 - `up` selects the complete reviewed set and starts the database, migrator, backend, assets and then the loopback gateway. A running set cannot be replaced in place. `bootstrap` creates or verifies the single initial owner; use the protected credentials file, never logs. `status` shows the report version and service states. `logs` returns at most 100 records of timestamps, severity, method and HTTP status, never raw messages.

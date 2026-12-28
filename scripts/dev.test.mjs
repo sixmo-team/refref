@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   readdirSync,
@@ -297,3 +298,14 @@ test(
     }
   },
 );
+
+test("operatorCli: usage is available without a worker, a prepared workspace or credentials", () => {
+  const usage = (...args) => execFileSync(process.execPath, [join(import.meta.dirname, "dev.mjs"), ...args],
+    { env: {}, encoding: "utf8" });
+  const commands = usage();
+  assert.equal(usage("help"), commands);
+  assert.match(commands, /audit \[--prod\]/);
+  assert.match(commands, /run <command\.\.\.>/);
+  assert.match(commands, /bootstrap/);
+  assert.doesNotMatch(commands, /--update/);
+});

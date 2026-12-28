@@ -1,5 +1,5 @@
-import { privateDirectory, secret } from "./dev.mjs";
-import { createHash, X509Certificate, createPrivateKey, randomUUID } from "node:crypto";
+import { privateDirectory, secret, trusted } from "./dev.mjs";
+import { hash, X509Certificate, createPrivateKey, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
@@ -18,16 +18,9 @@ const base = "/run/refref-private";
 const source = resolve(import.meta.dirname, "..");
 const docker = "/usr/bin/docker";
 const id = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const hash = data => createHash("sha256").update(data).digest("hex");
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 function requirePrivate(ok) {
   if (!ok) throw new Error("Private worker or installation mismatch");
-}
-function trusted(path, kind = "isFile") {
-  const stat = lstatSync(path);
-  requirePrivate(stat[kind]() && stat.uid === 0 && !(stat.mode & (kind === "isSocket" ? 0o002 : 0o022)) &&
-    realpathSync(path) === path);
-  return path;
 }
 const approved = path => JSON.parse(readFileSync(trusted(path), "utf8"));
 function original(path, maximum = 512) {
@@ -35,14 +28,15 @@ function original(path, maximum = 512) {
 }
 // File-backed Compose secrets keep the host uid and mode. Never loosen the
 // originals, or bind an installation directory (including its siblings).
+function stage(path, bytes, mode) {
+  writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
+  chmodSync(path, mode);
+}
+
 export function stageSecrets(dir) {
   const database = privateDirectory(join(dir, "mounts"));
   const runtime = privateDirectory(join(database, "runtime"));
   privateDirectory(join(dir, "owner"));
-  function stage(path, bytes, mode) {
-    writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
-    chmodSync(path, mode);
-  }
   for (const role of ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_owner"]) {
     const bytes = original(join(dir, role === "refref_owner" ? "credentials.txt" : role));
     requirePrivate((role === "refref_owner" ? /^EMAIL=dev-[a-f0-9-]{36}@refref\.invalid\nPASSWORD=[a-f0-9]{64}\n$/
@@ -68,20 +62,18 @@ export function stageMail(dir, installation, approvedDestination, active) {
     privateDirectory(join(dir, "mounts/runtime"));
     writeFileSync(mount, bytes, { flag: "wx", mode: 0o400 });
   }
-  return hash(bytes);
+  return hash("sha256", bytes);
 }
 
 function stageTLS(dir, hosts) {
   const cert = original(join(dir, "tls.crt"), 65536), key = original(join(dir, "tls.key"), 16384);
   const leaf = new X509Certificate(cert);
-  requirePrivate(leaf.checkPrivateKey(createPrivateKey(key)) && Date.parse(leaf.validFrom) <= Date.now() &&
-    Date.parse(leaf.validTo) > Date.now() && hosts.every(url => leaf.checkHost(new URL(url).hostname)));
+  requirePrivate(leaf.checkPrivateKey(createPrivateKey(key)) && leaf.validFromDate <= Date.now() &&
+    leaf.validToDate > Date.now() && hosts.every(url => leaf.checkHost(new URL(url).hostname)));
   const tls = privateDirectory(join(dir, "mounts/gateway"));
-  for (const [name, bytes] of [["tls.key", key], ["tls.crt", cert]]) {
-    const path = join(tls, name);
-    writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
-    chmodSync(path, 0o444); // nginx uid 101; only this file, under two 0700 directories.
-  }
+  // nginx uid 101 sees only the mounted files, under two 0700 directories.
+  stage(join(tls, "tls.key"), key, 0o444);
+  stage(join(tls, "tls.crt"), cert, 0o444);
 }
 
 function profile(input = {}) {
@@ -107,7 +99,7 @@ function profile(input = {}) {
 export function verifiedSet(bytes, installation, release) {
   const { images } = release;
   const postgres = JSON.parse(bytes).images.postgres;
-  requirePrivate(id.test(installation) && release.installation === installation && release.report === hash(bytes) &&
+  requirePrivate(id.test(installation) && release.installation === installation && release.report === hash("sha256", bytes) &&
     release.provenance === true && release.sbom === true && release.reviewed === true && digest(postgres) &&
     images && Object.keys(images).length === targets.length && targets.every(key => digest(images[key])) &&
     new Set([postgres, ...Object.values(images)]).size === targets.length + 1);
@@ -117,7 +109,7 @@ export function verifiedSet(bytes, installation, release) {
 export function buildOptions(worker, installation, report, target, out) {
   const { node, nginx } = JSON.parse(report).images;
   requirePrivate(targets.includes(target) && worker.installation === installation && id.test(installation) &&
-    worker.report === hash(report) && [node, nginx, worker.verifier, worker.builder].every(digest) &&
+    worker.report === hash("sha256", report) && [node, nginx, worker.verifier, worker.builder].every(digest) &&
     worker.memory === 2 ** 31 && worker.swap === 0 && worker.cpus === 1 && worker.pids === 384 &&
     worker.parallelism === 1 && worker.privileged === false && worker.exclusive === true &&
     worker.logBytes === (10 << 20) && worker.logFiles === 3 && Number.isSafeInteger(worker.freeBytes) &&
@@ -129,6 +121,13 @@ export function buildOptions(worker, installation, report, target, out) {
     VITE_REFREF_SIGNUP_FIXTURE: String(signup), VITE_DISABLE_SIGN_UP: String(!signup),
     VITE_REFREF_SOURCE_OFFER: String(worker.sourceOffer === true),
     VITE_REFREF_LOCAL_DIAGNOSTICS: String(worker.diagnostics === true), VITE_CONSOLE_INVITE_ENABLED: String(worker.consoleInvite === true) };
+  const { communityURL } = worker;
+  if (communityURL !== undefined) {
+    const url = typeof communityURL === "string" && URL.parse(communityURL);
+    requirePrivate(url && url.protocol === "https:" && !url.username && !url.password && url.port !== "0" &&
+      !url.search && !url.hash && (communityURL === url.origin || communityURL === url.href));
+    params.VITE_COMMUNITY_URL = communityURL;
+  }
   return ["--addr", `unix://${base}/${installation}/buildkit.sock`, "build", "--frontend", "dockerfile.v0",
     "--local", `context=${source}`, "--local", `dockerfile=${source}`, "--local", "admission=/admission",
     "--opt", "context:admission=local:admission", "--opt", "force-network-mode=none", "--opt", `target=${target}`,
@@ -148,7 +147,7 @@ export function composeOptions(dir, installation, pins, origins, release = {}, m
       release.installation === installation && isDeepStrictEqual(origins, release.origins) &&
       targets.every(key => pins[key] === release.images?.[key]) &&
       release.network && !Object.hasOwn(release.network, "manifestSha256"));
-    network = { ...release.network, manifestSha256: hash(manifest) };
+    network = { ...release.network, manifestSha256: hash("sha256", manifest) };
     privateScope(installation, release.lease, Boolean(origins?.classic), mailDestination, network);
   }
   const { diagnostics = false, consoleInvite, payoutNamespace, source: offer } = release;
@@ -233,14 +232,14 @@ export function safeLog(data) {
 // or tag it on the machine running the checkout, or switch the running set.
 async function build(dir, worker, report, installation, invoke, fence) {
   const destination = mkdtempSync(join(dir, "candidate-"));
-  const images = {};
   try {
+    const summary = { installation, report: hash("sha256", report), images: {} };
     const client = trusted("/opt/refref/bin/buildctl");
     trusted(join(worker, "buildkit.sock"), "isSocket");
     for (const target of targets) {
       const limits = approved(join(worker, "builder.json"));
-      requirePrivate(limits.installation === installation && limits.report === hash(report));
-      requirePrivate(hash(readFileSync(client)) === limits.client);
+      requirePrivate(limits.installation === installation && limits.report === summary.report);
+      requirePrivate(hash("sha256", readFileSync(client)) === limits.client);
       const args = buildOptions(limits, installation, report, target, destination);
       await fence(limits);
       await invoke(client, args, { PATH: "/opt/refref/bin:/usr/bin:/bin", HOME: "/nonexistent" });
@@ -248,10 +247,9 @@ async function build(dir, worker, report, installation, invoke, fence) {
       const pin = info["containerimage.digest"];
       requirePrivate(typeof pin === "string" && /^sha256:[0-9a-f]{64}$/.test(pin) &&
         lstatSync(join(destination, `${target}.oci.tar`)).size > 0);
-      images[target] = pin.slice(7);
+      summary.images[target] = pin.slice(7);
       await fence(limits);
     }
-    const summary = { installation, report: hash(report), images };
     writeFileSync(join(destination, "candidate.json"), JSON.stringify(summary),
       { mode: 0o600, flag: "wx", flush: true });
     return { candidate: destination, ...summary };
@@ -346,8 +344,8 @@ export async function privateCommand(command, dir, invoke) {
       requirePrivate(previous === version && healthy(current.services));
       return current;
     }
-    const required = new Set([`postgres:16-alpine@sha256:${images.postgres}`,
-      ...targets.map(key => `local/refref-${key}@sha256:${images[key]}`)]);
+    const required = [`postgres:16-alpine@sha256:${images.postgres}`,
+      ...targets.map(key => `local/refref-${key}@sha256:${images[key]}`)];
     for (const ref of required) {
       const names = JSON.parse(execFileSync(docker, ["image", "inspect", ref, "--format", "{{json .RepoDigests}}"],
         { env, timeout: 10_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
@@ -360,13 +358,10 @@ export async function privateCommand(command, dir, invoke) {
       const archive = trusted(join(worker, "source.tar"));
       requirePrivate(lstatSync(archive).size <= 512 * 1024 * 1024);
       const bytes = readFileSync(archive);
-      requirePrivate(hash(bytes) === release.source.sha256);
+      requirePrivate(hash("sha256", bytes) === release.source.sha256);
       const page = `<!doctype html><html lang="en"><title>Corresponding Source</title><a href="${release.source.path}">Download Corresponding Source</a></html>`;
-      for (const [file, content] of [["source.html", page], ["source.tar", bytes]]) {
-        const path = join(mounts, file);
-        writeFileSync(path, content, { flag: "wx", mode: 0o600 });
-        chmodSync(path, 0o444);
-      }
+      stage(join(mounts, "source.html"), page, 0o444);
+      stage(join(mounts, "source.tar"), bytes, 0o444);
     }
     await compose("config", "--quiet");
     const start = (...services) => compose("up", "--no-build", "--pull", "never", "-d", "--no-deps",

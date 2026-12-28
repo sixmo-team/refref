@@ -394,6 +394,7 @@ async function exercise(relay, htmlPart, publishFixture) {
       throw new Error(`Team or key journey failed: ${location ?? "unknown"}`);
     }
     await verifyPortal(pg, stand, browser, page, workspace, user, publishFixture);
+    await verifyCoupon(pg, stand, page, workspace, user);
     await verifyStore(pg, browser, watch);
     // Three more real registrations from the same IP, without resetting the limiter.
     await pause(10_100);
@@ -484,7 +485,46 @@ async function verifyPortal(pg, stand, browser, owner, workspace, actor, publish
   } finally { await client.close(); }
 }
 
+async function verifyCoupon(pg, stand, page, workspace, user) {
+  const { coreRequest } = await import("../apps/e2e/sanity/fixtures/journey.ts");
+  const projects = `/apps/v1/workspaces/${workspace}/projects`;
+  const { id: projectId } = await coreRequest(page, stand, projects, { name: "Coupons", url: origins.app });
+  const participantId = randomUUID();
+  await pg.provision(async sql => {
+    const { drizzle } = require("drizzle-orm/postgres-js");
+    const { schema, partnerSchema } = await import("../packages/coredb/dist/index.js");
+    const db = drizzle(sql);
+    await db.insert(partnerSchema.projectPolicy).values({ projectId, ingress: "partner", customerKind: "individual" });
+    await db.insert(schema.participant).values({ id: participantId, projectId, kind: "individual", externalId: "recipient",
+      provenance: { principal: "system:seed", operation: "offline-coupon" } });
+  });
+  const partner = async (path, data) => {
+    const response = await page.request.fetch(`${origins.core}${projects}/${projectId}/partner/${path}`, {
+      method: data ? "POST" : "GET", data, headers: { origin: origins.app, "x-refref-user": user }, maxRedirects: 0,
+    });
+    try {
+      assert.equal(response.status(), 200, path);
+      return await response.json();
+    } finally { await response.dispose(); }
+  };
+  const { programId, revision } = await partner("programs", { name: "Welcome", templateId: "single-sided" });
+  await partner(`programs/${programId}/configure`, { revision,
+    signupDiscount: { type: "discount", amount: 10, unit: "percent", currency: "USD" } });
+  const { eventId } = await partner("events", { programId, participantId, eventType: "signup" });
+  const { rewardIds } = await partner(`activity/${eventId}`);
+  assert.equal(rewardIds.length, 1);
+  const { metadata } = await partner(`rewards/${rewardIds[0]}`);
+  assert.match(metadata.couponCode, /^REF-[A-Z0-9]{6}$/);
+  await page.goto(`${origins.app}/${workspace}/${projectId}/rewards?directory=partner`);
+  await page.getByRole("button", { name: rewardIds[0], exact: true }).click();
+  await page.getByText(metadata.couponCode, { exact: true }).waitFor();
+  await page.getByText(/Minimum purchase: 50/).waitFor();
+  await page.getByRole("button", { name: "Close detail" }).click();
+  await page.getByText(metadata.couponCode, { exact: true }).waitFor({ state: "hidden" });
+}
+
 async function verifyDirectory(context, workspace, projectId) {
+  const { expect } = createRequire(join(root, "apps/api/package.json"))("playwright/test");
   const page = await context.newPage();
   try {
     await page.setViewportSize({ width: 375, height: 812 });
@@ -527,11 +567,12 @@ async function verifyDirectory(context, workspace, projectId) {
       await sort.selectOption(other);
       await page.waitForURL(url => url.searchParams.get("order") === other);
       await page.reload();
-      assert.equal(await sort.inputValue(), other);
+      await expect(sort).toHaveValue(other);
       await page.getByRole("button", { name: "Reset sort" }).click();
       await page.waitForURL(url => !url.searchParams.has("order"));
+      await expect(sort).toHaveValue(before);
       await page.goBack();
-      await page.waitForFunction(value => document.querySelector('[aria-label="Sort by"]')?.value === value, other);
+      await expect(sort).toHaveValue(other);
       assert.ok(!page.url().includes("example.test"));
     }
   } finally { await page.close(); }

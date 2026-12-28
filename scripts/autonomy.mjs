@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
@@ -35,7 +35,6 @@ const cases = {
   merchantReplay: ["nginx", "backend"],
 };
 const counters = ["users", "projects", "events", "purchases", "rewards", "adjustments", "fulfillments"];
-const hash = data => createHash("sha256").update(data).digest("hex");
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const uuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -157,14 +156,14 @@ function admission() {
     "apps/core/src/mail.ts", "scripts/packed-sdks.mjs", "apps/e2e/sanity/tests/partner-design.spec.ts",
     "infra/egress-policy.json", "apps/e2e/sanity/tests/autonomy.spec.ts", "apps/e2e/sanity/tests/landing-context.spec.ts",
     "apps/e2e/sanity/tests/classic-embed.spec.ts", "apps/e2e/sanity/fixtures/account.ts", "apps/e2e/playwright.config.ts"]) {
-    requireProof(inputs[path] === hash(readFileSync(new URL(`../${path}`, import.meta.url))), "Unadmitted autonomy runner");
+    requireProof(inputs[path] === hash("sha256", readFileSync(new URL(`../${path}`, import.meta.url))), "Unadmitted autonomy runner");
   }
   const path = "/run/refref-isolation/autonomy.json";
   const file = lstatSync(path);
   requireProof(realpathSync(path) === path && file.isFile() && file.uid === 0 && !(file.mode & 0o022) && file.size <= 65536,
     "Missing independent fixture pins");
   const pins = JSON.parse(readFileSync(path, "utf8"));
-  requireProof(pins.tree === hash(JSON.stringify(Object.entries(inputs).sort())), "Autonomy tree not admitted");
+  requireProof(pins.tree === hash("sha256", JSON.stringify(Object.entries(inputs).sort())), "Autonomy tree not admitted");
   const dir = lstatSync(output);
   requireProof(realpathSync(output) === output && dir.isDirectory() && dir.uid === process.geteuid() &&
     (dir.mode & 0o7777) === 0o700, "Missing private artifact directory");
@@ -201,5 +200,5 @@ export async function journey(profile, name, exercise) {
   // A failed post-stop sensor/filter fence must leave no successful artifact.
   const bytes = JSON.stringify({ ...result, verdict: "passed" });
   writeFileSync(`${output}/${profile}-${name}.json`, bytes, { flag: "wx", mode: 0o600 });
-  return hash(bytes);
+  return hash("sha256", bytes);
 }

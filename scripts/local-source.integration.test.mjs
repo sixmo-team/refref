@@ -1,10 +1,10 @@
 import { register, session } from "./local-account.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { hash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
-  existsSync, globSync, lstatSync, mkdirSync, mkdtempSync,
+  accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync,
   readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -23,7 +23,6 @@ const pnpm = "/admission/tools/pnpm";
 const host = "127.0.0.1";
 const port = "55432";
 const secret = () => randomBytes(32).toString("hex");
-const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const filters = ["webapp", "auth-app", "api", "core", "refer", "assets"].map(name => `--filter=@refref/${name}`);
 const ports = [3000, 3001, 3002, 3004, 3005, 3006];
 const read = file => readFileSync(file, "utf8");
@@ -39,10 +38,7 @@ function commands(cwd, env, signal) {
       stdio: ["ignore", "ignore", diagnostic ? "pipe" : "ignore"] });
     let output = "";
     if (diagnostic) child.stderr.on("data", bytes => { if (output.length < 4096) output += bytes; });
-    const done = new Promise(resolve => {
-      child.once("error", () => resolve(null));
-      child.once("close", code => resolve(code));
-    });
+    const done = once(child, "close").then(([code]) => code, () => null);
     let stopping;
     function stop() {
       return stopping ??= Promise.all([terminateGroup(child), done]).finally(() => live.delete(stop));
@@ -243,6 +239,11 @@ async function ready(jobs, signal, check) {
   assert.fail("Local service did not reach the expected revision");
 }
 
+async function checkOpenApi(root) {
+  const served = await http(3001, "/openapi");
+  assert.ok(served.equals(readFileSync(join(root, "apps/api/openapi.yaml"))), "API served another OpenAPI revision");
+}
+
 async function services(root, jobs, signal) {
   await ready(jobs, signal, async () => {
     for (const port of ports) await http(port, [3001, 3002, 3004].includes(port) ? "/health" : port === 3005 ? "/widget.js" : "/");
@@ -250,7 +251,7 @@ async function services(root, jobs, signal) {
   });
   const active = listeners();
   for (const port of ports) loopbackListener(port, active);
-  assert.equal(digest(await http(3001, "/openapi")), digest(readFileSync(join(root, "apps/api/openapi.yaml"))));
+  await checkOpenApi(root);
 }
 
 async function portsReleased(run, signal) {
@@ -269,15 +270,15 @@ async function rebuild(root, run, jobs, signal) {
   const entries = [["widget", "widget", "widget/index.tsx"], ["attribution", "attribution-script", "index.ts"]];
   const prior = new Map();
   for (const [name, pkg, entry] of entries) {
-    prior.set(name, digest(await http(3005, `/${name}.js`)));
+    prior.set(name, hash("sha256", await http(3005, `/${name}.js`)));
     const path = join(root, `packages/${pkg}/src/${entry}`);
     writeFileSync(path, `${read(path)}\nperformance.mark("local-${randomUUID()}");\n`);
   }
   await run(pnpm, ["-F", "@refref/widget", "-F", "@refref/attribution-script", "build"]);
   for (const [name, pkg] of entries) {
-    const hash = digest(readFileSync(join(root, `packages/${pkg}/dist/${pkg}.umd.js`)));
-    assert.notEqual(hash, prior.get(name));
-    await ready(jobs, signal, async () => digest(await http(3005, `/${name}.js`)) === hash);
+    const built = readFileSync(join(root, `packages/${pkg}/dist/${pkg}.umd.js`));
+    assert.notEqual(hash("sha256", built), prior.get(name));
+    await ready(jobs, signal, async () => (await http(3005, `/${name}.js`)).equals(built));
   }
 }
 
@@ -328,8 +329,8 @@ async function journey(root, env, db, commands, stand, signal, credentials) {
     const route = join(root, "apps/api/src/routes/openapi.ts");
     writeFileSync(spec, `${read(spec)}\n# ${randomUUID()}\n`);
     writeFileSync(route, `${read(route)}\n`);
-    const expected = digest(readFileSync(spec));
-    await ready(jobs, signal, async () => digest(await http(3001, "/openapi")) === expected);
+    const expected = readFileSync(spec);
+    await ready(jobs, signal, async () => (await http(3001, "/openapi")).equals(expected));
     assert.notEqual(loopbackListener(3001), listener);
     await services(root, jobs, signal);
     await page.reload();
@@ -346,7 +347,7 @@ async function journey(root, env, db, commands, stand, signal, credentials) {
     for (const name of ["webapp", "auth-app"]) jobs.push(start(pnpm, ["-F", `@refref/${name}`, "preview"]));
     await services(root, jobs, signal);
     for (const [name, port] of [["webapp", 3000], ["auth", 3006]]) {
-      assert.equal(digest(await http(port, "/")), digest(readFileSync(join(root, `apps/${name}/dist/index.html`))));
+      assert.ok((await http(port, "/")).equals(readFileSync(join(root, `apps/${name}/dist/index.html`))));
     }
     const signedOut = await browser.newPage();
     await signedOut.goto(`${auth}/sign-in`);
@@ -399,12 +400,15 @@ test("localSourceLoop: occupied port, local account, hot reload, rebuild, API re
         await jobs.run(pnpm, ["exec", "turbo", "run", "build", "--force",
           "--filter=@refref/api...", "--filter=@refref/core...", "--filter=@refref/refer..."]);
         return ["core/dist/index.js", "api/dist/index.js", "refer/dist/index.js", "api/openapi.yaml",
-          "api/partner-openapi.yaml", "api/classic-openapi.yaml"].map(file => digest(readFileSync(join(target, "apps", file))));
+          "api/partner-openapi.yaml", "api/classic-openapi.yaml"].map(file => hash("sha256", readFileSync(join(target, "apps", file))));
       };
+      // Exercise both install and deploy against the sealed store, not a writable cache.
+      assert.throws(() => accessSync("/admission/store", constants.W_OK), { code: /^(EACCES|EROFS)$/ });
       const first = join(dir, "first");
       const baseline = await cleanBuild(first, commands(first, env, signal));
       rmSync(first, { recursive: true });
       assert.deepEqual(await cleanBuild(root, cmd), baseline);
+      await cmd.run(pnpm, ["dev:local", "help"]);
       await cmd.run(node, ["scripts/dev.mjs", "check-ports"]);
       db = postgres(dir, env, credentials);
       db.start();
@@ -442,7 +446,7 @@ async function standaloneDeploy(root, dir, db, credentials, cmd, signal) {
   const { cleanDeployment } = await import("./runtime-files.mjs");
   for (const [service, port] of [["api", 3001], ["refer", 3002], ["core", 3004]]) {
     const target = join(dir, service);
-    await cmd.run(pnpm, ["--filter", `@refref/${service}`, "deploy", "--offline", "--prod",
+    await cmd.run(pnpm, ["--filter", `@refref/${service}`, "deploy", "--offline", "--frozen-store", "--prod",
       "--ignore-scripts", "--store-dir=/admission/store", target]);
     cleanDeployment(target, service);
     const job = cmd.start(node, ["dist/index.js"], {
@@ -459,7 +463,7 @@ async function standaloneDeploy(root, dir, db, credentials, cmd, signal) {
         return true;
       });
       loopbackListener(port);
-      if (service === "api") assert.equal(digest(await http(port, "/openapi")), digest(readFileSync(join(root, "apps/api/openapi.yaml"))));
+      if (service === "api") await checkOpenApi(root);
     } finally { await job.stop(); }
     assert.equal(await job.done, 0, `${service} did not drain on SIGTERM`);
     await portsReleased(cmd.run, signal);

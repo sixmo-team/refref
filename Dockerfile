@@ -14,7 +14,7 @@ COPY --chown=1000:1000 . .
 USER 1000:1000
 RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     /opt/refref/bin/node /opt/refref/scripts/supply.mjs && \
-    /admission/tools/pnpm install --offline --frozen-lockfile --ignore-scripts --store-dir=/admission/store --config.manage-package-manager-versions=false
+    /admission/tools/pnpm install --offline --frozen-store --frozen-lockfile --ignore-scripts --store-dir=/admission/store --pm-on-fail=error
 
 FROM dependencies AS private-build
 ARG REFREF_SITE_ORIGIN
@@ -47,7 +47,7 @@ RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     node scripts/gateway-config.mjs && \
     find apps/assets/public apps/auth/dist apps/webapp/dist -name '*.map' -delete && \
     for service in core api refer coredb; do \
-      pnpm --filter "@refref/$service" deploy --offline --prod --ignore-scripts --store-dir=/admission/store "/tmp/deployed/$service" || exit 1; \
+      pnpm --filter "@refref/$service" deploy --offline --frozen-store --prod --ignore-scripts --store-dir=/admission/store "/tmp/deployed/$service" || exit 1; \
     done && node scripts/runtime-files.mjs
 
 FROM runtime AS backend

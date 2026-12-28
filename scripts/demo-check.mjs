@@ -12,17 +12,16 @@
 //
 import { demoDestination, demoOrigins } from "./demo-origins.mjs";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 
-const env = (name, fallback) => process.env[name] || fallback;
 const urls = demoOrigins(process.env);
 const projectId = "prj_refref_demo";
 const apiKey = process.env.REFREF_DEMO_API_KEY || process.env.REFREF_API_KEY;
-const timeoutMs = Number(env("DEMO_CHECK_TIMEOUT_MS", "60000"));
+const timeoutMs = Number(process.env.DEMO_CHECK_TIMEOUT_MS || "60000");
 if (!apiKey || apiKey.length < 32 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 ||
     timeoutMs > 300_000 || (process.env.REFREF_PROJECT_ID && process.env.REFREF_PROJECT_ID !== projectId))
   throw new Error("Missing demo key or invalid demo options");
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (text) => console.log(`\n== ${text}`);
 const ok = (text) => console.log(`   ok  ${text}`);
 function check(condition, text) {
@@ -36,14 +35,13 @@ async function call(url, { expect = [200], ...init } = {}) {
     await response.body?.cancel();
     throw new Error(`Unexpected HTTP status ${response.status}`);
   }
-  const text = await response.text();
-  let body;
   try {
-    body = JSON.parse(text);
-  } catch {
-    body = undefined;
+    return { response, body: await response.json() };
+  } catch (error) {
+    // Redirects and the landing page need not have JSON bodies.
+    if (!(error instanceof SyntaxError)) throw error;
+    return { response };
   }
-  return { response, body };
 }
 const json = (body, headers = {}) => ({
   method: "POST",

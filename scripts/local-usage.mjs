@@ -1,7 +1,6 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   checkJournal, diagnosticLine, directory, installationId, journalFile, workspaceId,
@@ -61,31 +60,27 @@ async function counts(config, day) {
   if (!config.workspace) Object.assign(totals, { registrations: 0, sessionsCreated: 0, signOuts: 0 });
   let complete = false;
   if (events) {
-    try {
-      let bytes = 0;
-      for await (const line of events.file.readLines()) {
-        let event;
-        try {
-          event = JSON.parse(line);
-          if (new Date(event.at).toISOString() !== event.at || event.at.slice(0, 10) !== day ||
-              diagnosticLine(event, event.at) !== line) throw new Error();
-        } catch { throw new Error("Invalid diagnostic entry"); }
-        bytes += line.length + 1;
-        if (config.workspace && event.workspace !== config.workspace) continue;
-        switch (event.type) {
-          case "user_sign_up": totals.registrations++; break;
-          case "session_created": totals.sessionsCreated++; break;
-          case "sign_out": totals.signOuts++; break;
-          case "workspace_changed": totals.workspaceChanges++; break;
-          case "client_error": errors[event.code] = (errors[event.code] ?? 0) + 1; break;
-        }
+    await using file = events.file;
+    let bytes = 0;
+    for await (const line of file.readLines()) {
+      let event;
+      try {
+        event = JSON.parse(line);
+        if (new Date(event.at).toISOString() !== event.at || event.at.slice(0, 10) !== day ||
+            diagnosticLine(event, event.at) !== line) throw new Error();
+      } catch { throw new Error("Invalid diagnostic entry"); }
+      bytes += line.length + 1;
+      if (config.workspace && event.workspace !== config.workspace) continue;
+      switch (event.type) {
+        case "user_sign_up": totals.registrations++; break;
+        case "session_created": totals.sessionsCreated++; break;
+        case "sign_out": totals.signOuts++; break;
+        case "workspace_changed": totals.workspaceChanges++; break;
+        case "client_error": errors[event.code] = (errors[event.code] ?? 0) + 1; break;
       }
-      const marker = await optionalFile(config, day, "complete");
-      if (marker) {
-        try { complete = bytes === events.size && await marker.file.readFile("utf8") === String(bytes); }
-        finally { await marker.file.close(); }
-      }
-    } finally { await events.file.close(); }
+    }
+    await using marker = (await optionalFile(config, day, "complete"))?.file;
+    complete = !!marker && bytes === events.size && await marker.readFile("utf8") === String(bytes);
   }
   if (!complete) for (const key of Object.keys(totals)) if (!totals[key]) totals[key] = null;
   return { day, complete, ...totals, clientErrorsByCode: complete || Object.keys(errors).length ? errors : null };
@@ -93,11 +88,12 @@ async function counts(config, day) {
 
 export async function* usageRows(config, snapshot) {
   await checkJournal(config);
-  const accounts = new Map(snapshot.map(row => [row.day, row]));
-  for (let time = Date.parse(config.from); time < Date.parse(config.to); time += dayMs) {
+  const accounts = config.workspace ? null : new Map(snapshot.map(row => [row.day, row]));
+  const end = Date.parse(config.to);
+  for (let time = Date.parse(config.from); time < end; time += dayMs) {
     const day = new Date(time).toISOString().slice(0, 10);
     const row = await counts(config, day);
-    if (!config.workspace) {
+    if (accounts) {
       const account = accounts.get(day);
       row.accountsCreated = account?.accountsCreated ?? null;
       row.currentSessionsCreated = account?.currentSessionsCreated ?? null;
@@ -112,15 +108,15 @@ async function main() {
   const installation = process.env.REFREF_INSTALLATION_ID;
   if (!installationId.test(installation) || Object.keys(process.env).some(k => /^(?:PG[A-Z]|DATABASE_URL$)/.test(k)))
     throw new Error("Invalid operator profile");
-  const secret = await open("/run/secrets/refref_usage", constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   let password;
-  try {
+  {
+    await using secret = await open("/run/secrets/refref_usage", constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
     const info = await secret.stat();
     if (!info.isFile() || info.nlink !== 1 || info.uid !== process.geteuid() ||
         info.size > 65 || (info.mode & 0o7777) !== 0o400) throw new Error("Unsafe operator credential");
     password = (await secret.readFile("utf8")).replace(/\n$/, "");
     if (!/^[0-9a-f]{64}$/.test(password)) throw new Error("Invalid credential");
-  } finally { await secret.close(); }
+  }
   const postgres = createRequire(new URL("../apps/core/package.json", import.meta.url))("postgres");
   const sql = postgres({ host: "database", port: 5432, database: "refref", user: "refref_usage", password,
     max: 1, connect_timeout: 5, onnotice() {}, connection: { statement_timeout: 5000 } });
@@ -145,7 +141,7 @@ async function main() {
   } finally { await sql.end({ timeout: 5 }); }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch(() => {
+if (process.argv[1] === import.meta.filename) main().catch(() => {
   console.error("Local usage unavailable. Check UTC range, installation, operator role and journal permissions.");
   process.exitCode = 1;
 });

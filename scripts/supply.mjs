@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, hash, verify } from 'node:crypto';
 import { closeSync, createReadStream, lstatSync, openSync, readFileSync, readdirSync, readSync } from 'node:fs';
 import { dirname, join, normalize } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -108,12 +108,12 @@ function octal(header, start, end) {
 
 // No extraction. Only ordinary USTAR members can supply metadata or binaries.
 // Layer payloads are opaque to the verifier, including links inside a rootfs.
-async function scanTar(path, { gzip, start = 0, size = lstatSync(path).size, layer = false }) {
+async function scanTar(path, { gzip, member, start = 0, size = lstatSync(path).size, layer = false }) {
   const limit = layer ? 2048 * MiB : gzip ? 512 * MiB : 4096 * MiB;
   requireThat(size > 0 && size <= limit, 'archive size');
   const files = new Map(), block = Buffer.allocUnsafe(512);
   const diff = layer && createHash('sha256');
-  let total = 0, used = 0, left = 0, pad = 0, zeros = 0, count = 0, payload = false, file;
+  let total = 0, used = 0, left = 0, pad = 0, zeros = 0, count = 0, payload = false, file, memberHash;
   await pipeline(createReadStream(path, { start, end: start + size - 1 }), ...(gzip ? [createGunzip()] : []), async chunks => {
     for await (const chunk of chunks) {
       requireThat(total + chunk.length <= limit, 'expanded archive size');
@@ -126,9 +126,9 @@ async function scanTar(path, { gzip, start = 0, size = lstatSync(path).size, lay
         if (left) {
           left -= n;
           if (!layer) {
-            file.hash.update(part);
+            memberHash?.update(part);
             file.body?.set(part, file.size - left - n);
-            if (!left) file.digest = file.hash.digest('hex');
+            if (!left && memberHash) file.digest = memberHash.digest('hex');
           }
           continue;
         }
@@ -162,7 +162,10 @@ async function scanTar(path, { gzip, start = 0, size = lstatSync(path).size, lay
         requireThat(key && !/^[\/]|[\x00-\x1f\\\ufffd]|(?:^|\/)\.\.?(?:\/|$)|\/\//.test(key) &&
           (directory || !key.endsWith('/')) && !files.has(key), 'tar member path');
         if (directory) continue;
-        file = { offset: total, size: left, hash: createHash('sha256') };
+        // Every path is checked, but only OCI blobs and the selected native
+        // member need individual digests in addition to the signed archive.
+        file = { offset: total, size: left };
+        memberHash = !gzip || key === member ? createHash('sha256') : null;
         if (gzip && key === 'package/package.json') {
           requireThat(left && left <= MiB, 'package metadata');
           file.body = Buffer.allocUnsafe(left);
@@ -177,7 +180,7 @@ async function scanTar(path, { gzip, start = 0, size = lstatSync(path).size, lay
 
 const jsonText = new TextDecoder('utf-8', { fatal: true });
 async function checkPackage(job) {
-  const files = await scanTar(job.path, { gzip: true });
+  const files = await scanTar(job.path, { gzip: true, member: job.member });
   const pkg = JSON.parse(jsonText.decode(files.get('package/package.json')?.body));
   requireThat(pkg.name === job.name && pkg.version === job.version, 'package coordinate');
   for (const key of ['cpu', 'os', 'libc']) {
@@ -255,7 +258,8 @@ function checkArchives(packages, { directory, images, node }) {
 // Both roots are immutable, clean exports. Don't follow links or read devices.
 function compareTree(root, expected, bundle = false) {
   requireThat(lstatSync(root).isDirectory(), 'not a directory');
-  const missing = new Set(Object.keys(expected));
+  const paths = Object.keys(expected);
+  const missing = new Set(paths);
   function walk(dir) {
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const name = entry.name;
@@ -282,6 +286,7 @@ function compareTree(root, expected, bundle = false) {
   }
   walk('');
   if (missing.size) throw new Error(missing.values().next().value);
+  return paths;
 }
 
 // Deliberately only pnpm's ordinary, two-space block output. No general YAML
@@ -436,7 +441,7 @@ function checkWorkspace(root, report, lock) {
   return manifests;
 }
 
-function checkGraph(root, report, checks) {
+function checkGraph(root, report, paths, checks) {
   const lock = pnpmFile(root, 'pnpm-lock.yaml');
   fields(lock, ['lockfileVersion', 'settings', 'catalogs', 'overrides', 'importers', 'packages', 'snapshots'], 'lock keys', false);
   requireThat(lock.lockfileVersion === '9.0' && isDeepStrictEqual(lock.settings, {
@@ -529,7 +534,7 @@ function checkGraph(root, report, checks) {
     }
   }
   requireThat(!packageIds.size, 'missing snapshot');
-  for (const path of Object.keys(report.artifacts)) {
+  for (const path of paths) {
     if (path.startsWith('archives/')) requireThat(archives.has(path), 'unexpected archive');
   }
   return { lock, versions: [...new Set([...ids, `pnpm@${report.pnpm}`, `undici@${report.undici}`])] };
@@ -569,7 +574,7 @@ function auditSummary(report, bytes, lock, versions, scope) {
     if (selected.has(id)) exceptions.push({ id, advisory, expiresAt });
   }
   return {
-    scope, reportSha256: createHash('sha256').update(bytes).digest('hex'), expiresAt: report.expiresAt,
+    scope, reportSha256: hash('sha256', bytes), expiresAt: report.expiresAt,
     checkedVersions: versions.length, selectedVersions: selected.size, exceptions,
   };
 }
@@ -622,9 +627,8 @@ function siteInputs(report, paths) {
 
 // Evidence and consumer source are never dependency archives or runtime
 // credentials. Standalone RefRef needs neither optional rehearsal group.
-function rehearsalInputs(report) {
+function rehearsalInputs(report, paths) {
   const allowed = new Set(['transfer/time-basis.json', 'transfer/recovery.json']);
-  const paths = Object.keys(report.artifacts);
   const maps = ['rehearsal', 'identities', 'history', 'finance'].map(name => `transfer/${name}.json`);
   if (maps.some(path => Object.hasOwn(report.artifacts, path))) {
     for (const path of ['transfer/time-basis.json', ...maps]) {
@@ -683,10 +687,10 @@ export function checkAdmission(root, envelope, now, host, audit, operation) {
       version.test(report.node) && Number(report.node.split('.')[0]) === policy.nodeMajor && report.pnpm === policy.pnpm &&
       report.undici === host.undici && version.test(report.undici), 'unsupported toolchain');
     compareTree(root, report.inputs);
-    requireThat(report.inputs['infra/supply-policy.json'] === createHash('sha256').update(policyBytes).digest('hex'), 'policy mismatch');
+    requireThat(report.inputs['infra/supply-policy.json'] === hash('sha256', policyBytes), 'policy mismatch');
     requireThat(readFileSync(join(root, '.node-version'), 'utf8').trim() === host.node, 'Node pin');
     report.directory = host.directory;
-    compareTree(host.directory, report.artifacts, true);
+    const paths = compareTree(host.directory, report.artifacts, true);
     const images = Object.keys(policy.images);
     fields(report.images, images, 'image selection');
     for (const name of images) {
@@ -695,15 +699,14 @@ export function checkAdmission(root, envelope, now, host, audit, operation) {
         (selected === undefined || selected === pin), 'image selection');
     }
     const required = ['tools/node', 'tools/pnpm', ...images.map(name => `images/${name}.oci.tar`), ...policy.sources.map(name => `sources/${name}.json`)];
-    const paths = Object.keys(report.artifacts);
-    const rehearsal = rehearsalInputs(report);
+    const rehearsal = rehearsalInputs(report, paths);
     const site = siteInputs(report, paths);
-    requireThat(required.every(path => paths.includes(path)) && paths.some(path => path.startsWith('store/')) &&
+    requireThat(required.every(path => Object.hasOwn(report.artifacts, path)) && paths.some(path => path.startsWith('store/')) &&
       paths.every(path => path.startsWith('store/') || path.startsWith('archives/') || required.includes(path) ||
         rehearsal.has(path) || site.has(path)), 'artifact inventory');
     requireThat(digest(host.nodePath) === report.artifacts['tools/node'], 'Node executable');
     const checks = new Map();
-    const { lock, versions } = checkGraph(root, report, checks);
+    const { lock, versions } = checkGraph(root, report, paths, checks);
     checkSources(report, versions, issued, expires);
     checkArchives([...checks.values()], report);
     if (audit) audit.write(auditSummary(report, envelope.bytes, lock, versions, audit.scope));

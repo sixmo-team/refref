@@ -463,7 +463,8 @@ test('unsupported toolchains, native fallback, mutable stores and absent images 
 });
 
 test('even a reviewed store path must contain the selected native architecture', t => {
-  const { artifact, check } = fixture(t);
+  // A different member with the right architecture cannot satisfy the selected path.
+  const { artifact, check } = fixture(t, { extraFiles: [['package/bin/other', elf(62, 0x90)]] });
   artifact('store/empty-file', '');
   assert.deepEqual(check(), []);
   artifact('store/esbuild', elf(62, 0x90));

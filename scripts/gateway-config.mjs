@@ -1,12 +1,11 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { privateProfile } from "../apps/core/scripts/public-profile.mjs";
 
 function cspHash(html) {
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   if (inline.length !== 1) throw new Error("Review the inline theme before changing CSP");
-  return createHash("sha256").update(inline[0][1].replace(/\r\n?/g, "\n")).digest("base64");
+  return hash("sha256", inline[0][1].replace(/\r\n?/g, "\n"), "base64");
 }
 
 const staticBudget = "limit_req zone=static_requests burst=120 nodelay;";
@@ -145,7 +144,7 @@ export function stageSite(profile, admission, output) {
   cpSync(`${admission}/site/out`, output, { recursive: true, force: false, errorOnExist: true });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   const source = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("VITE_"))
     .map(([key, value]) => [key.slice(5), value]));
   const profile = privateProfile({ ...source, REFERRAL_HOST_URL: source.REFER_URL,

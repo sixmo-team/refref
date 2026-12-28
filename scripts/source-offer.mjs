@@ -1,14 +1,12 @@
-import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { createPublicKey, hash, randomUUID, verify } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { checkIntegration, checkPort, git } from "./integration-tree.mjs";
 
-const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const evidence = "/evidence/refref";
 const app = "https://app.refref.test:4310";
 
@@ -44,10 +42,10 @@ function reviewedArchive(cwd, { commit, tree }, approved) {
     files.push(file);
   }
   if (required.size || !notices.trim() || files.length !== Object.keys(approved.files).length ||
-      approved.notices !== digest(notices) || approved.rightsReviewed !== true)
+      approved.notices !== hash("sha256", notices) || approved.rightsReviewed !== true)
     throw Error("Incomplete source or rights review");
   const archive = git(cwd, "-c", "tar.umask=0002", "archive", "--format=tar", "--prefix=refref/", commit, "--", ...files);
-  if (digest(archive) !== approved.sha256) throw Error("Downloaded source differs from the approved release");
+  if (hash("sha256", archive) !== approved.sha256) throw Error("Downloaded source differs from the approved release");
   return archive;
 }
 
@@ -68,7 +66,7 @@ function observation({ commit, tree, revision }, origin, approval, downloaded) {
   return {
     kind: "source-download", commit, tree, revision, origin, path, url: origin + path,
     method: "GET", status: 200, redirected: false, credentials: "omit", challenged: false,
-    byteLength: downloaded.length, sha256: digest(downloaded), approvalSha256: digest(approval),
+    byteLength: downloaded.length, sha256: hash("sha256", downloaded), approvalSha256: hash("sha256", approval),
   };
 }
 
@@ -137,7 +135,7 @@ export async function observeSourceDownload(cwd, candidate, approval, origin, ca
   return { downloaded, bytes: Buffer.from(JSON.stringify(observation(candidate, origin, approval, downloaded))) };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   if (process.argv.length !== 3 || process.argv[2] !== "--observe") throw Error("Expected --observe");
   const read = mountedEvidence(evidence);
   const cwd = process.cwd();

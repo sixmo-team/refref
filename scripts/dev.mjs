@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { hash, randomBytes, randomUUID } from "node:crypto";
 import { openTestRunner } from "./private-db-fixture.mjs";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
@@ -9,11 +9,10 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 export { classicOrigins } from "../apps/core/scripts/public-profile.mjs";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
+const root = resolve(import.meta.dirname, "..");
 export const operatorState = source => resolve(source, "..", ".local");
 const local = operatorState(root);
 const passwords = ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_test_admin", "refref_test"];
@@ -38,6 +37,15 @@ export function privateDirectory(directory) {
   if (!info.isDirectory() || info.uid !== process.geteuid() || (info.mode & 0o7777) !== 0o700 ||
       realpathSync(directory) !== resolve(directory)) throw new Error("Unsafe local directory permissions");
   return directory;
+}
+
+// Worker-owned files and directories must not be writable by the operator.
+// Only sockets permit group writes so the unprivileged client can connect.
+export function trusted(path, kind = "isFile") {
+  const stat = lstatSync(path);
+  if (!stat[kind]() || stat.uid !== 0 || (stat.mode & (kind === "isSocket" ? 0o002 : 0o022)) ||
+      realpathSync(path) !== path) throw new Error("Private worker or installation mismatch");
+  return path;
 }
 
 // Only the opt-in demo gets credentials in an env file. Private role
@@ -156,7 +164,7 @@ export function copyInputs(source, target, inputs) {
       mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
       copyFileSync(path, dest, constants.COPYFILE_EXCL);
       chmodSync(dest, (lstatSync(path).mode & 0o100) | 0o600);
-      if (createHash("sha256").update(readFileSync(dest)).digest("hex") !== expected)
+      if (hash("sha256", readFileSync(dest)) !== expected)
         throw new Error("Input changed after admission");
     }
   } catch (error) {
@@ -186,8 +194,8 @@ export async function prepareWorkspace(target, signal) {
   copyInputs(root, target, inputs);
   const home = mkdtempSync("/tmp/refref-prepare-");
   try {
-    await runCommand("/admission/tools/pnpm", ["install", "--frozen-lockfile", "--offline",
-      "--ignore-scripts", "--store-dir=/admission/store", "--config.manage-package-manager-versions=false"],
+    await runCommand("/admission/tools/pnpm", ["install", "--frozen-lockfile", "--offline", "--frozen-store",
+      "--ignore-scripts", "--store-dir=/admission/store", "--pm-on-fail=error"],
       signal, cleanEnv(home), target);
   } catch (error) {
     rmSync(target, { recursive: true, force: true });
@@ -209,14 +217,14 @@ export async function checkPorts(ports = [3000, 3001, 3002, 3004, 3005, 3006]) {
       held.push(server);
     }
   } finally {
-    await Promise.all(held.map(server => new Promise(resolve => server.close(resolve))));
+    await Promise.all(held.map(server => server[Symbol.asyncDispose]()));
   }
 }
 // A test VM grants access to a specific local daemon and its independently
 // selected runner. A new approval invalidates any older runner selection.
 export function approvedRunner(reportBytes, images) {
   const approved = JSON.parse(reportBytes);
-  if (images.report !== createHash("sha256").update(reportBytes).digest("hex") ||
+  if (images.report !== hash("sha256", reportBytes) ||
       typeof images.runner !== "string" || !/^[0-9a-f]{64}$/.test(images.runner) ||
       typeof approved.images.postgres !== "string" || !/^[0-9a-f]{64}$/.test(approved.images.postgres))
     throw new Error("Unapproved test images");
@@ -228,11 +236,9 @@ async function runTests(command, args, signal) {
   if (process.env.REFREF_DB_TEST_VM !== "isolated" || !/^\/run\/refref-test\/[a-z0-9-]+\.sock$/.test(socket ?? ""))
     throw new Error("Dedicated test engine required");
   const pins = `${socket}.images.json`;
-  for (const [file, kind] of [["/run/refref-test", "isDirectory"], [socket, "isSocket"], [pins, "isFile"]]) {
-    const stat = lstatSync(file);
-    if (!stat[kind]() || stat.uid !== 0 || (stat.mode & (file === socket ? 0o002 : 0o022)) ||
-        realpathSync(file) !== file) throw new Error("Untrusted test worker");
-  }
+  trusted("/run/refref-test", "isDirectory");
+  trusted(socket, "isSocket");
+  trusted(pins);
   const images = approvedRunner(readFileSync("/admission/report.json"), JSON.parse(readFileSync(pins, "utf8")));
   const scope = openTestRunner(socket, images);
   try {
@@ -244,7 +250,11 @@ async function runTests(command, args, signal) {
     scope.close();
   }
 }
-async function main([command, ...args]) {
+async function main([command = "help", ...args]) {
+  if (command === "help" && !args.length) {
+    console.log("Commands: init | init-demo | check-ports | prepare | audit [--prod] | testdb | run <command...> | build | up | bootstrap | down | status | logs");
+    return;
+  }
   if (command === "init-demo" && args.length === 0) {
     initDemo();
     console.log("Demo credentials ready in ../.local/demo.env");
@@ -301,7 +311,7 @@ async function main([command, ...args]) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
   main(process.argv.slice(2)).catch(() => {
     console.error("Private operation refused or failed. Check admission, isolation and local file permissions.");
     process.exitCode = 1;

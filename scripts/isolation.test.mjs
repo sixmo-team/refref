@@ -59,6 +59,8 @@ test("noBlindProbe: refuse missing sensor, scope drift, gaps, unobserved descend
     { attempts: [] }, { build: { start: 50, end: 160 } }, { controls: valid.controls.filter(x => x.source !== "child") },
     { controls: valid.controls.filter(x => x.channel !== "ipv6") },
     { controls: valid.controls.filter(x => x.channel !== "dns-tcp") },
+    { controls: valid.controls.with(0, { ...valid.controls[0], source: "child" }) },
+    { controls: valid.controls.with(0, { ...valid.controls[0], source: [valid.controls[0].source] }) },
     { product: { start: 192, end: 210 } }, { since: 6 }, { at: 211 },
   ]) assert.throws(() => validateTrace({ ...valid, ...change }, target, filter));
 });

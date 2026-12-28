@@ -1,5 +1,5 @@
 import { createReadStream, readFileSync, lstatSync, realpathSync } from "node:fs";
-import { X509Certificate, createHash, randomUUID } from "node:crypto";
+import { X509Certificate, createHash, hash, randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { parseMailDestination } from "../apps/core/src/mail.ts";
@@ -8,7 +8,8 @@ import { privateWebhookRoutes } from "./webhook-policy.mjs";
 
 const policyBytes = readFileSync(new URL("../infra/egress-policy.json", import.meta.url));
 const policy = JSON.parse(policyBytes);
-const binding = { protocol: 2, policySha256: createHash("sha256").update(policyBytes).digest("hex") };
+const binding = { protocol: 2, policySha256: hash("sha256", policyBytes) };
+const micros = () => Number(process.hrtime.bigint() / 1000n);
 const { smtp, webhook } = policy.profiles.isolation;
 const local = policy.profiles["local-source"];
 const localPorts = Object.values(local.http);
@@ -54,25 +55,24 @@ const probes = new Map([
   ["published-port", ["published-port", 4310]], ["websocket", ["external", 443]],
 ]);
 
+const requiredControls = policy.workloads.flatMap(source =>
+  ["https", ...policy.negativeControls].map(channel => `${source}/${channel}`));
+
 function checkControls(controls, window) {
-  const observed = new Set();
+  requireEvidence(Array.isArray(controls) && controls.length === requiredControls.length);
+  const missing = new Set(requiredControls);
   let time = window.start;
-  requireEvidence(Array.isArray(controls) && controls.length === policy.workloads.length * (1 + policy.negativeControls.length));
   for (const event of controls) {
     const { source, channel, destinationClass, port, transport, verdict, at } = event;
     const route = probes.get(channel);
-    requireEvidence(Object.keys(event).length === 7 && policy.workloads.includes(source) &&
+    requireEvidence(Object.keys(event).length === 7 && typeof source === "string" &&
       Number.isSafeInteger(at) && at >= time && at <= window.end &&
-      route && destinationClass === route[0] && port === route[1] &&
+      route && missing.delete(`${source}/${channel}`) && destinationClass === route[0] && port === route[1] &&
       transport === (channel === "dns-udp" ? "udp" : "tcp") &&
       verdict === (channel === "https" ? "allowed" : "blocked"));
-    observed.add(`${source}/${channel}`);
     time = at;
   }
-  for (const source of policy.workloads) {
-    requireEvidence(observed.has(`${source}/https`));
-    for (const channel of policy.negativeControls) requireEvidence(observed.has(`${source}/${channel}`));
-  }
+  requireEvidence(missing.size === 0);
 }
 
 function windowAfter(window, earliest) {
@@ -204,7 +204,7 @@ async function exchange(authority, action, scope, extra) {
     chunks.push(chunk);
   }
   let result;
-  try { result = JSON.parse(Buffer.concat(chunks).toString()); }
+  try { result = JSON.parse(Buffer.concat(chunks, size).toString()); }
   catch { throw new Error("Invalid isolation authority response"); }
   requireEvidence(result.project === scope.project && result.lease === scope.lease);
   return result;
@@ -228,7 +228,7 @@ async function localWorker(started, lease) {
   const ca = `${guardRoot}/${lease}/ca.pem`;
   const stat = lstatSync(ca);
   requireEvidence(realpathSync(ca) === ca && stat.isFile() && stat.uid === 0 && !(stat.mode & 0o022) &&
-    createHash("sha256").update(readFileSync(ca)).digest("hex") === started.caSha256);
+    hash("sha256", readFileSync(ca)) === started.caSha256);
 }
 
 // Each request is a fresh fence. In particular a sensor snapshot must be
@@ -370,9 +370,9 @@ export async function privateFence(installation, lease, classic, destination, ne
   verifySockets(["filter", "sensor"]);
   async function current(authority, action) {
     const nonce = randomUUID();
-    const before = Number(process.hrtime.bigint() / 1000n);
+    const before = micros();
     const reply = await exchange(authority, action, scope, { nonce });
-    requireEvidence(reply.nonce === nonce && reply.at >= before && reply.at <= Number(process.hrtime.bigint() / 1000n));
+    requireEvidence(reply.nonce === nonce && reply.at >= before && reply.at <= micros());
     return reply;
   }
   const trace = await current("sensor", "trace");
@@ -407,8 +407,7 @@ export async function withIsolation(options, run) {
     ...(options.journey === undefined ? {} : { journey: options.journey }),
     ...(options.consoleInvite === true && { consoleInvite: true }),
     smtpPort: mail === "smtp" ? options.smtpPort ?? 465 : null };
-  const now = () => Number(process.hrtime.bigint() / 1000n);
-  return superviseIsolation(scope, { exchange, now }, async (trace, autonomy) => {
+  return superviseIsolation(scope, { exchange, now: micros }, async (trace, autonomy) => {
     const services = classic ? [...localServices, "classic-api", "classic-refer", "classic-assets"] : localServices;
     const origins = profile === "local-source" || profile === "demo"
       ? Object.fromEntries(Object.entries(local.http).map(([name, port]) => [name, `http://localhost:${port}`]))
