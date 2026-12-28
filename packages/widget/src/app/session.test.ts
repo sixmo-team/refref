@@ -83,10 +83,14 @@ async function load(token?: string) {
 
 describe("the start of the app page", () => {
   it("starts with the token of the fragment", async () => {
+    vi.stubGlobal("URL", Object.defineProperty(class extends URL {}, "canParse", { value: undefined }));
     const fetcher = stubApi(() => json(200, enrolled));
     const { startWidget, widgetStore } = await load("fragment.jwt");
+    const share = vi.fn();
+    widgetStore.setState({ app: { share } });
     await expect(startWidget(undefined, mount)).resolves.toBe("ready");
     expect(initTokens(fetcher)).toEqual(["Bearer fragment.jwt"]);
+    expect(widgetStore.getState().app?.share).toBe(share);
     expect(widgetStore.getState()).toMatchObject({
       initialized: true,
       status: "enrolled",
@@ -190,4 +194,47 @@ describe("the start of the app page", () => {
     const { startWidget } = await load("fragment.jwt");
     await expect(startWidget(undefined, mount)).resolves.toBe("error");
   });
+});
+
+it("preserves queued theme and launcher edits only for the in-flight authenticated init", async () => {
+  stubApi(() => json(200, {
+    ...enrolled,
+    widgetConfig: {
+      ...enrolled.widgetConfig,
+      launcher: { ...defaultWidgetConfig.launcher, icon: "star" },
+      theme: { ...defaultWidgetConfig.theme, radius: 22 },
+      showRefereeNames: false,
+    },
+  }));
+  const { startWidget, widgetStore } = await load("first.jwt");
+  const ready = startWidget(undefined, mount);
+  window.RefRef.push(["setConfig", { launcher: { text: "Tea" }, theme: { mode: "dark" } }]);
+  window.RefRef.push(["setConfig", { launcher: { position: "edge-left" } }]);
+  window.RefRef.push(["setConfig", { launcher: { position: undefined }, theme: { radius: undefined },
+    share: { platforms: undefined }, showRefereeNames: undefined }]);
+  await expect(ready).resolves.toBe("ready");
+  expect(widgetStore.getState().config).toMatchObject({
+    launcher: { text: "Tea", position: "edge-left", icon: "star" },
+    theme: { mode: "dark", radius: 22 },
+    share: { platforms: enrolled.widgetConfig.share.platforms },
+    showRefereeNames: false,
+    referralLink: "https://refer.test/code",
+  });
+  await startWidget(undefined, mount);
+  expect(widgetStore.getState().config.launcher).toMatchObject({ text: "", icon: "star" });
+});
+
+it("keeps history read-only when the page reapplies an old config", async () => {
+  stubApi(() => json(200, {
+    status: "not_enrolled", projectId: "project", participantId: "former", referralLinks: [],
+    history: {
+      programId: "program", widgetConfig: defaultWidgetConfig,
+      brand: enrolled.brand, showBranding: false, latestRewardAt: null,
+    },
+  }));
+  const { startWidget, widgetStore } = await load("former.jwt");
+  await startWidget(undefined, mount);
+  window.RefRef.push(["setConfig", { ...enrolled.widgetConfig, title: "History" }]);
+  expect(widgetStore.getState().config).toMatchObject({ title: "History", referralLink: "" });
+  expect(widgetStore.getState().config.referralCode).toBeUndefined();
 });

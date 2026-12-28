@@ -1,5 +1,5 @@
 import { CookieManager } from "./CookieManager.js";
-import { DOMObserver } from "./DOMObserver.js";
+import { observeForms } from "./DOMObserver.js";
 import { FormManager } from "./FormManager.js";
 import { FIELD } from "./constants.js";
 import type { AutoAttachMode, CookieOptions } from "./types.js";
@@ -42,15 +42,15 @@ function autoAttachMode(): AutoAttachMode {
 }
 
 function createAttribution(): Attribution {
-  let parsing = globalThis.document?.readyState === "loading";
+  let parsing = host?.document.readyState === "loading";
   let mode = autoAttachMode();
-  const script = globalThis.document?.currentScript;
+  const script = host?.document.currentScript;
   const consent = script ? script.getAttribute("data-refref-consent") : lastAttribute("data-refref-consent");
   const origin = script ? script.getAttribute("data-refref-form-origin") : lastAttribute("data-refref-form-origin");
   const initialOptions = lastAttribute("data-cookie-options");
   let cookies = new CookieManager(cookieOptions(initialOptions));
   const forms = new FormManager(getCode, origin ?? undefined);
-  let observer: DOMObserver | undefined;
+  let observer: MutationObserver | undefined;
   // Pending consent must not touch storage. Only an explicit refusal revokes it.
   let permitted: boolean | undefined = consent == null || consent === "true" || consent === "granted" ? true : undefined;
   let active = false;
@@ -60,15 +60,25 @@ function createAttribution(): Attribution {
   let expiresAt = Infinity;
   let timer: number | undefined;
 
+  function disconnect() {
+    observer?.disconnect();
+    observer = undefined;
+  }
+
   function clear() {
     window.clearTimeout(timer);
-    observer?.stop();
+    disconnect();
     forms.clear();
     code = undefined;
   }
 
   function getCode(): string | undefined {
-    if (code && Date.now() >= expiresAt) clear();
+    if (code && Date.now() >= expiresAt) {
+      // The final parser tag can still replace this provisional expiry.
+      if (parsing) forms.updateCode(undefined);
+      else clear();
+      return undefined;
+    }
     return code;
   }
 
@@ -93,8 +103,10 @@ function createAttribution(): Attribution {
       cookies = new CookieManager(cookieOptions(options));
       if (permitted === false) cookies.delete();
     }
-    const current = getCode();
-    if (current) persist(current);
+    if (code) {
+      persist(code);
+      if (code) forms.updateCode(code);
+    }
     if (observing) rescan();
   }
 
@@ -112,10 +124,7 @@ function createAttribution(): Attribution {
     if (next) forms.updateCode(current);
     if (parsing) return;
     forms.attachToAll(mode, current);
-    if (observing && mode !== "false") {
-      observer ??= new DOMObserver(forms, mode, getCode);
-      observer.start();
-    }
+    if (observing && mode !== "false") observer ??= observeForms(forms, mode, getCode);
   }
 
   function teardown() {
@@ -145,7 +154,7 @@ function createAttribution(): Attribution {
     },
     stopObserver(): void {
       observing = false;
-      observer?.stop();
+      disconnect();
     },
     startObserver(): void {
       observing = true;
@@ -170,7 +179,10 @@ function createAttribution(): Attribution {
 
 // The native entry augments Window in its own declarations. A document has
 // exactly one owner; a repeated classic import shares that owner's observer.
-const host = globalThis.window as unknown as { RefRefAttribution?: Attribution | { capture(): Promise<void> } } | undefined;
+const host: {
+  document: Document;
+  RefRefAttribution?: Attribution | { capture(): Promise<void> };
+} | undefined = typeof window === "undefined" ? undefined : window;
 const incumbent = host?.RefRefAttribution;
 const RefRefAttribution: Attribution = incumbent && "getCode" in incumbent ? incumbent : createAttribution();
 if (host && !incumbent) {

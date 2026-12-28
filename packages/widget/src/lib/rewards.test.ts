@@ -182,6 +182,64 @@ describe("loadActivity", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the loaded lists when a background refresh finishes after pagination ends the session", async () => {
+    const { widgetStore, demoActivity, loadActivity, loadMore } = await loaded();
+    widgetStore.setState({ activity: { ...demoActivity, rewardsCursor: "more" } });
+    const release = Promise.withResolvers<void>();
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.includes("?cursor=")) return new Response(null, { status: 401 });
+      await release.promise;
+      return ok({ items: [], nextCursor: null, summary });
+    });
+    const background = loadActivity();
+    await loadMore("rewards");
+    release.resolve();
+    await background;
+    expect(widgetStore.getState()).toMatchObject({
+      activity: { state: "ended", rewards: demoActivity.rewards },
+      latestRewardAt: null,
+    });
+  });
+
+  it("does not offer retry when a sibling read failed before a final 401", async () => {
+    const { widgetStore, loadActivity } = await loaded();
+    vi.stubGlobal("fetch", async (url: string) =>
+      new Response(null, { status: url.endsWith("/rewards") ? 401 : 503 }));
+    await loadActivity();
+    expect(widgetStore.getState().activity.state).toBe("ended");
+  });
+
+  it("drops a pending token refresh when a concurrent retry ends the session", async () => {
+    const { widgetStore, demoActivity, loadMore } = await loaded();
+    const refused = () => new Response(null, { status: 401 });
+    const retry = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<string>();
+    const requested = Promise.withResolvers<void>();
+    const getToken = vi.fn().mockResolvedValueOnce("second").mockImplementation(() => {
+      requested.resolve();
+      return refresh.promise;
+    });
+    widgetStore.setState({
+      getToken, activity: { ...demoActivity, referralsCursor: "friends", rewardsCursor: "more" },
+    });
+    const send = vi.fn().mockResolvedValueOnce(refused()).mockImplementationOnce(() => {
+      started.resolve();
+      return retry.promise;
+    }).mockResolvedValue(refused());
+    vi.stubGlobal("fetch", send);
+    const first = loadMore("rewards");
+    await started.promise;
+    const second = loadMore("referrals");
+    await requested.promise;
+    retry.resolve(refused());
+    await first;
+    refresh.resolve("third");
+    await second;
+    expect(widgetStore.getState().activity.state).toBe("ended");
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it("does not follow a pagination redirect or append its response", async () => {
     const { widgetStore, loadMore } = await loaded();
     widgetStore.setState(({ activity }) => ({ activity: { ...activity, rewardsCursor: "p/2" } }));
@@ -223,4 +281,45 @@ describe("loadActivity", () => {
     expect(widgetStore.getState().activity.state).toBe("error");
     log.mockRestore();
   });
+});
+
+it("shares an in-flight refresh when the Rewards tab reopens with stale rows", async () => {
+  const { widgetStore, demoActivity, loadActivity, refreshActivity } = await loaded();
+  widgetStore.setState({ activity: { ...demoActivity, loadedAt: Date.now() - 61_000 } });
+  const gates = Promise.withResolvers<void>();
+  const fetcher = vi.fn(async () => {
+    await gates.promise;
+    return ok({ items: [], nextCursor: null, summary: null });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const refresh = loadActivity();
+  refreshActivity();
+  expect(widgetStore.getState().activity.rewards).toEqual(demoActivity.rewards);
+  gates.resolve();
+  await refresh;
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(widgetStore.getState().activity.rewards).toEqual([]);
+});
+
+it("ignores an older retry's 401 after another read installed a working token", async () => {
+  const { widgetStore, loadMore, loadActivity } = await loaded();
+  const older = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const getToken = vi.fn().mockResolvedValueOnce("second").mockResolvedValueOnce("third");
+  widgetStore.setState(({ activity }) => ({ getToken, activity: { ...activity, rewardsCursor: "next" } }));
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const bearer = new Headers(init.headers).get("authorization");
+    if (bearer === "Bearer second" && url.includes("?cursor=")) {
+      started.resolve();
+      return older.promise;
+    }
+    return bearer === "Bearer third" ? ok({ items: [], nextCursor: null, summary }) : new Response(null, { status: 401 });
+  });
+  const page = loadMore("rewards");
+  await started.promise;
+  await loadActivity();
+  expect(widgetStore.getState()).toMatchObject({ token: "third", activity: { state: "ready" } });
+  older.resolve(new Response(null, { status: 401 }));
+  await page;
+  expect(widgetStore.getState().activity).toMatchObject({ state: "ready", summary });
 });

@@ -30,9 +30,10 @@ beforeAll(async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   window.matchMedia = (media) => Object.assign(new EventTarget(), { media, matches: false }) as MediaQueryList;
   // jsdom does not implement constructable sheets or CSS.supports.
-  CSSStyleSheet.prototype.replaceSync ??= function (css) { this.insertRule(css.split("\n")[0]!); };
+  if (typeof CSSStyleSheet.prototype.replaceSync !== "function")
+    CSSStyleSheet.prototype.replaceSync = function (css) { this.insertRule(css.split("\n")[0]!); };
   const probe = document.createElement("div");
-  if (!globalThis.CSS?.supports) Reflect.set(globalThis, "CSS", {
+  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") Reflect.set(globalThis, "CSS", {
     ...globalThis.CSS,
     supports(property: string, value: string) {
       probe.style.removeProperty(property);
@@ -91,15 +92,26 @@ it("respects the live attribution owner on each init even if the URL and cookie 
   history.replaceState(null, "", "/?refcode=fresh");
   document.cookie = "refref-refcode=stale";
   let code: string | undefined;
-  Reflect.set(window, "RefRefAttribution", { getCode: () => code });
+  const owner = { getCode: () => code };
+  Reflect.set(window, "RefRefAttribution", owner);
   const bodies: unknown[] = [];
   vi.stubGlobal("fetch", async (_url: string, request: RequestInit) => {
-    bodies.push(JSON.parse(String(request.body)));
+    if (typeof request.body !== "string") throw new TypeError("Expected a JSON request body");
+    bodies.push(JSON.parse(request.body));
     return ok(config);
   });
   try {
     for (code of [undefined, "granted", undefined]) await act(() => api().init(init));
-    expect(bodies).toEqual([{ productId: "store" }, { productId: "store", refcode: "granted" }, { productId: "store" }]);
+    Reflect.set(window, "RefRefAttribution", { capture: vi.fn() });
+    await act(() => api().init(init));
+    Reflect.deleteProperty(window, "RefRefAttribution");
+    await act(() => api().init(init));
+    Reflect.set(window, "RefRefAttribution", owner);
+    await act(() => api().init(init));
+    expect(bodies).toEqual([
+      { productId: "store" }, { productId: "store", refcode: "granted" }, { productId: "store" },
+      { productId: "store" }, { productId: "store", refcode: "fresh" }, { productId: "store" },
+    ]);
   } finally {
     Reflect.deleteProperty(window, "RefRefAttribution");
   }
@@ -147,7 +159,7 @@ async function mountClassic(title: string) {
   const portal = shadow.querySelector<HTMLDivElement>("[data-refref-portal]")!;
   return {
     launcher, portal, changes,
-    async unmount() {
+    unmount: async () => {
       await act(async () => view.unmount());
       host.remove();
     },
@@ -291,4 +303,17 @@ it("distinguishes F keys and keeps harmless old values without handing them to C
     expect(validClassicVariable(name, value), name).toBe(true);
   for (const [name, value] of [["--unknown", "#fff"], ["--primary", "rgb(foo)"], ["--shadow-opacity", "1.1"], ["--shadow-opacity", "NaN"], ["--radius", "8vh"], ["--shadow", "1px 2px var(--a)"], ["--font-sans", "A; @import 'hack'"], ["--font-sans", "u\\rl(hack)"], ["--accent", "#fff; color:red"], ["--primary", "url(https://outside.example)"]] as const)
     expect(validClassicVariable(name, value), name).toBe(false);
+});
+
+it("returns the ready classic push result, including a refused initialization", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(ok(config)).mockResolvedValueOnce(new Response(null, { status: 401 })));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await act(async () => {
+    await expect(api().push(["init", init])).resolves.toBeUndefined();
+  });
+  expect(api().push(["getConfig"])).toEqual(config);
+  await act(async () => {
+    await expect(api().push(["init", init])).rejects.toThrow(/401/);
+  });
+  expect(api().push(["getConfig"])).toEqual({ ...config, referralLink: "" });
 });

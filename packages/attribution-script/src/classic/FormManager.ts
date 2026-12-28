@@ -83,6 +83,10 @@ export class FormManager {
     // the same turn. Guard its document even before the observer sees it.
     const tree = Node.prototype.getRootNode.call(form);
     const root = tree.nodeType === Node.DOCUMENT_FRAGMENT_NODE && "host" in tree ? tree : document;
+    if (field && (field.root !== root || field.input.form !== form || field.input.name !== FIELD)) {
+      this.detach(form);
+      field = undefined;
+    }
     // A parser or framework may add its own input after we attached ours.
     let existing: HTMLInputElement | undefined;
     const controls: HTMLFormControlsCollection = Reflect.get(HTMLFormElement.prototype, "elements", form);
@@ -92,7 +96,7 @@ export class FormManager {
         break;
       }
     }
-    if (field && (field.root !== root || field.input.form !== form || field.input.name !== FIELD || (existing && field.original === undefined))) {
+    if (field && existing && field.original === undefined) {
       this.detach(form);
       field = undefined;
     }
@@ -144,13 +148,15 @@ export class FormManager {
     else if (field.input.value === field.written) field.input.value = field.original;
   }
 
-  updateCode(code: string): void {
-    // Includes explicitly attached fields, even in false mode.
+  updateCode(code: string | undefined): void {
     for (const [form, field] of this.attached) {
-      if (field.input.form !== form || !this.safe(form)) this.detach(form);
-      else {
-        field.input.value = code;
-        field.written = code;
+      if (field.input.form !== form) this.detach(form);
+      // A framework or the parser may have replaced or renamed the control.
+      else if (code !== undefined) this.attachTo(form, code);
+      else if (field.input.name !== FIELD || !this.safe(form)) this.detach(form);
+      else if (field.input.value === field.written) {
+        field.input.value = field.original ?? "";
+        field.written = undefined;
       }
     }
   }

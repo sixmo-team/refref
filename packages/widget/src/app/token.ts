@@ -11,7 +11,7 @@ export function takeFragmentToken(): string | undefined {
   const token = new URLSearchParams(location.hash.slice(1)).get("token");
   if (token === null) return undefined;
   history.replaceState(history.state, "", location.pathname + location.search);
-  return token || undefined;
+  return token.trim() || undefined;
 }
 
 /**
@@ -34,7 +34,8 @@ export function createTokenChannel(bridge: Bridge | undefined) {
       const settle = (token: unknown) => {
         clearTimeout(timer);
         answer = undefined;
-        if (typeof token === "string" && token) resolve(token);
+        const jwt = typeof token === "string" && token.trim();
+        if (jwt) resolve(jwt);
         else reject(new Error("The app passed no Widget token."));
       };
       const timer = setTimeout(() => settle(undefined), tokenTimeoutMs);
@@ -42,7 +43,12 @@ export function createTokenChannel(bridge: Bridge | undefined) {
     }).finally(() => {
       pending = undefined;
     });
-    bridge({ type: "refref:token" });
+    try {
+      bridge({ type: "refref:token" });
+    } catch {
+      // A detached WebView channel can fail synchronously.
+      setToken(undefined);
+    }
     return pending;
   };
   return { request, setToken };

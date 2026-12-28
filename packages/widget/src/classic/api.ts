@@ -23,5 +23,7 @@ export interface RefRefClient {
   readonly isOpen: boolean;
   setConfig(config: Partial<LegacyWidgetConfig>): void;
   getConfig(): LegacyWidgetConfig;
+  push(command: ["init", LegacyInit]): Promise<void>;
+  push(command: ["getConfig"]): LegacyWidgetConfig;
   push(command: RefRefCommand): void;
 }

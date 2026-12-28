@@ -19,9 +19,12 @@ export async function sendWithToken(
   request: (token: string) => Promise<Response>,
 ) {
   const response = await request(token);
-  const current = () => widgetStore.getState().session === session;
-  const { getToken, token: latest, activity } = widgetStore.getState();
-  if (response.status !== 401 || !getToken || !current() || activity.state === "ended") return response;
+  const current = () => {
+    const state = widgetStore.getState();
+    return state.session === session && state.activity.state !== "ended";
+  };
+  const { getToken, token: latest } = widgetStore.getState();
+  if (response.status !== 401 || !getToken || !current()) return response;
   if (latest && latest !== token) return request(latest);
   let fresh: string;
   try {

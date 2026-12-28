@@ -5,7 +5,7 @@ import {
 } from "@refref/api-contracts/v1";
 import { sampleActivity } from "@refref/ui/lib/widget-samples";
 import { privateRequest } from "./browser";
-import { SessionEnded, sendWithToken } from "./request";
+import { sendWithToken } from "./request";
 import { widgetStore, type WidgetActivity } from "./store";
 
 /**
@@ -17,6 +17,7 @@ import { widgetStore, type WidgetActivity } from "./store";
 
 /** The first pages are fresh for 60 seconds when the Rewards tab opens. */
 const freshMs = 60_000;
+let refreshing: number | undefined;
 
 /** One page of a list, with the token of the current `init`. */
 async function fetchPage<T>(
@@ -30,32 +31,33 @@ async function fetchPage<T>(
   const query = cursor
     ? `?${new URLSearchParams({ cursor } satisfies WidgetActivityQuery)}`
     : "";
-  const response = await sendWithToken(session, token, (bearer) =>
-    fetch(`${apiUrl}/v1/widget/${list}${query}`, {
+  let sent = token;
+  const response = await sendWithToken(session, token, (bearer) => {
+    sent = bearer;
+    return fetch(`${apiUrl}/v1/widget/${list}${query}`, {
       ...privateRequest,
       headers: { Authorization: `Bearer ${bearer}` },
-    }),
-  );
-  if (response.status === 401) throw new SessionEnded();
+    });
+  });
+  // Another page may have replaced even the retry's bearer in the meantime.
+  if (response.status === 401 && widgetStore.getState().token === sent) update(session, { state: "ended" });
   if (!response.ok) throw new Error(`The ${list} read failed.`);
-  return { session, page: parse(await response.json()) };
+  return parse(await response.json());
 }
 
 const parseReferrals = (body: unknown) =>
   widgetReferralsResponseSchema.parse(body);
 const parseRewards = (body: unknown) => widgetRewardsResponseSchema.parse(body);
 
-/** Keeps a change only when no later `init` replaced the one of the read. */
+/** Only `init` can replace an ended session, never an older read. */
 function update(session: number, change: Partial<WidgetActivity>) {
-  if (widgetStore.getState().session !== session) return;
-  widgetStore.setState((state) => ({
+  const state = widgetStore.getState();
+  if (state.session !== session || state.activity.state === "ended") return;
+  widgetStore.setState({
     activity: { ...state.activity, ...change },
-  }));
+    latestRewardAt: change.summary === undefined ? state.latestRewardAt : change.summary?.latestRewardAt ?? null,
+  });
 }
-
-/** The state after a failed read: `ended` for a refused token. */
-const failedState = (error: unknown): WidgetActivity["state"] =>
-  error instanceof SessionEnded ? "ended" : "error";
 
 /**
  * Loads the first page of both lists. `init` calls it while the token is
@@ -67,7 +69,8 @@ export async function loadActivity() {
   const { session, demo, activity, status, rewardsOnly } =
     widgetStore.getState();
   // Only a Program shown by init has a Rewards tab.
-  if (demo || activity.state === "ended" || (status !== "enrolled" && !rewardsOnly)) return;
+  if (demo || refreshing === session || activity.state === "ended" || (status !== "enrolled" && !rewardsOnly)) return;
+  refreshing = session;
   update(session, {
     state: activity.loadedAt === 0 ? "loading" : activity.state,
   });
@@ -78,20 +81,18 @@ export async function loadActivity() {
     ]);
     update(session, {
       state: "ready",
-      summary: rewards.page.summary,
-      referrals: referrals.page.items,
-      referralsCursor: referrals.page.nextCursor,
-      rewards: rewards.page.items,
-      rewardsCursor: rewards.page.nextCursor,
+      summary: rewards.summary,
+      referrals: referrals.items,
+      referralsCursor: referrals.nextCursor,
+      rewards: rewards.items,
+      rewardsCursor: rewards.nextCursor,
       loadedAt: Date.now(),
     });
-    // The newest Reward may be newer than the one of init.
-    const latest = rewards.page.summary?.latestRewardAt ?? null;
-    if (widgetStore.getState().session === session)
-      widgetStore.setState({ latestRewardAt: latest });
-  } catch (error) {
+  } catch {
     console.error("Failed to load RefRef rewards");
-    update(session, { state: failedState(error) });
+    update(session, { state: "error" });
+  } finally {
+    if (refreshing === session) refreshing = undefined;
   }
 }
 
@@ -111,8 +112,8 @@ export async function loadMore(list: "referrals" | "rewards") {
   try {
     const page =
       list === "referrals"
-        ? (await fetchPage("referrals", cursor, parseReferrals)).page
-        : (await fetchPage("rewards", cursor, parseRewards)).page;
+        ? await fetchPage("referrals", cursor, parseReferrals)
+        : await fetchPage("rewards", cursor, parseRewards);
     const current = widgetStore.getState().activity;
     // A reload replaced the list, or another read already consumed the cursor.
     if (current.loadedAt !== activity.loadedAt || current[cursorKey] !== cursor || current.state === "ended") return;
@@ -134,10 +135,8 @@ export async function loadMore(list: "referrals" | "rewards") {
             rewardsCursor: page.nextCursor,
           },
     );
-  } catch (error) {
+  } catch {
     console.error("Failed to load more RefRef rewards");
-    // The lists that loaded stay; only a session that ended is shown.
-    if (error instanceof SessionEnded) update(session, { state: "ended" });
   }
 }
 

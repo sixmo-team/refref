@@ -164,6 +164,53 @@ describe("classic referral forms", () => {
     expect(values(tagged)).toEqual(["original"]);
   });
 
+  it("replaces a removed external field and restores its merchant value", async () => {
+    const tagged = form();
+    tagged.id = "signup";
+    const wrapper = document.body.appendChild(document.createElement("section"));
+    wrapper.innerHTML = '<input form="signup" name="refcode" type="hidden" value="original">';
+    const attribution = await load();
+    expect(values(tagged)).toEqual(["fresh"]);
+    wrapper.remove();
+    await Promise.resolve();
+    expect(values(tagged)).toEqual(["fresh"]);
+    expect(wrapper.querySelector("input")!.value).toBe("original");
+    attribution.setConsent(false);
+    expect(values(tagged)).toEqual([]);
+  });
+
+  it("restores the previous body and follows the new forms when an SPA swaps the body", async () => {
+    const body = document.body;
+    const previous = form();
+    previous.innerHTML = '<input name="refcode" value="merchant">';
+    const attribution = await load();
+    expect(values(previous)).toEqual(["fresh"]);
+    try {
+      body.replaceWith(document.createElement("body"));
+      const next = form();
+      await Promise.resolve();
+      expect(values(previous)).toEqual(["merchant"]);
+      expect(values(next)).toEqual(["fresh"]);
+      attribution.setConsent(false);
+      expect(values(next)).toEqual([]);
+    } finally {
+      document.body.replaceWith(body);
+    }
+  });
+
+  it("keeps a single merchant field when a manual attachment moves into a shadow root", async () => {
+    const tagged = form();
+    tagged.innerHTML = '<input name="refcode" type="hidden" value="merchant">';
+    const attribution = await load({ autoAttach: "false" });
+    attribution.attachTo(tagged);
+    const shadow = document.body.appendChild(document.createElement("div")).attachShadow({ mode: "open" });
+    shadow.append(tagged);
+    attribution.attachTo(tagged);
+    expect(values(tagged)).toEqual(["fresh"]);
+    attribution.setConsent(false);
+    expect(values(tagged)).toEqual(["merchant"]);
+  });
+
   it("reconnects a marked form after its fields are cleared by an SPA", async () => {
     const tagged = form();
     await load();
@@ -409,10 +456,26 @@ describe("classic storage and consent", () => {
 
   it("does not expose an immediately expired code during parsing", async () => {
     vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    document.cookie = "refref-refcode=old; Path=/";
     const attribution = await load({ cookieOptions: '{"Max-Age":0}' });
     expect(attribution.getCode()).toBeUndefined();
+    expect(document.cookie).toBe("refref-refcode=old");
     document.dispatchEvent(new Event("DOMContentLoaded"));
     expect(document.cookie).toBe("");
+  });
+
+  it("applies the final parser lifetime even when an earlier tag would expire the code", async () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    const tagged = form();
+    const attribution = await load({ cookieOptions: '{"Max-Age":"0"}' });
+    expect(attribution.getCode()).toBeUndefined();
+    attribution.attachTo(tagged);
+    expect(values(tagged)).toEqual([""]);
+    configure({ cookieOptions: '{"Max-Age":3600}' });
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(attribution.getCode()).toBe("fresh");
+    expect(values(tagged)).toEqual(["fresh"]);
+    expect(document.cookie).toBe("refref-refcode=fresh");
   });
 
   it.each([{ "Max-Age": 0 }, { Expires: "Thu, 01 Jan 1970 00:00:00 GMT" }])("honors immediate expiry %j", async (options) => {
@@ -460,4 +523,63 @@ it("keeps both forms empty when neither the URL nor storage supplies a code", as
   expect(values(tagged)).toEqual([]);
   expect(values(plain)).toEqual([]);
   expect(document.cookie).toBe("");
+});
+
+it("keeps classic text cookie options and expires the form with the cookie", async () => {
+  vi.useFakeTimers();
+  const writes = vi.spyOn(document, "cookie", "set");
+  const tagged = form();
+  const attribution = await load({ cookieOptions: '{"Max-Age":"2","SameSite":"strict","Priority":"high"}' });
+  const cookie = writes.mock.calls[0]?.[0];
+  expect(cookie).toContain("SameSite=Strict");
+  expect(cookie).toContain("Priority=High");
+  expect(cookie).toContain("Max-Age=2");
+  expect(values(tagged)).toEqual(["fresh"]);
+  vi.advanceTimersByTime(2001);
+  expect(attribution.getCode()).toBeUndefined();
+  expect(values(tagged)).toEqual([]);
+});
+
+it("restores manual fields after a provisional expiry even with auto-attach off", async () => {
+  vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+  const plain = form(false);
+  const owned = form(false);
+  owned.innerHTML = '<input name="refcode" value="host">';
+  const attribution = await load({ autoAttach: "false", cookieOptions: '{"Max-Age":"0"}' });
+  attribution.attachTo(plain);
+  attribution.attachTo(owned);
+  expect(attribution.getCode()).toBeUndefined();
+  expect(values(plain)).toEqual([""]);
+  expect(values(owned)).toEqual(["host"]);
+  configure({ cookieOptions: '{"Max-Age":3600}' });
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  expect(values(plain)).toEqual(["fresh"]);
+  expect(values(owned)).toEqual(["fresh"]);
+  attribution.setConsent(false);
+  expect(values(plain)).toEqual([]);
+  expect(values(owned)).toEqual(["host"]);
+});
+
+it("reconciles manual fields added or repurposed while the document is loading", async () => {
+  vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+  const parsed = form(false);
+  const renamed = form(false);
+  renamed.innerHTML = '<input name="refcode" value="host">';
+  const api = await load({ autoAttach: "false", cookieOptions: '{"Max-Age":0}' });
+  api.attachTo(parsed);
+  api.attachTo(renamed);
+  expect(api.getCode()).toBeUndefined();
+  parsed.insertAdjacentHTML("beforeend", '<input name="refcode" value="original">');
+  const coupon = renamed.querySelector("input")!;
+  coupon.name = "coupon";
+  coupon.value = "discount";
+  configure({ cookieOptions: '{"Max-Age":3600}' });
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  expect(values(parsed)).toEqual(["fresh"]);
+  expect(values(renamed)).toEqual(["fresh"]);
+  expect(new FormData(renamed).get("coupon")).toBe("discount");
+  api.teardown();
+  expect(values(parsed)).toEqual(["original"]);
+  expect(values(renamed)).toEqual([]);
+  expect(coupon.value).toBe("discount");
 });

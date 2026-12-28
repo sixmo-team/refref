@@ -326,3 +326,30 @@ describe("window.RefRef", () => {
     }
   });
 });
+
+it("does not let a retained demo config change the next account's defaults", async () => {
+  // Load after resetModules: each test starts with its own window.RefRef queue.
+  const api = (await import("./refref")).initRefRef();
+  await api.init({ token: "first", demo: true });
+  const saved = api.getConfig();
+  saved.launcher.text = "First user's promo";
+  await api.init({ token: "second", demo: true });
+  expect(api.getConfig().launcher.text).toBe("");
+});
+
+it("does not reopen the next floating panel via commands issued in inline mode", async () => {
+  // A fresh proxy is needed for each initial queue.
+  const api = (await import("./refref")).initRefRef();
+  const demo = { token: "demo", demo: true };
+  await api.init(demo);
+  api.open();
+  await api.init({ ...demo, mount: "#card" });
+  expect(api.isOpen).toBe(false);
+  api.open();
+  expect(api.isOpen).toBe(false);
+  window.RefRef.push(["toggle"]);
+  await api.init(demo);
+  expect(api.isOpen).toBe(false);
+  api.toggle();
+  expect(api.isOpen).toBe(true);
+});

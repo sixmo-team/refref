@@ -1,3 +1,5 @@
+import { parseUrl } from "@refref/types";
+
 export const privateRequest = {
   credentials: "omit",
   redirect: "error",
@@ -7,12 +9,10 @@ export const privateRequest = {
 /** Credential endpoints are canonical origins, not arbitrary URL bases.
  * Only local test receivers may use plain HTTP. */
 export function apiOrigin(value: string | undefined): string {
-  if (typeof value === "string" && URL.canParse(value)) {
-    const url = new URL(value);
-    if ((value === url.origin || value === `${url.origin}/`) &&
-        (url.protocol === "https:" || (url.protocol === "http:" &&
-          /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname)))) return url.origin;
-  }
+  const url = typeof value === "string" ? parseUrl(value) : null;
+  if (url && (value === url.origin || value === `${url.origin}/`) &&
+      (url.protocol === "https:" || (url.protocol === "http:" &&
+        /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname)))) return url.origin;
   throw new TypeError("RefRef requires a trusted API origin");
 }
 

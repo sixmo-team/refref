@@ -159,8 +159,9 @@ export function activityRows(
           icon,
           title: name,
           detail,
-          status:
-            referral.status === "cancelled" ? "Cancelled" : "No reward yet",
+          // The two lists have independent cursors; a reward may load later.
+          status: referral.status === "cancelled" ? "Cancelled"
+            : referral.status === "rewarded" ? "Rewarded" : "No reward yet",
           tone: "text-muted-foreground",
         },
       ];
@@ -321,8 +322,8 @@ export function ReferralWidgetRewards({
     [referrals, rewards],
   );
   if (state === "loading") return <Loading />;
-  if (state === "error" && rewards.length === 0 && referrals.length === 0)
-    return (
+  const failure =
+    state === "error" && (
       <Notice
         action={
           onRetry && (
@@ -342,8 +343,9 @@ export function ReferralWidgetRewards({
     );
 
   const empty = rewards.length === 0 && referrals.length === 0;
+  if (failure && empty) return failure;
   const more =
-    onMoreReferrals || onMoreRewards
+    state !== "ended" && (onMoreReferrals || onMoreRewards)
       ? () => {
           onMoreReferrals?.();
           onMoreRewards?.();
@@ -352,6 +354,7 @@ export function ReferralWidgetRewards({
 
   return (
     <div className="flex flex-col gap-(--widget-space)">
+      {failure}
       {state === "ended" && (
         <Notice>
           Your session ended. {app ? reopenHint : "Reload the page"} to see new

@@ -96,7 +96,10 @@ test("classic owner controls init through denial, grant, revocation and expiry",
 
 for (const loading of ["", "defer"]) {
   test(`queued classic init respects a later ${loading || "blocking"} consent owner`, async (t) => {
-    const { page, shop } = await install(t, `<script>window.RefRef = [["init", ${JSON.stringify(params)}]]</script>
+    const { page, shop } = await install(t, `<script>
+      // The parser-blocking bundle must work on iOS 16.4 and Android WebView 111.
+      delete Promise.withResolvers; delete URL.canParse;
+      window.RefRef = [["init", ${JSON.stringify(params)}]]</script>
       <script ${loading} src="/widget.js"></script>
       <script ${loading} src="/attribution.js" data-refref-consent="false"></script>`);
     await page.getByTestId("refref-widget-trigger").waitFor();
@@ -229,9 +232,14 @@ test("classic preload and repeated open preserve the dialog; clipboard distingui
 test("native preload survives an invalid launcher and the same launcher still toggles", async (t) => {
   const { page, shop } = await install(t, `<script>window.RefRef = [["setConfig", {launcher:{position:"top-left"}}],
     ["init", {token:"demo",demo:true}], ["open"]]</script><script src="/native.js"></script>
-    <button id="outside">Shop</button>`);
+    <script>
+      window.RefRef.setConfig({title:"Queued from a blocking script"});
+      window.RefRef.push(["toggle"]);
+      window.RefRef.toggle();
+    </script><button id="outside">Shop</button>`);
   const launcher = page.getByTestId("refref-widget-trigger");
   await page.getByRole("dialog").waitFor();
+  assert.equal(await page.evaluate(() => window.RefRef.getConfig().title), "Queued from a blocking script");
   await launcher.click();
   assert.equal(await page.evaluate(() => window.RefRef.isOpen), false);
   await launcher.click();

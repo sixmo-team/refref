@@ -6,6 +6,7 @@ import {
   widgetDefaultTitle,
   type WidgetBrand,
   allowedDestination,
+  parseUrl,
 } from "@refref/types";
 import type { WidgetDisplayConfig } from "./referral-widget-presentation.js";
 import {
@@ -74,7 +75,7 @@ declare global {
  * embedding document's host and URLs received in init grant no permission. */
 export function widgetImageUrl(candidate: string | null): string | null {
   const origin = import.meta.env.VITE_ASSETS_URL;
-  if (!origin || !candidate || !URL.canParse(origin) || new URL(origin).origin !== origin ||
+  if (!origin || !candidate || parseUrl(origin)?.origin !== origin ||
       !/^https:\/\//.test(origin) || /[\\\s]/.test(candidate)) return null;
   return allowedDestination(candidate, [origin]);
 }
@@ -197,7 +198,7 @@ export function ReferralWidgetPanel({
 }: ReferralWidgetPanelProps) {
   const [ownTab, setOwnTab] = useState<WidgetTab>("share");
   const [helpOpen, setHelpOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedValue, setCopiedValue] = useState<string>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const fieldId = useId();
   const { setBody, edges } = useScrollEdges();
@@ -228,16 +229,18 @@ export function ReferralWidgetPanel({
     onTabChange?.(next);
   };
 
+  const copied = copiedValue === shared;
   const copyAttempt = useRef(0);
+  useEffect(() => () => { copyAttempt.current++; }, [shared]);
   const copy = async () => {
     const attempt = ++copyAttempt.current;
-    setCopied(false);
+    setCopiedValue(undefined);
     clearTimeout(timer.current);
     try {
       await navigator.clipboard.writeText(shared);
       if (attempt !== copyAttempt.current) return;
-      setCopied(true);
-      timer.current = setTimeout(() => setCopied(false), 2000);
+      setCopiedValue(shared);
+      timer.current = setTimeout(() => setCopiedValue(undefined), 2000);
     } catch {
       // A page without clipboard access: the field stays selectable.
     }

@@ -68,6 +68,17 @@ describe("a token from the app through the bridge", () => {
     await expect(next).resolves.toBe("next.jwt");
   });
 
+  it("allows an immediate retry after the app cannot receive the token request", async () => {
+    vi.useFakeTimers();
+    const bridge = vi.fn().mockImplementationOnce(() => { throw new Error("channel closed"); });
+    const { request, setToken } = createTokenChannel(bridge);
+    await expect(request!()).rejects.toThrow("no Widget token");
+    const retry = request!();
+    setToken("retry.jwt");
+    await expect(retry).resolves.toBe("retry.jwt");
+    expect(bridge).toHaveBeenCalledTimes(2);
+  });
+
   it("fails at once when the app passes no token", async () => {
     const { request, setToken } = channel();
     const pending = request();
@@ -83,4 +94,17 @@ describe("a token from the app through the bridge", () => {
     expect(tokens.request).toBeUndefined();
     expect(() => tokens.setToken("jwt")).not.toThrow();
   });
+});
+
+it("does not keep a blank fragment or bridge token across WebView retries", async () => {
+  history.replaceState(null, "", "/app/widget#token=%20");
+  expect(takeFragmentToken()).toBeUndefined();
+  expect(location.hash).toBe("");
+  const { request, setToken } = createTokenChannel(() => {});
+  const blank = request!();
+  setToken(" ");
+  await expect(blank).rejects.toThrow("no Widget token");
+  const next = request!();
+  setToken("fresh.jwt");
+  await expect(next).resolves.toBe("fresh.jwt");
 });

@@ -1,4 +1,4 @@
-import { allowedDomain } from "./cookie-domain.js";
+import { allowedDomain, readCookie } from "./cookie-domain.js";
 
 /**
  * The landing script: it exchanges the handoff of a referral click with
@@ -14,10 +14,19 @@ const cookieMaxAge = 90 * 24 * 60 * 60;
 const script = typeof document === "undefined" ? null : document.currentScript;
 const apiUrl = captureOrigin(script?.dataset.apiUrl ?? import.meta.env.VITE_REFREF_API_ENDPOINT);
 
+// The standalone landing script also runs on WebViews without URL.canParse.
+function parseUrl(value: string) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
 function captureOrigin(value: string | undefined) {
-  if (!value || !URL.canParse(value)) return;
-  const url = new URL(value);
-  if (value !== url.origin && value !== `${url.origin}/`) return;
+  if (!value) return;
+  const url = parseUrl(value);
+  if (!url || (value !== url.origin && value !== `${url.origin}/`)) return;
   if (url.protocol === "https:" || (url.protocol === "http:" &&
       /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname))) return url.origin;
 }
@@ -56,22 +65,11 @@ interface App {
   };
   showBranding: boolean;
 }
-/** The newest exchange of this page load that returned the Project's app. */
-let arrival: { handle: string; app: App } | undefined;
 /** Closes the open iOS interstitial, if one is open. */
 let closeInterstitial: (() => void) | undefined;
 
 const handoff = () =>
   new URL(window.location.href).searchParams.get("refref_handoff");
-
-function readCookie(name: string): string | undefined {
-  const prefix = `${name}=`;
-  for (const pair of document.cookie.split(";")) {
-    const item = pair.trim();
-    if (item.startsWith(prefix)) return item.slice(prefix.length) || undefined;
-  }
-  return undefined;
-}
 
 /**
  * The registrable domain of the page, so that every subdomain (`app.`,
@@ -110,7 +108,6 @@ function writeHandle(handle: string, signal?: AbortSignal) {
   if (!signal) return;
   const withdraw = () => {
     detachGrant = undefined;
-    arrival = undefined;
     closeInterstitial?.();
     if (readCookie(cookieName) === handle)
       document.cookie = `${cookieName}=; Path=/; Max-Age=0; ${scope}`;
@@ -159,36 +156,31 @@ async function drain(attempt: Capture) {
   let handle = stored && handlePattern.test(stored) ? stored : undefined;
   while (token) {
     // A newer arrival, even a refused one, supersedes the last store invitation.
-    arrival = undefined;
     closeInterstitial?.();
-    const result = await exchange(token, handle, attempt.signal);
+    // A transient failure leaves this handoff for retry, but a new SPA
+    // arrival that joined the same capture still needs its own exchange.
+    const result = await exchange(token, handle, attempt.signal).catch(() => null);
     if (!current(attempt)) return;
     const url = new URL(window.location.href);
-    if (url.searchParams.get("refref_handoff") === token) {
-      if (result) {
-        writeHandle(result.handle, attempt.signal);
-        if (result.app) arrival = { handle: result.handle, app: result.app };
-      }
+    const accepted = url.searchParams.get("refref_handoff") === token;
+    if (accepted) {
+      if (result === null) return;
+      if (result) writeHandle(result.handle, attempt.signal);
       // A refused handoff (forged, expired, or of an ended Program) stays refused.
-      url.searchParams.delete("refref_handoff", token);
+      // Older browsers ignore the value argument of URLSearchParams.delete.
+      const remaining = new URLSearchParams();
+      for (const [key, value] of url.searchParams) {
+        if (key !== "refref_handoff" || value !== token) remaining.append(key, value);
+      }
+      url.search = remaining.toString();
       window.history.replaceState(window.history.state, "", url);
     }
     // A grant covers only its original handoff. Automatic capture continues
     // linking SPA arrivals without first writing a superseded response.
-    if (attempt.signal) return;
+    token = attempt.signal ? null : handoff();
+    if (!token && accepted) return result;
     handle = result?.handle ?? handle;
-    token = handoff();
   }
-}
-
-/**
- * Two tabs that start without a handle must not start two handles, so the
- * exchanges of one origin run one after the other. Web Locks exist only in
- * secure contexts; without them, capture runs unlocked.
- */
-function underLock(work: () => Promise<void>) {
-  if (!("locks" in navigator)) return work();
-  return navigator.locks.request("refref-attribution-capture", work);
 }
 
 /** A script tag value that matches the pattern, else undefined. */
@@ -252,9 +244,9 @@ function brandAsset(value: string | null) {
   if (!value) return;
   const origin = import.meta.env.VITE_ASSETS_URL;
   if (origin && typeof value === "string" && value.startsWith("https://") &&
-      !/[\\,\s]/.test(value) && URL.canParse(value)) {
-    const url = new URL(value);
-    if (url.origin === origin && !url.username && !url.password) return url.href;
+      !/[\\,\s]/.test(value)) {
+    const url = parseUrl(value);
+    if (url?.origin === origin && !url.username && !url.password) return url.href;
   }
   console.warn("RefRef: blocked an image outside the configured asset policy.");
 }
@@ -371,17 +363,20 @@ function showInterstitial(handle: string, appStoreId: string, app: App) {
   dialog.setAttribute("aria-describedby", "note");
   shadow.append(element("div", { className: "backdrop" }, dialog));
 
-  const previous = document.activeElement;
+  const listeners = new window.AbortController();
+  const { signal } = listeners;
+  let previous: Element | null;
   const dismiss = () => {
-    host.remove();
-    document.removeEventListener("keydown", keydown);
+    listeners.abort();
     closeInterstitial = undefined;
+    if (!host.isConnected) return;
+    host.remove();
     if (previous instanceof HTMLElement) previous.focus();
   };
   // The dialog is modal: Escape closes it, and Tab keeps the focus in it.
   const focusable: HTMLElement[] = [primary, secondary, ...badge];
   const keydown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") dismiss();
+    if (!host.isConnected || event.key === "Escape") return dismiss();
     if (event.key !== "Tab") return;
     event.preventDefault();
     const at = focusable.indexOf(shadow.activeElement as HTMLElement);
@@ -396,7 +391,7 @@ function showInterstitial(handle: string, appStoreId: string, app: App) {
   };
   primary.addEventListener("click", () => {
     const store = () => {
-      if (host.isConnected) window.location.assign(`https://apps.apple.com/app/id${appStoreId}`);
+      if (!signal.aborted && host.isConnected) window.location.assign(`https://apps.apple.com/app/id${appStoreId}`);
     };
     const link = `${window.location.origin}/?refref_handle=${encodeURIComponent(handle)}`;
     try {
@@ -404,12 +399,21 @@ function showInterstitial(handle: string, appStoreId: string, app: App) {
     } catch {
       store();
     }
-  });
-  secondary.addEventListener("click", dismiss);
-  document.addEventListener("keydown", keydown);
-  document.body.append(host);
+  }, { signal });
+  secondary.addEventListener("click", dismiss, { signal });
+  // A blocking tag in the head can finish the exchange before a body exists.
+  const page: { readonly body: HTMLElement | null } = document;
+  const mount = () => {
+    const body = page.body;
+    if (!body) return;
+    previous = document.activeElement;
+    body.append(host);
+    document.addEventListener("keydown", keydown, { signal });
+    primary.focus();
+  };
   closeInterstitial = dismiss;
-  primary.focus();
+  if (page.body) mount();
+  else document.addEventListener("DOMContentLoaded", mount, { once: true, signal });
 }
 
 /**
@@ -419,11 +423,8 @@ function showInterstitial(handle: string, appStoreId: string, app: App) {
  * identifier exists. `data-mobile="off"` turns it off on the page. A failure
  * leaves the page as it is.
  */
-function openApp() {
-  const found = arrival;
-  arrival = undefined;
-  if (!found || mobileOff) return;
-  const { handle, app } = found;
+function openApp(handle: string, app: App) {
+  if (mobileOff) return;
   try {
     const platform = phone();
     if (platform === "android" && app.androidRedirect === true) {
@@ -456,23 +457,30 @@ export function capture(signal?: AbortSignal): Promise<void> {
   if (!token) return Promise.resolve();
   const attempt: Capture = { token, signal };
   pending = attempt;
-  attempt.promise = underLock(() => drain(attempt))
+  // Serialize tabs so they share the first handle. Outside secure contexts,
+  // run unlocked. Only this drain's last accepted arrival can open the store.
+  const work = () => drain(attempt);
+  const result = "locks" in navigator
+    ? navigator.locks.request("refref-attribution-capture", work)
+    : work();
+  attempt.promise = result
+    .then((arrival) => {
+      if (arrival?.app && current(attempt)) openApp(arrival.handle, arrival.app);
+    })
     .catch(() => {
       // The handoff stays in the URL; the next capture retries it.
-    })
-    .then(() => {
-      if (current(attempt)) openApp();
     })
     .finally(() => {
       if (pending === attempt) pending = undefined;
     });
   return attempt.promise;
 }
-const incumbent = globalThis.window?.RefRefAttribution as
-  | { capture: typeof capture }
-  | { getCode(): string | undefined }
-  | undefined;
-const RefRefAttribution = incumbent && "capture" in incumbent ? incumbent : { capture };
+type NativeAttribution = { capture: typeof capture };
+const host: {
+  RefRefAttribution?: NativeAttribution | { getCode(): string | undefined };
+} | undefined = typeof window === "undefined" ? undefined : window;
+const incumbent = host?.RefRefAttribution;
+const RefRefAttribution: NativeAttribution = incumbent && "capture" in incumbent ? incumbent : { capture };
 
 declare global {
   interface Window {
@@ -483,8 +491,8 @@ declare global {
     userAgentData?: { mobile: boolean };
   }
 }
-if (typeof window !== "undefined" && !incumbent) {
-  window.RefRefAttribution = RefRefAttribution;
+if (host && !incumbent) {
+  host.RefRefAttribution = RefRefAttribution;
   void RefRefAttribution.capture();
 }
 export default RefRefAttribution;

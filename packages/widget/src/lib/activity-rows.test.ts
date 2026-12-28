@@ -44,3 +44,9 @@ describe("activityRows", () => {
     expect(activityRows([], [])).toEqual([]);
   });
 });
+
+it("does not claim a friend has no reward when its reward is on another page", () => {
+  const friends = referrals.slice(0, 1);
+  expect(summary(activityRows(friends, []))).toEqual([["Maya R.", null, "Rewarded"]]);
+  expect(summary(activityRows(friends, rewards.slice(0, 1)))).toEqual([["Maya R.", "$50.00 cash", "Pending"]]);
+});

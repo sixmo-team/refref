@@ -124,6 +124,11 @@ describe("handoff exchange with RefRef", () => {
   );
 
   it("removes only the processed handoff when the next one is rate limited", async () => {
+    // Older WebViews ignore the optional value argument.
+    const remove = Reflect.get(URLSearchParams.prototype, "delete");
+    vi.spyOn(URLSearchParams.prototype, "delete").mockImplementation(function (this: URLSearchParams, name) {
+      remove.call(this, name);
+    });
     // Start on a clean page so auto-capture cannot race the explicit SPA capture.
     window.history.replaceState({}, "", "/?keep=1");
     const fetcher = vi.fn<Fetch>().mockResolvedValueOnce(answer(400)).mockResolvedValueOnce(answer(429));
@@ -354,6 +359,7 @@ describe("mobile apps", () => {
     });
   });
   afterEach(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     Reflect.deleteProperty(ShadowRoot.prototype, "adoptedStyleSheets");
     document.body.replaceChildren();
   });
@@ -475,6 +481,34 @@ describe("mobile apps", () => {
     },
   );
 
+  it("captures and displays the installed brand without URL.canParse on older iPhones", async () => {
+    vi.stubGlobal("URL", Object.defineProperty(class extends URL {}, "canParse", { value: undefined }));
+    await arrive(agents.iPhone, respond());
+    expect(document.cookie).toBe("refref_handle=hdl_phone");
+    expect(interstitial()?.querySelector("img")?.src).toBe(app.brand.logoUrl);
+    button("Continue on the website").click();
+  });
+
+  it.each([true, false])("waits for the body without trapping Tab; withdrawal before DOM ready: %s", async (withdraw) => {
+    const body = document.body;
+    body.remove();
+    try {
+      const { api } = await arrive(agents.iPhone, respond(), { refrefConsent: "false" });
+      const grant = new AbortController();
+      await api.capture(grant.signal);
+      const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true });
+      expect(document.dispatchEvent(tab)).toBe(true);
+      if (withdraw) grant.abort();
+      document.documentElement.append(body);
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+      expect(Boolean(interstitial())).toBe(!withdraw);
+      grant.abort();
+      expect(interstitial()).toBeNull();
+    } finally {
+      if (!body.isConnected) document.documentElement.append(body);
+    }
+  });
+
   it("dismisses a stale invitation when a newer handoff is refused", async () => {
     const { api, fetcher } = await arrive(agents.iPhone, respond());
     expect(interstitial()).not.toBeNull();
@@ -497,13 +531,19 @@ describe("mobile apps", () => {
   });
 
   it("protects the newer invitation and an independently replaced cookie on withdrawal", async () => {
-    const { api } = await arrive(agents.iPhone, respond(), { refrefConsent: "false" });
+    const { api, writeText } = await arrive(agents.iPhone, respond(), { refrefConsent: "false" });
     const first = new AbortController();
     const next = new AbortController();
     await api.capture(first.signal);
+    const oldOpen = button("Open the App Store");
+    const oldDismiss = button("Continue on the website");
     window.history.replaceState({}, "", "/?refref_handoff=another");
     await api.capture(next.signal);
     first.abort();
+    // A host can retain removed controls. They no longer own a handle or dialog.
+    oldOpen.click();
+    oldDismiss.click();
+    expect(writeText).not.toHaveBeenCalled();
     expect(document.cookie).toBe("refref_handle=hdl_phone");
     expect(interstitial()).not.toBeNull();
 
@@ -623,6 +663,12 @@ describe("mobile apps", () => {
     expect(root?.activeElement).toBe(badge);
   });
 
+  it("releases Tab when an SPA removes the interstitial", async () => {
+    await arrive(agents.iPhone, respond());
+    interstitial()!.host.remove();
+    expect(document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", cancelable: true }))).toBe(true);
+  });
+
   it("replaces an open interstitial when a later arrival on the page shows one", async () => {
     for (const old of document.querySelectorAll("refref-app-interstitial"))
       old.remove();
@@ -733,4 +779,19 @@ describe("mobile apps", () => {
       );
     },
   );
+});
+
+it("exchanges a newer SPA handoff even when the previous exchange fails", async () => {
+  const first = Promise.withResolvers<CaptureResponse>();
+  const fetcher = vi.fn<Fetch>().mockReturnValueOnce(first.promise).mockResolvedValue(handled("hdl_new"));
+  vi.stubGlobal("fetch", fetcher);
+  const api = await load();
+  const pending = api.capture();
+  history.replaceState({}, "", "/signup?refref_handoff=new&keep=1");
+  expect(api.capture()).toBe(pending);
+  first.resolve(answer(503));
+  await pending;
+  expect(sent(fetcher)).toEqual([{ handoffToken: "signed-token" }, { handoffToken: "new" }]);
+  expect(document.cookie).toBe("refref_handle=hdl_new");
+  expect(location.search).toBe("?keep=1");
 });

@@ -2,13 +2,14 @@ import { createRoot, type Root } from "react-dom/client";
 import {
   legacyWidgetConfigSchema,
   legacyWidgetDefaults,
+  parseUrl,
   validClassicVariable,
   type LegacyWidgetConfig,
 } from "@refref/types";
 import { ClassicPresentation } from "@refref/ui/components/referral-widget/classic-presentation";
 import { apiOrigin, classicBase, privateRequest, referralCode } from "../lib/browser";
 import { attachWidgetShadow } from "../widget/shadow";
-import type { RefRefClient, RefRefCommand } from "./api";
+import type { LegacyInit, RefRefClient } from "./api";
 
 // Only the direct UMD build defines this origin. Never read a host from the page query.
 declare const __CLASSIC_API_ORIGIN__: string | undefined;
@@ -19,22 +20,25 @@ const scriptOrigin = script && script instanceof HTMLScriptElement && script.src
 function attributionCode(): string | undefined {
   // Look up the live owner on every init. An absent code is authoritative,
   // including after revocation or expiry while the URL still has a code.
-  const owner = Reflect.get(window, "RefRefAttribution");
+  const owner: unknown = Reflect.get(window, "RefRefAttribution");
   if (owner === undefined) return referralCode(location.search, () => document.cookie);
-  const code = owner?.getCode?.();
+  if (!owner || (typeof owner !== "object" && typeof owner !== "function")) return;
+  const getCode: unknown = Reflect.get(owner, "getCode");
+  if (typeof getCode !== "function") return;
+  const code: unknown = Reflect.apply(getCode, owner, []);
   return typeof code === "string" && code ? code : undefined;
 }
 
 function issuedLink(link: string) {
-  if (!URL.canParse(link) || /[\s\\<>?#]|%3c|%3e/i.test(link)) return false;
-  const url = new URL(link);
+  const url = parseUrl(link);
+  if (!url || /[\s\\<>?#]|%3c|%3e/i.test(link)) return false;
   return !url.username && !url.password && url.pathname.length > 1 &&
     link.startsWith(`${apiOrigin(url.origin)}/`);
 }
 
-function install(queue: RefRefCommand[]) {
-  type Attempt = { participantId?: string; pending?: Partial<LegacyWidgetConfig> };
-  let current: Attempt | undefined;
+function install(queue: unknown[]) {
+  // The pending edits also identify their init, even for the same participant.
+  let current: Partial<LegacyWidgetConfig> | undefined;
   let design: { base: string; productId: string; config: LegacyWidgetConfig } | undefined;
   let config = legacyWidgetDefaults;
   let isOpen = false;
@@ -46,20 +50,23 @@ function install(queue: RefRefCommand[]) {
   let parsing: Promise<void> | undefined;
   if (document.readyState === "loading" || (document.readyState === "interactive" &&
       script instanceof HTMLScriptElement && script.defer && !script.async)) {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    parsing = promise;
-    document.addEventListener("DOMContentLoaded", () => {
-      parsing = undefined;
-      resolve();
-    }, { once: true });
+    parsing = new Promise<void>((resolve) => {
+      document.addEventListener("DOMContentLoaded", () => {
+        parsing = undefined;
+        resolve();
+      }, { once: true });
+    });
   }
 
+  // A blocking script can run before the parser creates the body.
+  const page: { readonly body: HTMLElement | null } = document;
   function render() {
-    if (!config.referralLink || !document.body || !Object.is(Reflect.get(window, "RefRef"), api)) return;
+    const body = page.body;
+    if (!config.referralLink || !body || !Object.is(Reflect.get(window, "RefRef"), api)) return;
     if (!root) {
       host = document.createElement("div");
       root = createRoot(attachWidgetShadow(host));
-      document.body.appendChild(host);
+      body.appendChild(host);
     }
     root.render(<ClassicPresentation config={config} isOpen={isOpen} onOpenChange={setOpen} />);
   }
@@ -68,8 +75,8 @@ function install(queue: RefRefCommand[]) {
     render();
   }
 
-  const api: RefRefClient = {
-    async init(params) {
+  const api = {
+    async init(params: unknown) {
       if (!params || typeof params !== "object" || "getToken" in params || "mount" in params ||
           !("productId" in params || "participantId" in params))
         throw new TypeError("Invalid classic RefRef init");
@@ -81,15 +88,17 @@ function install(queue: RefRefCommand[]) {
       host?.remove();
       root = undefined;
       host = undefined;
-      const { token, productId, participantId } = params;
-      const base = classicBase(params.apiUrl, direct, location.origin, scriptOrigin);
+      const { token, productId, participantId, apiUrl }: Partial<Record<keyof LegacyInit, unknown>> = params;
+      if (apiUrl !== undefined && typeof apiUrl !== "string")
+        throw new TypeError("RefRef requires a trusted API origin");
+      const base = classicBase(apiUrl, direct, location.origin, scriptOrigin);
       if (design?.base === base && design.productId === productId) config = design.config;
       else design = undefined;
       if (typeof productId !== "string" || !productId.trim() ||
           typeof participantId !== "string" || !participantId.trim() ||
           (token !== undefined && typeof token !== "string"))
         throw new TypeError("Invalid classic RefRef init");
-      const attempt: Attempt = {};
+      const attempt: Partial<LegacyWidgetConfig> = {};
       current = attempt;
       try {
         if (parsing) {
@@ -115,10 +124,9 @@ function install(queue: RefRefCommand[]) {
         // Only a validated server design can survive reinitialization. Never
         // cache the participant's link or carry local edits to the next init.
         design = { base, productId, config: { ...result.data, referralLink: "" } };
-        attempt.participantId = participantId;
-        config = attempt.pending ? { ...result.data, ...attempt.pending } : result.data;
-        delete attempt.pending;
+        config = Object.assign(result.data, attempt);
         render();
+        current = undefined;
       } catch (error) {
         if (current !== attempt) return;
         current = undefined;
@@ -139,36 +147,48 @@ function install(queue: RefRefCommand[]) {
           (patch.cssVariables && Object.entries(patch.cssVariables).some(([key, value]) => !validClassicVariable(key, value))))
         throw new TypeError("Invalid classic RefRef configuration");
       config = result.data;
-      if (current && !current.participantId) {
-        const edits = current.pending ??= {};
+      if (current) {
         for (const key of Object.keys(config) as (keyof LegacyWidgetConfig)[]) {
           if (key !== "referralLink" && Object.hasOwn(patch, key))
-            Reflect.set(edits, key, config[key]);
+            Reflect.set(current, key, config[key]);
         }
       }
       render();
     },
-    push(command) {
-      if (!Array.isArray(command)) return;
-      switch (command[0]) {
-        case "init":
-          // A queued init cannot return a promise to the original caller.
-          void api.init(command[1]).catch(() => console.error("RefRef init failed"));
-          break;
-        case "setConfig":
-          try { api.setConfig(command[1]); }
-          catch (error) {
-            if (!(error instanceof TypeError)) throw error;
-            console.error("Invalid classic RefRef configuration");
-          }
-          break;
-        case "open": case "close": case "toggle": case "getConfig":
-          api[command[0]]();
+    push,
+  } satisfies RefRefClient;
+
+  function push(command: ["init", LegacyInit]): Promise<void>;
+  function push(command: ["getConfig"]): LegacyWidgetConfig;
+  function push(command: unknown): void;
+  function push(command: unknown) {
+    if (!Array.isArray(command)) return;
+    const args: unknown[] = command;
+    switch (args[0]) {
+      case "init": {
+        // Preloaded commands have no listener; live callers can await the original promise.
+        const pending = api.init(args[1]);
+        void pending.catch(() => console.error("RefRef init failed"));
+        return pending;
       }
-    },
-  };
+      case "getConfig":
+        return api.getConfig();
+      case "setConfig":
+        try {
+          const payload = args[1];
+          if (!payload || typeof payload !== "object") throw new TypeError("Invalid classic RefRef configuration");
+          api.setConfig(payload);
+        } catch (error) {
+          if (!(error instanceof TypeError)) throw error;
+          console.error("Invalid classic RefRef configuration");
+        }
+        break;
+      case "open": case "close": case "toggle":
+        api[args[0]]();
+    }
+  }
   Reflect.set(window, "RefRef", api);
-  if (!document.body) document.addEventListener("DOMContentLoaded", render, { once: true });
+  if (!page.body) document.addEventListener("DOMContentLoaded", render, { once: true });
   for (const command of queue) api.push(command);
   queue.length = 0;
 }

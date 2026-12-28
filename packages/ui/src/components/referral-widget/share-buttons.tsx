@@ -168,7 +168,7 @@ export function ShareButtons({
   const attempt = useRef(0);
   const base = config.classic
     ? config.shareMessage.replace("{productName}", () => productName)
-    : config.shareMessage.replaceAll("{productName}", productName);
+    : config.shareMessage.replaceAll("{productName}", () => productName);
   const message =
     !link && code ? `${base} Use my code ${code} when you sign up.` : base;
   const text: ShareText = { link, message, productName };

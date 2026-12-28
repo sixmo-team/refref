@@ -81,6 +81,8 @@ async function consume(t, dir, specifier, classic) {
       const client: RefRefClient = api;
       const p: Promise<void> = client.init(${classic ? "{productId:'s',participantId:'me'}" : "{token:'me'}"});
       const value: string = api.getConfig().${classic ? "triggerText" : "launcher.text"};
+      ${classic ? `const queued: Promise<void> = api.push(["init", { productId: "s", participantId: "me" }]);
+      const trigger: string = api.push(["getConfig"]).triggerText;` : ""}
       api.setConfig(${classic ? "{position:'top-left'}" : "{launcher:{position:'edge-left'}}"});
       // @ts-expect-error invalid launcher placement must not widen to string or any
       api.setConfig(${classic ? "{position:'edge-left'}" : "{launcher:{position:'top-left'}}"});
@@ -121,7 +123,10 @@ async function consume(t, dir, specifier, classic) {
         assert.equal(api.getConfig().${classic ? "triggerText" : "launcher.text"}, 'Invite');
         assert.equal(typeof api.getConfig().${classic ? "launcher" : "triggerText"}, 'undefined');
         const options = ${JSON.stringify(init)};
-        ${classic ? "await assert.rejects(api.init(options), TypeError);" : ""}
+        ${classic ? `await assert.rejects(api.init(options), TypeError);
+        api.push(["setConfig", { triggerText: "Ready" }]);
+        assert.equal(api.push(["getConfig"]).triggerText, "Ready");
+        await assert.rejects(api.push(["init", options]), TypeError);` : ""}
         await assert.rejects(api.init({ ...options, apiUrl: '${apiUrl}' }), /${classic ? "403" : "Failed to initialize widget"}/);
         assert.equal(api.getConfig().referralLink, '');
         window.close();
