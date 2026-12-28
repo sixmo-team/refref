@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { connect } from "node:net";
 import { text } from "node:stream/consumers";
 import { Effect } from "effect";
-import { createDb } from "@refref/coredb";
+import { stubRedirectLookups } from "./setup.js";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/env.js";
 import type { FastifyInstance } from "fastify";
@@ -33,9 +33,12 @@ vi.mock("@refref/referral", () => ({ createTouch, arrivalDestination, rejectedLa
 
 describe("canonical referral redirects", () => {
   let app: FastifyInstance;
-  const db = createDb("mock-url");
+  let db: FastifyInstance["db"];
   beforeEach(async () => {
     vi.clearAllMocks();
+    app = await buildApp({ env: parseEnv(process.env) });
+    db = app.db;
+    stubRedirectLookups(db);
     arrivalDestination.mockResolvedValue(null);
     rejectedLanding.mockResolvedValue(null);
     vi.mocked(db.query.referralCode).findFirst.mockResolvedValue({
@@ -65,7 +68,6 @@ describe("canonical referral redirects", () => {
         landingPageUrl: "https://example.test/landing?campaign=spring#intro",
       }),
     );
-    app = await buildApp({ env: parseEnv(process.env), db });
   });
   afterEach(async () => {
     await app.close();

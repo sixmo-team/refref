@@ -75,8 +75,7 @@ describe("core environment", () => {
       APP_URL: "http://localhost:3000",
       REFERRAL_WORKER_ENABLED: true,
       TRUST_PROXY: false,
-      WEBHOOK_ALLOWED_ORIGINS: [],
-      WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
+      webhookTransport: { allowedOrigins: new Set(), allowPrivateTargets: false },
       CORE_URL: "http://localhost:3004",
       AUTH_APP_URL: "http://localhost:3006",
       TRUSTED_ORIGINS: ["http://localhost:3000", "http://localhost:3006"],
@@ -90,6 +89,7 @@ describe("core environment", () => {
     });
   });
 
+  // Local HTTP delivery and production destinations follow different policies.
   it("refuses webhooks to private addresses in production", () => {
     expect(() =>
       parseEnv({ ...production, WEBHOOK_ALLOW_PRIVATE_TARGETS: "true" }),
@@ -102,7 +102,7 @@ describe("core environment", () => {
         DATABASE_URL: databaseUrl,
         WEBHOOK_ALLOW_PRIVATE_TARGETS: "true",
       }),
-    ).toMatchObject({ WEBHOOK_ALLOW_PRIVATE_TARGETS: true });
+    ).toMatchObject({ webhookTransport: { allowPrivateTargets: true } });
   });
 
   it("accepts a complete production environment", () => {

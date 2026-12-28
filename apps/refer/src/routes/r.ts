@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyInstance, FastifyRequest, FastifyReply } from "fastify";
+import { errorCodes, type FastifyInstance, type FastifyRequest, type FastifyReply } from "fastify";
 import type { schema } from "@refref/coredb";
-import { Database } from "@refref/coredb/effect";
 import { arrivalDestination, createTouch, rejectedLanding } from "@refref/referral";
-import { Effect } from "effect";
 import { sendV1Error, sendV1ReferralError } from "@refref/utils";
 
 export default async function referralRedirectRoutes(fastify: FastifyInstance, options: { host?: string }) {
   const route = options.host ? { constraints: { host: options.host } } : {};
+  // maxParamLength is server-wide. Keep the native limit on a shared router.
+  if (options.host) fastify.addHook("onRequest", (request, _reply, done) => {
+    const params = request.params as Record<string, string>;
+    for (const key in params) {
+      if (params[key]!.length > 100) return done(new errorCodes.FST_ERR_MAX_PARAM_LENGTH(request.routeOptions.url));
+    }
+    done();
+  });
   /**
    * The arrival of a code, or of a vanity link of it (`link`). The page is
    * the deep link `?to=`, then the link's destination, then the Program
@@ -34,7 +40,7 @@ export default async function referralRedirectRoutes(fastify: FastifyInstance, o
         to,
         link?.destinationUrl,
       ]),
-      Effect.runPromise(
+      request.runService(
         createTouch(
           { workspaceId: project.workspaceId, kind: "system", id: "redirect" },
           {
@@ -43,31 +49,25 @@ export default async function referralRedirectRoutes(fastify: FastifyInstance, o
             sourceKey: randomUUID(),
             ...(link ? { referralLinkId: link.id } : {}),
           },
-        ).pipe(
-          Effect.provideService(Database, request.db),
-          Effect.match({
-            onSuccess: (value) => ({ ok: true as const, value }),
-            onFailure: (error) => ({ ok: false as const, error }),
-          }),
         ),
       ),
     ]);
     reply.header("Cache-Control", "no-store");
     reply.header("Referrer-Policy", "no-referrer");
-    if (!result.ok) {
+    if (result._tag === "Failure") {
       // After a website is removed, an independent Program landing page
       // still serves the link, but a rejected arrival gets no handoff.
-      if (result.error.code === "invalid") {
+      if (result.failure.code === "invalid") {
         const fallback = page ?? project.url ??
           await rejectedLanding(request.db, project.id, record.programId);
         return fallback
           ? reply.code(307).redirect(fallback)
           : sendV1Error(reply, "NOT_FOUND", "This referral link has no page");
       }
-      return sendV1ReferralError(reply, result.error);
+      return sendV1ReferralError(reply, result.failure);
     }
     // The touch and the landing page name the same Program.
-    const { landingPageUrl, handoffToken } = result.value;
+    const { landingPageUrl, handoffToken } = result.success;
     if (!landingPageUrl) throw new Error("A new arrival has no landing page.");
     const destination = new URL(page ?? landingPageUrl);
     destination.searchParams.set("refref_handoff", handoffToken);

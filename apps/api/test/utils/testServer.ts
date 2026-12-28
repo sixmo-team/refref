@@ -1,4 +1,5 @@
-import { createDb } from "@refref/coredb";
+import type { DBType } from "@refref/coredb";
+import { makeDb } from "./fixtures.js";
 import { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/app.js";
 import { parseEnv } from "../../src/env.js";
@@ -15,7 +16,7 @@ export async function startTestServer(): Promise<{
 
   testServer = await buildApp({
     env: parseEnv(process.env),
-    db: createDb("mock-url"),
+    db: makeDb() as unknown as DBType,
   });
 
   // Port 0 lets the operating system choose a free port.

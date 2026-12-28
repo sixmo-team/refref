@@ -1,10 +1,5 @@
-export {
-  logLevels,
-  loggerOptions,
-  serializeRequest,
-  logCause,
-  type LogLevel,
-} from "./logger.js";
+export { loggerOptions, serializeRequest, logCause } from "./logger.js";
+export { serverEntrypoint } from "./server.js";
 // Export plugins
 export { default as coredbPlugin } from "./plugins/coredb.js";
 export {

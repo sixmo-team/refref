@@ -247,7 +247,7 @@ describe("referral worker", () => {
         env: parseEnv({ ...testEnv, REFERRAL_WORKER_ENABLED: flag }),
       });
       expect(startReferralWorker).not.toHaveBeenCalled();
-      await instance.ready();
+      await instance.listen({ host: "127.0.0.1", port: 0 });
       expect(startReferralWorker).toHaveBeenCalledTimes(runs ? 1 : 0);
       await instance.close();
       expect(stopReferralWorker).toHaveBeenCalledTimes(runs ? 1 : 0);
@@ -263,7 +263,7 @@ describe("referral worker", () => {
         }),
     );
     const instance = await buildApp({ db, env: parseEnv(testEnv), sendEmail: testEmailSender });
-    await instance.ready();
+    await instance.listen({ host: "127.0.0.1", port: 0 });
     let closed = false;
     const closing = instance.close().then(() => {
       closed = true;
@@ -317,4 +317,27 @@ describe("cause log", () => {
       expect(logged.cause).toEqual({ type: "RangeError" });
     },
   );
+});
+
+it("preserves Better Auth status and cache policy on HEAD, without a body", async () => {
+  const response = await app.inject({ method: "HEAD", url: "/api/auth/unknown" });
+  expect(response.statusCode).toBe(404);
+  expect(response.body).toBe("");
+  expect(response.headers["cache-control"]).toBe("private, no-store");
+});
+
+it("does not claim work before binding or on a failed bind", async () => {
+  const options = { db, sendEmail: testEmailSender };
+  const host = "127.0.0.1";
+  const holder = await buildApp({ ...options, env: parseEnv({ ...testEnv, REFERRAL_WORKER_ENABLED: "false" }) });
+  const candidate = await buildApp({ ...options, env: parseEnv(testEnv) });
+  try {
+    const port = Number(new URL(await holder.listen({ host, port: 0 })).port);
+    startReferralWorker.mockClear();
+    await candidate.ready();
+    await expect(candidate.listen({ host, port })).rejects.toMatchObject({ code: "EADDRINUSE" });
+    expect(startReferralWorker).not.toHaveBeenCalled();
+  } finally {
+    await Promise.all([holder.close(), candidate.close()]);
+  }
 });

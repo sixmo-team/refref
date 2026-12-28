@@ -15,10 +15,9 @@
  */
 import "@refref/utils/runtime-env";
 import { authConfigFromEnv, getAuth } from "@refref/auth";
-import { schema } from "@refref/coredb";
+import { createDb, schema } from "@refref/coredb";
 import { demoLandingUrl, seedDemoData } from "@refref/referral/seed";
 import { asc, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { parseLocalSetupEnv } from "../src/env.js";
 
@@ -46,7 +45,7 @@ if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(installation) ||
   throw new Error("Invalid isolated demo configuration");
 const env = parseLocalSetupEnv(process.env);
 const client = postgres(env.DATABASE_URL, { onnotice: () => undefined });
-const db = drizzle(client, { schema });
+const db = createDb(client);
 
 // Only the new demo user's link, consumed in this process.
 let verificationLink: string | undefined;

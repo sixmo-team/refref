@@ -1,8 +1,8 @@
-import { pruneRequestLimits, schema, verifiedPerson, type DBType } from "@refref/coredb";
+import { pruneRequestLimits, schema, verifiedPerson } from "@refref/coredb";
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { FastifyInstance } from "fastify";
-import { adminInvitationRoles, type Auth } from "@refref/auth";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { adminInvitationRoles, fromNodeHeaders, isAPIError, isWorkspaceManager, type Auth } from "@refref/auth";
 import { apiKeyIssueBase, partnerKeyRequest } from "@refref/api-contracts/v1";
 import { canIssuePartnerKey } from "@refref/referral";
 import {
@@ -15,35 +15,24 @@ import {
   partnerGrantSchema,
   partnerKeyAccess,
   partnerKeyStatements,
-  type ProjectEnvironment,
 } from "@refref/types";
 
-/**
- * Whether each listed Project belongs to the Workspace and the environment,
- * in one query: the Project list of a scoped key.
- */
-async function projectsBelong(
-  db: Pick<DBType, "select">,
-  workspaceId: string,
-  projectIds: readonly string[],
-  environment: ProjectEnvironment,
-) {
-  const wanted = [...new Set(projectIds)];
-  const found = await db
-    .select({ id: schema.project.id })
-    .from(schema.project)
-    .where(
-      and(
-        inArray(schema.project.id, wanted),
-        eq(schema.project.workspaceId, workspaceId),
-        eq(schema.project.environment, environment),
-      ),
-    );
-  return found.length === wanted.length;
+function parseJson(value: unknown): unknown {
+  if (typeof value !== "string" && !Buffer.isBuffer(value)) return;
+  try {
+    return JSON.parse(value.toString());
+  } catch {
+    return undefined;
+  }
 }
 
 /** A proxy must not cache a session or Console data. */
 export const privateNoStore = "private, no-store";
+
+/** Never forward other caller-supplied headers as credentials to a browser API. */
+export function cookieSession(auth: Auth, cookie: string | undefined) {
+  return cookie ? auth.api.getSession({ headers: new Headers({ cookie }) }) : null;
+}
 
 /**
  * Serves Better Auth at `/api/auth/*`. The responses are the
@@ -75,40 +64,54 @@ export default async function authRoutes(
   fastify.addHook("onClose", async () => {
     clearInterval(timer);
   });
-  /** The JSON body of a route in this scope, which keeps raw bytes. */
-  const jsonBody = (body: unknown): unknown => {
-    try {
-      return JSON.parse(Buffer.isBuffer(body) ? body.toString("utf8") : "");
-    } catch {
-      return undefined;
-    }
-  };
-  const sessionOf = (cookie: string | undefined) =>
-    auth.api.getSession({ headers: new Headers({ cookie: cookie ?? "" }) });
-  fastify.post("/api/auth/refref/personal-workspace", async (request, reply) => {
+
+  // These Console-only routes use a cookie, never a caller-supplied identity.
+  // Reads allow an absent Origin, but never a present, untrusted one.
+  async function sessionUser(request: FastifyRequest, reply: FastifyReply) {
     reply.header("cache-control", privateNoStore);
-    if (!consoleOrigins.includes(request.headers.origin ?? ""))
-      return reply.code(403).send({ message: "Origin not allowed." });
-    const session = await sessionOf(request.headers.cookie);
-    if (!session) return reply.code(401).send({ message: "Sign in again." });
-    // Never take a target identity or a role from the request.
+    const { origin, cookie } = request.headers;
+    if ((request.method === "POST" || origin) && !consoleOrigins.includes(origin ?? "")) {
+      reply.code(403).send({ message: "Origin not allowed." });
+      return;
+    }
+    const session = await cookieSession(auth, cookie);
+    if (!session) reply.code(401).send({ message: "Sign in again." });
+    return session?.user.id;
+  }
+
+  async function verifiedUser(request: FastifyRequest, reply: FastifyReply) {
+    const userId = await sessionUser(request, reply);
+    if (userId === undefined) return;
+    if (!await verifiedPerson(fastify.db, userId)) {
+      reply.code(403).send({ message: "Verified person required." });
+      return;
+    }
+    return userId;
+  }
+
+  fastify.post("/api/auth/refref/personal-workspace", async (request, reply) => {
+    const userId = await sessionUser(request, reply);
+    if (userId === undefined) return reply;
+    // The admission operation itself checks verification before writing.
     try {
-      await auth.enablePersonalWorkspace(session.user.id);
+      await auth.enablePersonalWorkspace(userId);
       return reply.code(204).send();
     } catch (error) {
-      if (error instanceof Error && "statusCode" in error && error.statusCode === 403)
+      if (isAPIError(error) && error.statusCode === 403)
         return reply.code(403).send({ message: "Verified person required." });
       throw error;
     }
   });
   // Better Auth list() has no continuation token. Page by the table key,
   // never by a position in the adapter's (bounded) first result.
+  const pageSize = z.coerce.number().int().min(1).max(100);
+  const rowId = z.string().min(1).max(128);
   const pageQuery = z.strictObject({
-    limit: z.coerce.number().int().min(1).max(100).default(100),
-    after: z.string().min(1).max(128).optional(),
+    limit: pageSize.default(100),
+    after: rowId.optional(),
   });
   const invitations = pageQuery.extend({
-    organizationId: z.string().min(1).max(128),
+    organizationId: rowId,
     status: z.literal("pending").optional(),
   });
   const page = <Row extends { id: string }>(userId: string, items: Row[], limit: number) => {
@@ -116,85 +119,80 @@ export default async function authRoutes(
     items.pop();
     return { userId, items, nextCursor: items[limit - 1]!.id };
   };
-  for (const resource of ["workspaces", "invitations"] as const) {
-    fastify.get(`/api/auth/refref/${resource}`, async (request, reply) => {
-      reply.header("cache-control", privateNoStore);
-      if (request.headers.origin && !consoleOrigins.includes(request.headers.origin))
-        return reply.code(403).send({ message: "Origin not allowed." });
-      const session = await sessionOf(request.headers.cookie);
-      if (!session) return reply.code(401).send({ message: "Sign in again." });
-      const userId = session.user.id;
-      if (!(await verifiedPerson(fastify.db, userId)))
-        return reply.code(403).send({ message: "Verified person required." });
-      const { workspace, workspaceMember: member, invitation } = schema;
-      if (resource === "workspaces") {
-        const query = pageQuery.safeParse(request.query);
-        if (!query.success) return reply.code(400).send({ message: "Invalid page." });
-        const { limit, after } = query.data;
-        if (!after) await auth.ensureDefaultOrganization(userId);
-        const items = await fastify.db.select({ id: workspace.id, name: workspace.name,
-          slug: workspace.slug, createdAt: workspace.createdAt, logo: workspace.logo })
-          .from(member).innerJoin(workspace, eq(member.workspaceId, workspace.id))
-          .where(and(eq(member.userId, userId), after ? gt(workspace.id, after) : undefined))
-          .orderBy(workspace.id).limit(limit + 1);
-        return page(userId, items, limit);
-      }
-      const query = invitations.safeParse(request.query);
-      if (!query.success) return reply.code(400).send({ message: "Invalid page." });
-      const { organizationId, status, limit, after } = query.data;
-      return fastify.db.transaction(async tx => {
-        const [actor] = await tx.select({ role: member.role }).from(member)
-          .where(and(eq(member.userId, userId), eq(member.workspaceId, organizationId))).for("share");
-        if (actor?.role !== "admin" && actor?.role !== "owner")
-          return reply.code(403).send({ message: "Workspace owner or admin required." });
-        const items = await tx.select({ id: invitation.id, email: invitation.email, role: invitation.role,
-          status: invitation.status, inviterId: invitation.inviterId, organizationId: invitation.organizationId,
-          expiresAt: invitation.expiresAt, createdAt: invitation.createdAt })
-          .from(invitation).where(and(eq(invitation.organizationId, organizationId),
-            actor.role === "owner" ? undefined : inArray(invitation.role, adminInvitationRoles),
-            after ? gt(invitation.id, after) : undefined,
-            status ? and(eq(invitation.status, status), sql`${invitation.expiresAt} > now()`) : undefined))
-          .orderBy(invitation.id).limit(limit + 1);
-        return page(userId, items, limit);
-      });
+  const { workspace, workspaceMember: member, invitation } = schema;
+  fastify.get("/api/auth/refref/workspaces", async (request, reply) => {
+    const userId = await verifiedUser(request, reply);
+    if (userId === undefined) return reply;
+    const query = pageQuery.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ message: "Invalid page." });
+    const { limit, after } = query.data;
+    if (!after) await auth.ensureDefaultOrganization(userId);
+    const items = await fastify.db.select({
+      id: workspace.id, name: workspace.name, slug: workspace.slug,
+      createdAt: workspace.createdAt, logo: workspace.logo,
+    })
+      .from(member).innerJoin(workspace, eq(member.workspaceId, workspace.id))
+      .where(and(eq(member.userId, userId), after ? gt(workspace.id, after) : undefined))
+      .orderBy(workspace.id).limit(limit + 1);
+    return page(userId, items, limit);
+  });
+
+  fastify.get("/api/auth/refref/invitations", async (request, reply) => {
+    const userId = await verifiedUser(request, reply);
+    if (userId === undefined) return reply;
+    const query = invitations.safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ message: "Invalid page." });
+    const { organizationId, status, limit, after } = query.data;
+    return fastify.db.transaction(async tx => {
+      const [actor] = await tx.select({ role: member.role }).from(member)
+        .where(and(eq(member.userId, userId), eq(member.workspaceId, organizationId))).for("share");
+      const role = actor?.role;
+      if (!isWorkspaceManager(role))
+        return reply.code(403).send({ message: "Workspace owner or admin required." });
+      const items = await tx.select({
+        id: invitation.id, email: invitation.email, role: invitation.role,
+        status: invitation.status, inviterId: invitation.inviterId, invitedBy: schema.user.name,
+        organizationId: invitation.organizationId, expiresAt: invitation.expiresAt, createdAt: invitation.createdAt,
+      })
+        .from(invitation).innerJoin(schema.user, eq(schema.user.id, invitation.inviterId))
+        .where(and(
+          eq(invitation.organizationId, organizationId),
+          role === "owner" ? undefined : inArray(invitation.role, adminInvitationRoles),
+          after ? gt(invitation.id, after) : undefined,
+          status ? and(eq(invitation.status, status), sql`${invitation.expiresAt} > now()`) : undefined,
+        ))
+        .orderBy(invitation.id).limit(limit + 1);
+      return page(userId, items, limit);
     });
-  }
+  });
   // BA slices after reading a bounded set. Read only the fields of the
   // management view and check membership again for every page.
   const inventoryQuery = z.strictObject({
-    organizationId: z.string().min(1).max(128),
-    limit: z.coerce.number().int().min(1).max(100).default(50),
+    organizationId: rowId,
+    limit: pageSize.default(50),
     before: z.base64url().max(2048).optional(),
   });
   const keyPosition = z.strictObject({
     organizationId: z.string(),
-    id: z.string().min(1).max(128),
+    id: rowId,
     at: z.iso.datetime({ local: true, precision: 6 }),
   });
   fastify.get("/api/auth/refref/api-keys", async (request, reply) => {
-    reply.header("cache-control", privateNoStore);
-    if (request.headers.origin && !consoleOrigins.includes(request.headers.origin))
-      return reply.code(403).send({ message: "Origin not allowed." });
-    const session = await sessionOf(request.headers.cookie);
-    if (!session) return reply.code(401).send({ message: "Sign in again." });
-    if (!(await verifiedPerson(fastify.db, session.user.id)))
-      return reply.code(403).send({ message: "Verified person required." });
+    const userId = await verifiedUser(request, reply);
+    if (userId === undefined) return reply;
     const parsed = inventoryQuery.safeParse(request.query);
     if (!parsed.success) return reply.code(400).send({ message: "Invalid page." });
     const { organizationId, limit, before } = parsed.data;
     const membership = await fastify.db.query.workspaceMember.findFirst({
       columns: { role: true },
-      where: and(
-        eq(schema.workspaceMember.userId, session.user.id),
-        eq(schema.workspaceMember.workspaceId, organizationId),
-      ),
+      where: and(eq(member.userId, userId), eq(member.workspaceId, organizationId)),
     });
-    if (membership?.role !== "admin" && membership?.role !== "owner")
+    if (!isWorkspaceManager(membership?.role))
       return reply.code(403).send({ message: "Workspace owner or admin required." });
     const { id, createdAt, name, start, configId, permissions, expiresAt, lastRequest, referenceId } = schema.apikey;
     let boundary;
     if (before !== undefined) {
-      const position = keyPosition.safeParse(jsonBody(Buffer.from(before, "base64url")));
+      const position = keyPosition.safeParse(parseJson(Buffer.from(before, "base64url")));
       if (!position.success || position.data.organizationId !== organizationId)
         return reply.code(400).send({ message: "Invalid cursor." });
       boundary = sql`(${createdAt}, ${id}) < (${position.data.at}::timestamp, ${position.data.id})`;
@@ -216,11 +214,11 @@ export default async function authRoutes(
       ? Buffer.from(JSON.stringify({ organizationId, id: last.id, at: last.at })).toString("base64url")
       : undefined;
     const items = keys.map(({ at: _at, permissions, metadata, start, ...row }) => {
-      const stored = permissions && jsonBody(Buffer.from(permissions));
+      const stored = parseJson(permissions);
       const access = apiKeyAccess(stored);
       const partner = metadata ? partnerKeyAccess({
         id: row.id, configId: row.configId, referenceId: organizationId,
-        permissions: stored, metadata: jsonBody(Buffer.from(metadata)),
+        permissions: stored, metadata: parseJson(metadata),
       }) : undefined;
       return {
         ...row,
@@ -241,18 +239,13 @@ export default async function authRoutes(
       .partialRecord(z.enum(apiKeyResources), z.array(z.string()).min(1))
       .optional(),
     // Absent: every Project of the environment, also later ones.
-    projectIds: z.array(z.string().min(1).max(128)).min(1).max(200).optional(),
+    projectIds: z.array(rowId).min(1).max(200).optional(),
   });
   const scopedKey = z.discriminatedUnion("preset", [nativeKey, partnerKeyRequest]);
   fastify.post("/api/auth/refref/api-keys", async (request, reply) => {
-    reply.header("cache-control", privateNoStore);
-    if (!consoleOrigins.includes(request.headers.origin ?? ""))
-      return reply.code(403).send({ message: "Origin not allowed." });
-    const session = await sessionOf(request.headers.cookie);
-    if (!session) return reply.code(401).send({ message: "Sign in again." });
-    if (!(await verifiedPerson(fastify.db, session.user.id)))
-      return reply.code(403).send({ message: "Verified person required." });
-    const input = scopedKey.safeParse(jsonBody(request.body));
+    const userId = await verifiedUser(request, reply);
+    if (userId === undefined) return reply;
+    const input = scopedKey.safeParse(parseJson(request.body));
     if (!input.success)
       return reply.code(400).send({
         message: input.error.issues
@@ -268,18 +261,27 @@ export default async function authRoutes(
       });
       if (!grant.success)
         return reply.code(400).send({ message: "Choose classic or actions for one program." });
-      if (!(await fastify.db.transaction(tx => canIssuePartnerKey(tx, session.user.id, grant.data))))
+      if (!(await fastify.db.transaction(tx => canIssuePartnerKey(tx, userId, grant.data))))
         return reply.code(403).send({ message: "Partner key scope not allowed." });
-      statements = partnerKeyStatements(grant.data, session.user.id);
+      statements = partnerKeyStatements(grant.data, userId);
     } else {
       const permissions = body.preset === "custom"
         ? knownApiKeyPermissions(body.permissions ?? {})
         : apiKeyPresetPermissions[body.preset];
       if (Object.keys(permissions).length === 0)
         return reply.code(400).send({ message: "Choose at least one permission." });
-      if (body.projectIds && !(await projectsBelong(fastify.db, body.organizationId, body.projectIds, body.configId)))
-        return reply.code(400).send({ message: "Choose Projects of this Workspace and environment." });
-      statements = { permissions: apiKeyStatements(permissions, body.projectIds ? [...new Set(body.projectIds)] : undefined) };
+      const projectIds = body.projectIds && [...new Set(body.projectIds)];
+      if (projectIds) {
+        const { project } = schema;
+        const matching = await fastify.db.$count(project, and(
+          inArray(project.id, projectIds),
+          eq(project.workspaceId, body.organizationId),
+          eq(project.environment, body.configId),
+        ));
+        if (matching !== projectIds.length)
+          return reply.code(400).send({ message: "Choose Projects of this Workspace and environment." });
+      }
+      statements = { permissions: apiKeyStatements(permissions, projectIds) };
     }
     try {
       const created = await auth.api.createApiKey({
@@ -287,7 +289,7 @@ export default async function authRoutes(
           configId: body.configId,
           name: body.name,
           organizationId: body.organizationId,
-          userId: session.user.id,
+          userId,
           ...(body.expiresIn && { expiresIn: body.expiresIn }),
           ...statements,
         },
@@ -296,16 +298,9 @@ export default async function authRoutes(
       const { id, key, name, configId, expiresAt, start } = created;
       return reply.code(200).send({ id, key, name, configId, expiresAt, start });
     } catch (error) {
-      const status =
-        typeof error === "object" &&
-        error !== null &&
-        "statusCode" in error &&
-        typeof error.statusCode === "number"
-          ? error.statusCode
-          : 500;
-      if (status >= 500) throw error;
+      if (!isAPIError(error) || error.statusCode >= 500) throw error;
       return reply
-        .code(status)
+        .code(error.statusCode)
         .send({ message: "You cannot create API keys in this Workspace." });
     }
   });
@@ -318,16 +313,12 @@ export default async function authRoutes(
   );
 
   fastify.route({
-    method: ["GET", "POST"],
+    // Fastify's inferred HEAD hook expects bytes before it unwraps a Web Response.
+    method: ["GET", "HEAD", "POST"],
     url: "/api/auth/*",
     handler: async (request, reply) => {
       const url = new URL(request.url, baseURL);
-      const headers = new Headers();
-      for (const [name, value] of Object.entries(request.headers)) {
-        if (Array.isArray(value))
-          for (const item of value) headers.append(name, item);
-        else if (value !== undefined) headers.set(name, value);
-      }
+      const headers = fromNodeHeaders(request.headers);
       // Better Auth reads the client IP from `X-Forwarded-For`, and a client
       // can send any value of it. So core sends the address that Fastify
       // resolves (`TRUST_PROXY`).
@@ -339,19 +330,13 @@ export default async function authRoutes(
           body: Buffer.isBuffer(request.body) ? request.body : undefined,
         }),
       );
-      reply.status(response.status);
-      // The Better Auth limiter sends its wait only as `X-Retry-After`.
+      // Fastify streams the Web Response, including each separate Set-Cookie.
+      // Keep Core's cache policy and expose BA's wait as a standard header.
+      response.headers.set("cache-control", privateNoStore);
       const retryAfter = response.headers.get("x-retry-after");
       if (response.status === 429 && retryAfter)
         reply.header("retry-after", retryAfter);
-      // Each Set-Cookie header stays a separate header.
-      for (const [name, value] of response.headers)
-        if (name !== "set-cookie") reply.header(name, value);
-      const cookies = response.headers.getSetCookie();
-      if (cookies.length > 0) reply.header("set-cookie", cookies);
-      reply.header("cache-control", privateNoStore);
-      const body = Buffer.from(await response.arrayBuffer());
-      return reply.send(body.length > 0 ? body : undefined);
+      return reply.send(response);
     },
   });
 }

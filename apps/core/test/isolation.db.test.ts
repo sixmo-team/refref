@@ -142,20 +142,20 @@ beforeAll(async () => {
   db = drizzle(sql, { schema });
   world = await createTenantWorld(sql);
   vi.stubEnv("PAYOUT_MANUAL_EXECUTION_NAMESPACE", "isolated-manual-account");
+  const env = parseEnv({
+    REFREF_MAIL_TRANSPORT: "capture",
+    NODE_ENV: "test",
+    LOG_LEVEL: "silent",
+    DATABASE_URL: "postgres://core-db@127.0.0.1:9/unused",
+    CORE_URL: "http://core.test",
+    APP_URL: appOrigin,
+    AUTH_APP_URL: "http://auth.test",
+    // No background work changes the tables between two checksums.
+    REFERRAL_WORKER_ENABLED: "false",
+  });
   app = await buildApp({
-    webhookTransport: isolatedTransport,
     sendEmail: testEmailSender,
-    env: parseEnv({
-      REFREF_MAIL_TRANSPORT: "capture",
-      NODE_ENV: "test",
-      LOG_LEVEL: "silent",
-      DATABASE_URL: "postgres://core-db@127.0.0.1:9/unused",
-      CORE_URL: "http://core.test",
-      APP_URL: appOrigin,
-      AUTH_APP_URL: "http://auth.test",
-      // No background work changes the tables between two checksums.
-      REFERRAL_WORKER_ENABLED: "false",
-    }),
+    env: { ...env, webhookTransport: isolatedTransport },
     db,
   });
   const facts = await seedTenantFacts(db, world);

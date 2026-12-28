@@ -1,12 +1,12 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { Effect } from "effect";
+import type { Effect } from "effect";
 import { z } from "zod";
 import {
   appsV1ErrorSchema,
   pathParams,
   type AppsV1Contract,
 } from "@refref/api-contracts/apps/v1";
-import { Database } from "@refref/coredb/effect";
+import type { Database } from "@refref/coredb/effect";
 import type { ReferralError } from "@refref/referral";
 import { sendAppsV1ReferralError } from "@refref/utils";
 
@@ -86,26 +86,7 @@ export async function sendServiceResult<A>(
   reply: FastifyReply,
   service: Effect.Effect<A, ReferralError, Database>,
 ) {
-  const result = await runService(request, service);
-  if (!result.ok) return sendAppsV1ReferralError(reply, result.error);
-  return reply.send(result.value);
-}
-
-/**
- * Runs the service of an `/apps/v1` route with the database of the request:
- * its value, or its failure for the error envelope. A defect rejects.
- */
-export function runService<A, E>(
-  request: FastifyRequest,
-  service: Effect.Effect<A, E, Database>,
-) {
-  return Effect.runPromise(
-    service.pipe(
-      Effect.provideService(Database, request.db),
-      Effect.match({
-        onFailure: (error) => ({ ok: false as const, error }),
-        onSuccess: (value) => ({ ok: true as const, value }),
-      }),
-    ),
-  );
+  const result = await request.runService(service);
+  if (result._tag === "Failure") return sendAppsV1ReferralError(reply, result.failure);
+  return reply.send(result.success);
 }

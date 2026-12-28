@@ -41,8 +41,9 @@ export function resendSender({ mail }: CoreEnv): EmailSender {
       response.destroy();
       throw new Error("Resend rejected message");
     }
-    const result = JSON.parse((await readMailReply(response)).toString("utf8"));
-    if (typeof result?.id !== "string" || !result.id.trim() || result.error)
+    const result: unknown = JSON.parse((await readMailReply(response)).toString("utf8"));
+    if (result === null || typeof result !== "object" || !("id" in result) ||
+        typeof result.id !== "string" || !result.id.trim() || ("error" in result && result.error))
       throw new Error("Invalid Resend response");
   });
 }

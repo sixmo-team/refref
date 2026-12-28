@@ -78,9 +78,14 @@ export function parseMailDestination(destination: unknown) {
 }
 
 export function parseMail(profile: unknown): MailConfig {
+  return parseDescriptor(profile).mail;
+}
+
+function parseDescriptor(profile: unknown) {
   if (!record(profile) || Object.keys(profile).length !== 2) invalid();
   const { settings } = profile;
-  const { transport, host, address, port, tls } = parseMailDestination(profile.destination);
+  const destination = parseMailDestination(profile.destination);
+  const { transport, host, address, port, tls } = destination;
   if (!record(settings) || settings.REFREF_MAIL_TRANSPORT !== transport) invalid();
   const prefix = `REFREF_${transport.toUpperCase()}_`;
   const fields = transport === "smtp" ? ["HOST", "PORT", "TLS", "USER", "PASSWORD"]
@@ -91,25 +96,27 @@ export function parseMail(profile: unknown): MailConfig {
   const from = settings[`${prefix}FROM`];
   if (!mailbox(from)) invalid();
   const endpoint = { host, address, port, from };
+  let mail: MailConfig;
   if (transport === "smtp") {
     const { REFREF_SMTP_USER: user, REFREF_SMTP_PASSWORD: pass } = settings;
     if (settings.REFREF_SMTP_HOST !== host || settings.REFREF_SMTP_PORT !== String(port) ||
         settings.REFREF_SMTP_TLS !== tls ||
         (user === undefined) !== (pass === undefined)) invalid();
     const auth = text(user) && text(pass) ? { user, pass } : undefined;
-    return { ...endpoint, transport, tls, auth };
-  }
-  if (transport === "resend") {
+    mail = { ...endpoint, transport, tls, auth };
+  } else if (transport === "resend") {
     const apiKey = settings.REFREF_RESEND_API_KEY;
     if (!text(apiKey) || !/^[!-~]+$/.test(apiKey)) invalid();
-    return { ...endpoint, transport, apiKey };
+    mail = { ...endpoint, transport, apiKey };
+  } else {
+    const { REFREF_POSTBOX_ACCESS_KEY_ID: accessKeyId, REFREF_POSTBOX_SECRET_ACCESS_KEY: secretAccessKey,
+      REFREF_POSTBOX_SESSION_TOKEN: sessionToken } = settings;
+    if (!text(accessKeyId) || !text(secretAccessKey) ||
+        !/^[\w-]+$/.test(accessKeyId) || !/^[!-~]+$/.test(secretAccessKey) ||
+        (sessionToken !== undefined && (!text(sessionToken) || !/^[!-~]+$/.test(sessionToken)))) invalid();
+    mail = { ...endpoint, transport, credentials: { accessKeyId, secretAccessKey, sessionToken } };
   }
-  const { REFREF_POSTBOX_ACCESS_KEY_ID: accessKeyId, REFREF_POSTBOX_SECRET_ACCESS_KEY: secretAccessKey,
-    REFREF_POSTBOX_SESSION_TOKEN: sessionToken } = settings;
-  if (!text(accessKeyId) || !text(secretAccessKey) ||
-      !/^[\w-]+$/.test(accessKeyId) || !/^[!-~]+$/.test(secretAccessKey) ||
-      (sessionToken !== undefined && (!text(sessionToken) || !/^[!-~]+$/.test(sessionToken)))) invalid();
-  return { ...endpoint, transport, credentials: { accessKeyId, secretAccessKey, sessionToken } };
+  return { destination, mail };
 }
 
 export function readMailProfile(source: NodeJS.ProcessEnv): MailConfig {
@@ -139,8 +146,8 @@ export function readMailDescriptor(file: unknown, operatorOriginal = false) {
           (mode !== 0o400 && !(operatorOriginal && mode === 0o600)) ||
           (stat.uid !== process.geteuid?.() && (operatorOriginal || stat.uid !== 0))) invalid();
       const bytes = readFileSync(fd);
-      const profile = JSON.parse(bytes.toString("utf8"));
-      return { bytes, mail: parseMail(profile), destination: profile.destination };
+      const { mail, destination } = parseDescriptor(JSON.parse(bytes.toString("utf8")));
+      return { bytes, mail, destination };
     } finally {
       closeSync(fd);
     }

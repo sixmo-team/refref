@@ -13,10 +13,9 @@ vi.mock("@refref/auth", async (importOriginal) => {
 });
 
 it("starts no referral worker", async () => {
-  const db = createDb("mock-url");
+  const app = await buildApp({ env: silentProductionEnv });
   // A worker pass starts with Project discovery.
-  const findProjects = vi.spyOn(db.query.project, "findMany");
-  const app = await buildApp({ env: silentProductionEnv, db });
+  const findProjects = vi.spyOn(app.db.query.project, "findMany");
   await app.ready();
   await app.close();
   expect(findProjects).not.toHaveBeenCalled();
@@ -38,7 +37,7 @@ it("builds the Better Auth configuration of core", async () => {
     REFREF_MAIL_FILE: "/not-mounted/mail.json",
     REFREF_RESEND_API_KEY: "do-not-read",
   });
-  const app = await buildApp({ env, db: createDb("mock-url") });
+  const app = await buildApp({ env });
   await app.close();
   expect(getAuth).toHaveBeenCalledOnce();
   expect(env).not.toHaveProperty("REFREF_MAIL_FILE");
@@ -71,7 +70,6 @@ it.each([
         DATABASE_URL: "postgresql://mock:mock@localhost:5432/mock",
         TRUST_PROXY: trustProxy,
       }),
-      db: createDb("mock-url"),
     });
     app.get("/ip-probe", async (request) => ({ ip: request.ip }));
     const response = await app.inject({
@@ -86,10 +84,7 @@ it.each([
 );
 
 it("mounts no Better Auth handler", async () => {
-  const app = await buildApp({
-    env: silentProductionEnv,
-    db: createDb("mock-url"),
-  });
+  const app = await buildApp({ env: silentProductionEnv });
   for (const [method, url] of [
     ["GET", "/api/auth/get-session"],
     ["POST", "/api/auth/sign-in/email"],
@@ -112,10 +107,7 @@ it("mounts no Better Auth handler", async () => {
 });
 
 it("registers no /apps/v1 route", async () => {
-  const app = await buildApp({
-    env: silentProductionEnv,
-    db: createDb("mock-url"),
-  });
+  const app = await buildApp({ env: silentProductionEnv });
   const response = await app.inject({
     method: "GET",
     url: "/apps/v1/projects",
@@ -123,4 +115,23 @@ it("registers no /apps/v1 route", async () => {
   expect(response.statusCode).toBe(404);
   expect(response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
   await app.close();
+});
+
+it("drains its own pool without closing another server's borrowed pool at the same URL", async () => {
+  const env = silentProductionEnv;
+  const external = createDb(env.DATABASE_URL);
+  const externalEnd = vi.spyOn(external.$client, "end");
+  const owner = await buildApp({ env });
+  const ownedEnd = vi.spyOn(owner.db.$client, "end");
+  const borrower = await buildApp({ env, db: external });
+  try {
+    await Promise.all([owner.ready(), borrower.ready()]);
+    expect(owner.db.$client).not.toBe(external.$client);
+    expect(borrower.db.$client).toBe(external.$client);
+    await Promise.all([owner.close(), borrower.close()]);
+    expect(ownedEnd).toHaveBeenCalledExactlyOnceWith({ timeout: 5 });
+    expect(externalEnd).not.toHaveBeenCalled();
+  } finally {
+    await external.$client.end();
+  }
 });

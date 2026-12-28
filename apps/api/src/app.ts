@@ -10,12 +10,6 @@ import {
   type RequestLimit,
 } from "@refref/utils";
 import { schema, type DBType } from "@refref/coredb";
-import {
-  webhookTransportFromEnv,
-  type WebhookTransport,
-} from "@refref/referral";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
 import healthRoutes from "./routes/health.js";
 import openapiRoutes from "./routes/openapi.js";
 import betterAuthPlugin from "./plugins/better-auth.js";
@@ -52,15 +46,10 @@ const v1RequestLimits: V1RequestLimits = {
 export async function buildApp(options: {
   env: ApiEnv;
   db?: DBType;
-  webhookTransport?: WebhookTransport;
   /** Tests give lower limits. */
   requestLimits?: V1RequestLimits;
 }): Promise<FastifyInstance> {
   const { env } = options;
-
-  // Initialize database connection
-  const client = options.db ? undefined : postgres(env.DATABASE_URL);
-  const db = options.db ?? drizzle(client!, { schema });
 
   const app = Fastify({
     ...errorServerOptions,
@@ -68,10 +57,6 @@ export async function buildApp(options: {
     // the forwarding headers.
     trustProxy: env.TRUST_PROXY,
     logger: loggerOptions(env.LOG_LEVEL),
-  });
-
-  app.addHook("onClose", async () => {
-    await client?.end({ timeout: 5 });
   });
 
   await app.register(errorsPlugin);
@@ -92,8 +77,8 @@ export async function buildApp(options: {
     origin: true,
   });
 
-  // Register coredb plugin with database instance
-  await app.register(coredbPlugin, { db });
+  await app.register(coredbPlugin, options.db ? { db: options.db } : { databaseUrl: env.DATABASE_URL });
+  const { db } = app;
 
   // The Better Auth configuration of core. Only core mounts its handler;
   // this app verifies API keys with it.
@@ -153,15 +138,9 @@ export async function buildApp(options: {
       // The landing script's handoff exchange; the handoff is its credential.
       await fastify.register(captureRoutes);
 
-      const webhookTransport =
-        options.webhookTransport ??
-        webhookTransportFromEnv(
-          env.WEBHOOK_ALLOWED_ORIGINS,
-          env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
-        );
       await fastify.register(referralIntakeRoutes);
       // The management operations.
-      await fastify.register(catalogRoutes, { webhookTransport });
+      await fastify.register(catalogRoutes, { webhookTransport: env.webhookTransport });
     },
     { prefix: "/v1" },
   );

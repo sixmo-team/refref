@@ -1582,3 +1582,48 @@ it("methodMatrix: Google uses the local signed provider exchange, closed registr
     expect(await db.query.invitation.findFirst({ where: eq(schema.invitation.id, id) })).toMatchObject({ status: "pending" });
   } finally { wire.mockRestore(); }
 });
+
+it("profileName: personal and Workspace edits store 1–100 characters after trimming", async () => {
+  const owner = await signUp();
+  const organizationId = await ownedWorkspaceId(owner.userId);
+  const headers = { cookie: owner.headers.get("cookie")! };
+  const name = "A".repeat(100);
+  for (const update of [
+    (name: string) => post(auth, "/update-user", { name }, webappURL, headers),
+    (name: string) => post(auth, "/organization/update", { organizationId, data: { name } }, webappURL, headers),
+  ]) {
+    expect((await update(`  ${name}  `)).status).toBe(200);
+    for (const invalid of ["   ", `${name}B`]) expect((await update(invalid)).status).toBe(400);
+  }
+  expect((await auth.api.getSession({ headers: owner.headers }))?.user.name).toBe(name);
+  expect((await db.query.workspace.findFirst({ where: eq(schema.workspace.id, organizationId) }))?.name).toBe(name);
+});
+
+it("inviteLifecycle: expired history cannot hide a current invitation on resend", async () => {
+  const owner = await signUp(), admin = await signUp(), recipient = await signUp();
+  const organizationId = await ownedWorkspaceId(owner.userId);
+  await auth.api.addMember({ body: { userId: admin.userId, organizationId, role: "admin" } });
+  const { email, headers } = recipient;
+  const { invitation } = schema;
+  const rows = await db.insert(invitation).values(Array.from({ length: 101 }, () => ({
+    organizationId, inviterId: admin.userId, email, role: "member", status: "pending", expiresAt: new Date(0),
+  }))).returning({ id: invitation.id });
+  const first = await db.select({ id: invitation.id }).from(invitation).where(and(
+    eq(invitation.email, email), eq(invitation.organizationId, organizationId), eq(invitation.status, "pending"),
+  )).limit(100);
+  const { id } = rows.find(row => !first.some(item => item.id === row.id))!;
+  await db.update(invitation).set({ expiresAt: new Date(Date.now() + 60_000) }).where(eq(invitation.id, id));
+  expect((await auth.leaveWorkspace(admin.userId, organizationId)).status).toBe("left");
+  const resent = await auth.api.createInvitation({
+    headers: owner.headers, body: { email, role: "member", organizationId, resend: true },
+  });
+  await auth.drainMail();
+  expect(resent.id).toBe(id);
+  expect(new URL(newestEmail(email).link).pathname).toBe(`/accept-invitation/${id}`);
+  expect(await db.$count(invitation, eq(invitation.email, email))).toBe(101);
+  expect(await auth.api.getInvitation({ headers, query: { id } })).toMatchObject({
+    email, inviterEmail: owner.email, role: "member", status: "pending",
+  });
+  await auth.api.acceptInvitation({ headers, body: { invitationId: id } });
+  expect(await memberships(recipient.userId)).toContainEqual({ workspaceId: organizationId, role: "member" });
+});

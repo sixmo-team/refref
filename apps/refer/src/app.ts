@@ -7,9 +7,7 @@ import {
   errorsPlugin,
   loggerOptions,
 } from "@refref/utils";
-import { schema, type DBType } from "@refref/coredb";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
+import type { DBType } from "@refref/coredb";
 import healthRoutes from "./routes/health.js";
 import referralRedirectRoutes from "./routes/r.js";
 import partnerRedirects from "./routes/partner.js";
@@ -21,18 +19,12 @@ export async function buildApp(options: {
 }): Promise<FastifyInstance> {
   const { env } = options;
 
-  // Initialize database connection
-  const client = options.db ? undefined : postgres(env.DATABASE_URL);
-  const db = options.db ?? drizzle(client!, { schema });
-
   const app = Fastify({
     ...errorServerOptions,
+    // Imported product and vanity slugs can each exceed Fastify's 100-character default.
+    ...(env.PARTNER_ORIGIN && env.REFERRAL_HOST_URL && { routerOptions: { maxParamLength: 128 } }),
     trustProxy: env.TRUST_PROXY,
     logger: loggerOptions(env.LOG_LEVEL),
-  });
-
-  app.addHook("onClose", async () => {
-    await client?.end({ timeout: 5 });
   });
 
   await app.register(errorsPlugin);
@@ -59,8 +51,7 @@ export async function buildApp(options: {
     },
   });
 
-  // Register coredb plugin with database instance
-  await app.register(coredbPlugin, { db });
+  await app.register(coredbPlugin, options.db ? { db: options.db } : { databaseUrl: env.DATABASE_URL });
 
   // Register health check routes
   await app.register(healthRoutes);

@@ -84,9 +84,8 @@ export async function programReturn(browser, stand, owner, workspaceId) {
   await signup.waitForURL(url => url.origin === auth && url.pathname === "/check-email");
   assert.equal(await session(signup, core), null);
   const link = await action(stand, email, "/verify-email");
-  assert.deepEqual(link.searchParams.getAll("callbackURL"), [
-    `${auth}/callback?redirectTo=${Buffer.from(program).toString("base64url")}`,
-  ]);
+  const callback = `${auth}/callback?redirectTo=${Buffer.from(program).toString("base64url")}`;
+  assert.deepEqual(link.searchParams.getAll("callbackURL"), [callback]);
 
   const verify = await browser.newPage();
   await verify.goto(`${auth}/check-email`);
@@ -118,7 +117,12 @@ export async function programReturn(browser, stand, owner, workspaceId) {
   assert.equal(await session(login, core), null);
   await login.locator('input[name="email"]').fill(email);
   await fillPassword(login, password);
-  await submit(login);
+  const [signedIn] = await Promise.all([
+    login.waitForResponse(r => r.url() === `${core}/api/auth/sign-in/email` && r.request().method() === "POST"),
+    submit(login),
+  ]);
+  assert.equal(signedIn.status(), 200);
+  assert.equal(signedIn.headers().location, callback);
   await login.waitForURL(program);
   const again = await session(login, core);
   assert.equal(login.url(), program);
@@ -135,6 +139,13 @@ export async function invitationRecovery(browser, stand, owner, organizationId) 
   assert.ok(id);
   const path = `/accept-invitation/${id}`;
   const invitation = await action(stand, email, path);
+  await owner.goto(`${app}/${organizationId}/settings/members`);
+  const row = owner.getByRole("row").filter({ hasText: email });
+  const inviter = (await session(owner, core)).user.name;
+  await row.getByText(`Invited by ${inviter}`, { exact: true }).waitFor();
+  const expires = await row.locator("time[datetime]").getAttribute("datetime");
+  assert.ok(expires && Number.isFinite(Date.parse(expires)));
+  await row.getByRole("button", { name: /resend/i }).waitFor();
   assert.equal(invitation.search, "");
   assert.deepEqual([...new URLSearchParams(invitation.hash.slice(1))], [["email", email]]);
   const signup = await browser.newPage();
@@ -262,6 +273,7 @@ export async function switchPerson(_browser, stand, owner, workspaceId) {
   const { app, core, auth } = stand.origins;
   const original = (await session(owner, core)).user.name;
   const image = await profileImage(owner, stand);
+  await workspaceLogo(owner, stand, workspaceId);
   const invalid = `ivt_${randomUUID()}`;
   let exposed = false;
   owner.on("console", message => { exposed ||= message.text().includes(invalid); });
@@ -391,4 +403,26 @@ export async function leaveWorkspace(browser, stand, owner, organizationId) {
     assert.deepEqual((await organizations(person, core)).map(w => w.id), [personal.id]);
     assert.deepEqual(unexpected, []);
   }
+}
+
+async function workspaceLogo(page, stand, workspaceId) {
+  const { app, core } = stand.origins;
+  await page.goto(`${app}/${workspaceId}/settings/general`);
+  const form = page.locator("form").filter({ has: page.locator('input[autocomplete="organization"]') });
+  const change = form.getByRole("button", { name: "Change logo" });
+  const update = async action => {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === `${core}/api/auth/organization/update` && r.request().method() === "POST"),
+      action(),
+    ]);
+    assert.equal(response.status(), 200);
+    await response.finished();
+  };
+  await change.waitFor();
+  await update(() => form.locator('input[type="file"]').setInputFiles(avatarFile));
+  await form.locator('img[src^="data:image/"]').waitFor();
+  await change.click();
+  await update(() => page.getByRole("menuitem", { name: "Delete logo" }).click());
+  const workspace = (await organizations(page, core)).find(item => item.id === workspaceId);
+  assert.equal(workspace.logo, null);
 }

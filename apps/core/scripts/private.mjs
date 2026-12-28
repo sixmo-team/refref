@@ -2,7 +2,6 @@ import { lockInstallation, privateSettings } from "./private-env.mjs";
 import "@refref/utils/runtime-env";
 import { fileURLToPath } from "node:url";
 import { createDb } from "@refref/coredb";
-import { webhookTransportFromEnv } from "@refref/referral";
 import { buildApp as core } from "../dist/app.js";
 import { parseEnv as coreEnv } from "../dist/env.js";
 import { startReferralWorker } from "../dist/referral-worker.js";
@@ -18,7 +17,6 @@ export async function startPrivate(source, signal) {
   const env = coreEnv({ ...common, REFREF_MAIL_FILE: source.REFREF_MAIL_FILE,
     REFREF_INSTALLATION_ID: source.REFREF_INSTALLATION_ID, REFREF_LOCAL_DIAGNOSTICS: source.REFREF_LOCAL_DIAGNOSTICS,
     CONSOLE_INVITE_PROJECT_ID: source.CONSOLE_INVITE_PROJECT_ID, CONSOLE_INVITE_PROGRAM_ID: source.CONSOLE_INVITE_PROGRAM_ID });
-  const webhookTransport = webhookTransportFromEnv(env.WEBHOOK_ALLOWED_ORIGINS, false);
   const apiSettings = apiEnv(common);
   const referSettings = referEnv(common);
   const db = createDb(common.DATABASE_URL);
@@ -31,10 +29,10 @@ export async function startPrivate(source, signal) {
   try {
     lock = await lockInstallation(common.DATABASE_URL, source.REFREF_INSTALLATION_ID, "refref:private-server");
     signal?.throwIfAborted();
-    const main = await core({ env: { ...env, REFERRAL_WORKER_ENABLED: false }, db, webhookTransport });
+    const main = await core({ env: { ...env, REFERRAL_WORKER_ENABLED: false }, db });
     listeners.push({ app: main, host: env.HOST, port: env.PORT });
     signal?.throwIfAborted();
-    const product = await api({ env: apiSettings, db, webhookTransport });
+    const product = await api({ env: apiSettings, db });
     listeners.push({ app: product, host: apiSettings.HOST, port: apiSettings.PORT });
     signal?.throwIfAborted();
     const redirect = await refer({ env: referSettings, db });
@@ -45,7 +43,7 @@ export async function startPrivate(source, signal) {
     throw error;
   }
   return listenPrivate(listeners, env.REFERRAL_WORKER_ENABLED
-    ? () => startReferralWorker(db, listeners[0].app.log, webhookTransport)
+    ? () => startReferralWorker(db, listeners[0].app.log, env.webhookTransport)
     : undefined, closePool, signal);
 }
 

@@ -1,6 +1,7 @@
-import { FastifyInstance, FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync } from "fastify";
 import fp from "fastify-plugin";
-import { type DBType } from "@refref/coredb";
+import { createDb, type DBType } from "@refref/coredb";
+import { databaseRunner, type DatabaseRunner } from "@refref/coredb/effect";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -8,23 +9,20 @@ declare module "fastify" {
   }
   interface FastifyRequest {
     db: DBType;
+    runService: DatabaseRunner;
   }
 }
 
-const coredbPlugin: FastifyPluginAsync<{ db: DBType }> = async (
-  fastify: FastifyInstance,
-  opts,
-) => {
-  const { db } = opts;
+type DatabaseOptions = { db: DBType } | { databaseUrl: string };
 
+const coredbPlugin: FastifyPluginAsync<DatabaseOptions> = async (fastify, options) => {
+  const db = "db" in options ? options.db : createDb(options.databaseUrl);
+  if (!("db" in options)) {
+    fastify.addHook("onClose", async () => db.$client.end({ timeout: 5 }));
+  }
   fastify.decorate("db", db);
-
-  // Decorate request with db for easier access in handlers
-  fastify.decorateRequest("db", {
-    getter() {
-      return db;
-    },
-  });
+  fastify.decorateRequest("db", { getter: () => db });
+  fastify.decorateRequest("runService", databaseRunner(db));
 
   fastify.log.info("Database connection initialized");
 };

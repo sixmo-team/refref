@@ -56,8 +56,7 @@ describe("API environment", () => {
       APP_URL: "http://localhost:3000",
       REFERRAL_HOST_URL: "http://localhost:3002",
       TRUST_PROXY: false,
-      WEBHOOK_ALLOWED_ORIGINS: [],
-      WEBHOOK_ALLOW_PRIVATE_TARGETS: false,
+      webhookTransport: { allowedOrigins: new Set(), allowPrivateTargets: false },
       CORE_URL: "http://localhost:3004",
       AUTH_APP_URL: "http://localhost:3006",
       TRUSTED_ORIGINS: ["http://localhost:3000", "http://localhost:3006"],
@@ -71,6 +70,7 @@ describe("API environment", () => {
     });
   });
 
+  // Local HTTP delivery and production destinations follow different policies.
   it("refuses webhooks to private addresses in production", () => {
     expect(() =>
       parseEnv({ ...production, WEBHOOK_ALLOW_PRIVATE_TARGETS: "true" }),
@@ -82,7 +82,7 @@ describe("API environment", () => {
         DATABASE_URL: databaseUrl,
         WEBHOOK_ALLOW_PRIVATE_TARGETS: "true",
       }),
-    ).toMatchObject({ WEBHOOK_ALLOW_PRIVATE_TARGETS: true });
+    ).toMatchObject({ webhookTransport: { allowPrivateTargets: true } });
   });
 
   it("accepts a complete production environment", () => {
@@ -202,5 +202,20 @@ describe("API environment", () => {
     expect(message).not.toContain("github");
     expect(message).not.toContain("db-password");
     expect(message).not.toContain("auth-secret-value");
+  });
+
+  it("deduplicates equivalent origins and rejects the whole list for an invalid endpoint", () => {
+    const env = { ...production, WEBHOOK_ALLOWED_ORIGINS: "https://ONE.test:443/, https://one.test,https://two.test:443" };
+    expect(parseEnv(env).webhookTransport.allowedOrigins).toEqual(new Set(["https://one.test", "https://two.test"]));
+    expect(() => parseEnv({ ...env, WEBHOOK_ALLOWED_ORIGINS: "https://valid.test,https://invalid.test/path" }))
+      .toThrow(/WEBHOOK_ALLOWED_ORIGINS is invalid: Invalid WEBHOOK_ALLOWED_ORIGINS$/);
+  });
+
+  it("reports all invalid settings even when a destination is malformed", () => {
+    const message = parseError({ PORT: "bad", WEBHOOK_ALLOWED_ORIGINS: "https://private-value.test/path" });
+    expect(message).toContain("- PORT is invalid:");
+    expect(message).toContain("- DATABASE_URL is missing");
+    expect(message).toContain("- WEBHOOK_ALLOWED_ORIGINS is invalid:");
+    expect(message).not.toContain("private-value");
   });
 });

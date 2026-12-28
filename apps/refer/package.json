@@ -23,10 +23,7 @@
     "@refref/referral": "workspace:*",
     "@refref/types": "workspace:*",
     "@refref/utils": "workspace:*",
-    "drizzle-orm": "^0.45.2",
-    "effect": "4.0.0-rc.117",
     "fastify": "5.12.10",
-    "postgres": "^3.4.9",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -34,6 +31,7 @@
     "@types/node": "^24.13.3",
     "@typescript/native": "catalog:",
     "@vitest/ui": "4.1.12",
+    "effect": "4.0.0-rc.117",
     "playwright": "^1.62.1",
     "tsx": "^4.23.11",
     "typescript": "catalog:",

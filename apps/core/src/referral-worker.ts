@@ -21,6 +21,7 @@ export async function drainReferralWork(
   logger: Pick<FastifyBaseLogger, "error"> | undefined,
   webhookTransport: WebhookTransport,
 ) {
+  const run = Effect.runPromiseWith(Database.context(db));
   const projects = await db.query.project.findMany({
     columns: { id: true, workspaceId: true },
   });
@@ -36,11 +37,7 @@ export async function drainReferralWork(
       processAdjustmentBatch,
     ]) {
       try {
-        const counts = await Effect.runPromise(
-          processBatch(principal, { projectId: project.id, limit: 100 }).pipe(
-            Effect.provideService(Database, db),
-          ),
-        );
+        const counts = await run(processBatch(principal, { projectId: project.id, limit: 100 }));
         // A failed item is recorded for retry and does not stop its batch.
         for (const failure of counts.failures) {
           if (!logger) throw new Error("Referral queue item failed");

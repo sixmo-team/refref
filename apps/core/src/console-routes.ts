@@ -404,8 +404,10 @@ function addConsoleRoute<Operation extends ConsoleOperation>(
   fastify.route<AppsV1RouteTypes>({
     method,
     url: path,
-    config: { consoleAdmin: route.admin, consoleInvite: operation === "console.invite",
-      consolePartner: operation.startsWith("partner.") || operation === "console.invite" },
+    config: {
+      consoleAdmin: route.admin,
+      sessionPolicy: operation === "console.invite" ? "invite" : operation.startsWith("partner.") ? "partner" : undefined,
+    },
     schema: appsV1RouteSchema(
       method,
       path,

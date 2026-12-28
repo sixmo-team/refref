@@ -6,19 +6,13 @@ import Fastify, {
   type FastifyPluginAsync,
 } from "fastify";
 import cors from "@fastify/cors";
-import { drizzle } from "drizzle-orm/postgres-js";
 import {
   serializerCompiler,
   validatorCompiler,
 } from "fastify-type-provider-zod";
-import postgres from "postgres";
 import { appsV1Prefix } from "@refref/api-contracts/apps/v1";
 import { authConfigFromEnv, getAuth, type EmailSender } from "@refref/auth";
 import { consumeRequestLimit, schema, verifiedPerson, type DBType } from "@refref/coredb";
-import {
-  webhookTransportFromEnv,
-  type WebhookTransport,
-} from "@refref/referral";
 import {
   coredbPlugin,
   errorServerOptions,
@@ -27,7 +21,7 @@ import {
   loggerOptions,
   type RequestLimit,
 } from "@refref/utils";
-import authRoutes, { privateNoStore } from "./auth.js";
+import authRoutes, { cookieSession, privateNoStore } from "./auth.js";
 import { clientCodes, diagnosticsFrame, directory, localDiagnostics } from "./local-diagnostics.js";
 import consoleRoutes from "./console-routes.js";
 import consoleScope from "./console.js";
@@ -49,7 +43,6 @@ export async function buildApp(options: {
   env: CoreEnv;
   /** A database to use instead of a new connection to `DATABASE_URL`. */
   db?: DBType;
-  webhookTransport?: WebhookTransport;
   /**
    * The routes of the Console scope instead of the Console routes. Only
    * the guard tests give routes.
@@ -65,13 +58,6 @@ export async function buildApp(options: {
   diagnosticsDirectory?: string;
 }): Promise<FastifyInstance> {
   const { env } = options;
-  let client: postgres.Sql | undefined;
-  let db = options.db;
-  if (!db) {
-    client = postgres(env.DATABASE_URL);
-    db = drizzle(client, { schema });
-  }
-
   const app = Fastify({
     ...errorServerOptions,
     // Behind a reverse proxy, the client IP comes from the forwarding
@@ -81,13 +67,6 @@ export async function buildApp(options: {
       ...loggerOptions(env.LOG_LEVEL),
       ...(options.logStream && { stream: options.logStream }),
     },
-  });
-
-  let stopWorker: (() => Promise<void>) | undefined;
-  app.addHook("onClose", async () => {
-    // The running pass ends before its pool closes.
-    await stopWorker?.();
-    await client?.end({ timeout: 5 });
   });
 
   await app.register(errorsPlugin);
@@ -102,7 +81,8 @@ export async function buildApp(options: {
     allowedHeaders: ["Content-Type", "X-RefRef-User"],
     maxAge: 7200,
   });
-  await app.register(coredbPlugin, { db });
+  await app.register(coredbPlugin, options.db ? { db: options.db } : { databaseUrl: env.DATABASE_URL });
+  const { db } = app;
 
   const diagnostics = env.REFREF_LOCAL_DIAGNOSTICS && env.REFREF_INSTALLATION_ID
     ? localDiagnostics({
@@ -127,12 +107,7 @@ export async function buildApp(options: {
   );
   // Fastify runs onClose in reverse registration order, before pool shutdown.
   app.addHook("onClose", async () => auth.drainMail());
-  const webhookTransport =
-    options.webhookTransport ??
-    webhookTransportFromEnv(
-      env.WEBHOOK_ALLOWED_ORIGINS,
-      env.WEBHOOK_ALLOW_PRIVATE_TARGETS,
-    );
+  const { webhookTransport } = env;
 
   await app.register(healthRoutes);
   await app.register(authRoutes, {
@@ -159,8 +134,7 @@ export async function buildApp(options: {
         return reply.code(403).send();
       const parsed = input.safeParse(request.body);
       if (!parsed.success || request.url !== path) return reply.code(400).send();
-      const cookie = request.headers.cookie;
-      const session = cookie ? await auth.api.getSession({ headers: new Headers({ cookie }) }) : null;
+      const session = await cookieSession(auth, request.headers.cookie);
       if (!session) return reply.code(401).send();
       const userId = session.user.id;
       if (!await verifiedPerson(app.db, userId)) return reply.code(403).send();
@@ -189,12 +163,12 @@ export async function buildApp(options: {
       apps.setSerializerCompiler(serializerCompiler);
       const browserScope = {
         auth,
-        trustedOrigins: env.TRUSTED_ORIGINS,
+        trustedOrigins: origins,
+        appOrigin: env.APP_URL,
         requestLimit: options.requestLimit ?? consoleRequestLimit,
       };
       await apps.register(partnerScope, browserScope);
       await apps.register(consoleScope, {
-        appOrigin: env.APP_URL,
         ...browserScope,
         routes:
           options.consoleRoutes ??
@@ -213,9 +187,14 @@ export async function buildApp(options: {
     { prefix: appsV1Prefix },
   );
 
-  if (env.REFERRAL_WORKER_ENABLED)
-    app.addHook("onReady", async () => {
+  if (env.REFERRAL_WORKER_ENABLED) {
+    let stopWorker: (() => Promise<void>) | undefined;
+    // Readiness alone does not mean the port was acquired.
+    app.addHook("onListen", async () => {
       stopWorker = startReferralWorker(db, app.log, webhookTransport);
     });
+    // Fastify runs onClose in reverse order: drain the worker before closing its pool.
+    app.addHook("onClose", async () => stopWorker?.());
+  }
   return app;
 }

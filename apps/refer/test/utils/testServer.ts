@@ -1,4 +1,3 @@
-import { createDb } from "@refref/coredb";
 import { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/app.js";
 import { parseEnv } from "../../src/env.js";
@@ -13,10 +12,7 @@ export async function startTestServer(): Promise<{
     throw new Error("Test server is already running");
   }
 
-  testServer = await buildApp({
-    env: parseEnv(process.env),
-    db: createDb("mock-url"),
-  });
+  testServer = await buildApp({ env: parseEnv(process.env) });
 
   // Port 0 lets the operating system choose a free port.
   const url = await testServer.listen({ port: 0, host: "127.0.0.1" });

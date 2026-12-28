@@ -1,15 +1,4 @@
-import type { FastifyRequest, FastifyServerOptions } from "fastify";
-
-export const logLevels = [
-  "fatal",
-  "error",
-  "warn",
-  "info",
-  "debug",
-  "trace",
-  "silent",
-] as const;
-export type LogLevel = (typeof logLevels)[number];
+import type { FastifyRequest, FastifyServerOptions, LogLevel } from "fastify";
 
 interface LoggedCause {
   type: string;

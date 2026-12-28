@@ -1,8 +1,9 @@
+import { consoleContracts } from "@refref/api-contracts/apps/v1";
 import { partnerSchema, schema, type DBType } from "@refref/coredb";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { sentEmails, testEmailSender } from "../../../packages/auth/test/mail-stub.js";
 import { startPostgres } from "../../../packages/coredb/test/disposable-postgres.js";
 import { migratedDatabase } from "../../../packages/coredb/test/tenant-world.js";
@@ -17,18 +18,21 @@ const env = parseEnv({
 });
 const password = "synthetic-team-password";
 const origin = env.AUTH_APP_URL;
-let close: (() => Promise<void>) | undefined;
 let db: DBType;
 let app: FastifyInstance;
 
 beforeAll(async () => {
   const cluster = await startPostgres();
-  close = () => cluster.close();
-  db = drizzle(await migratedDatabase(cluster, "team"), { schema });
-  app = await buildApp({ db, env, sendEmail: testEmailSender });
-});
-afterAll(async () => {
-  try { await app?.close(); } finally { await close?.(); }
+  try {
+    db = drizzle(await migratedDatabase(cluster, "team"), { schema });
+    app = await buildApp({ db, env, sendEmail: testEmailSender });
+  } catch (error) {
+    await cluster.close();
+    throw error;
+  }
+  return async () => {
+    try { await app.close(); } finally { await cluster.close(); }
+  };
 });
 
 const get = (path: string, cookie = "") => app.inject({
@@ -97,6 +101,10 @@ async function invite(cookie: string, organizationId: string, email: string, rol
   expect([...new URLSearchParams(link.hash.slice(1))]).toEqual([["email", email]]);
   return id;
 }
+type InvitationPage = {
+  items: { id: string; email: string; invitedBy: string; expiresAt: string }[];
+  nextCursor?: string;
+};
 const accept = (cookie: string, invitationId: string) => post("organization/accept-invitation", { invitationId }, cookie);
 const roles = (workspaceId: string, userId: string) => db.select({ role: schema.workspaceMember.role })
   .from(schema.workspaceMember).where(and(eq(schema.workspaceMember.workspaceId, workspaceId), eq(schema.workspaceMember.userId, userId)));
@@ -160,7 +168,7 @@ it("inviteLifecycle: admin pages skip owner grants and direct cancellation requi
   const page = async (cookie: string, query: string) => {
     const response = await get(`refref/invitations?organizationId=${organizationId}&${query}`, cookie);
     expect(response.statusCode).toBe(200);
-    return response.json<{ items: { id: string; email: string }[]; nextCursor?: string }>();
+    return response.json<InvitationPage>();
   };
   const first = await page(admin.cookie, "status=pending&limit=1");
   expect(first).toMatchObject({ items: [{ id: "ivt_ordered1" }], nextCursor: "ivt_ordered1" });
@@ -293,7 +301,7 @@ it("cleanReset: only the target's old password and sessions stop working", async
   expect((await change()).statusCode).toBe(200);
   expect((await change()).statusCode).toBe(400);
   expect((await get("get-session", target.cookie)).json()).toBeNull();
-  expect((await get("get-session", other.cookie)).json().user.id).toBe(other.id);
+  expect((await get("get-session", other.cookie)).json<{ user: { id: string } }>().user.id).toBe(other.id);
   expect((await post("sign-in/email", { email: target.email, password })).statusCode).toBe(401);
   expect((await session(await post("sign-in/email", { email: target.email, password: newPassword }), target.email)).id).toBe(target.id);
   expect((await session(await post("sign-in/email", { email: other.email, password }), other.email)).id).toBe(other.id);
@@ -305,8 +313,10 @@ it("inviteLifecycle: expired mail is history, not an available invitation or a m
   const id = await invite(owner.cookie, organizationId, recipient.email);
   await db.update(schema.invitation).set({ expiresAt: new Date(0) }).where(eq(schema.invitation.id, id));
   const page = `refref/invitations?organizationId=${organizationId}`;
-  expect((await get(page, owner.cookie)).json().items).toMatchObject([{ id, expiresAt: new Date(0).toISOString() }]);
-  expect((await get(`${page}&status=pending`, owner.cookie)).json().items).toEqual([]);
+  expect((await get(page, owner.cookie)).json<InvitationPage>().items).toMatchObject([
+    { id, invitedBy: "expiry-owner", expiresAt: new Date(0).toISOString() },
+  ]);
+  expect((await get(`${page}&status=pending`, owner.cookie)).json<InvitationPage>().items).toEqual([]);
   expect((await accept(recipient.cookie, id)).statusCode).toBe(400);
   expect(await roles(organizationId, recipient.id)).toEqual([]);
   expect(await status(id)).toBe("pending");
@@ -322,20 +332,20 @@ it("teamScope: the existing session gains and loses access as soon as its role c
   const headers = { origin: env.APP_URL, cookie: member.cookie, "x-refref-user": member.id };
   const team = () => app.inject({ url: `${url}?userId=${member.id}`, headers });
   const list = (cookie: string) => get(`refref/invitations?organizationId=${organizationId}&status=pending`, cookie);
-  expect((await list(owner.cookie)).json().items).toMatchObject([{ id: pending }]);
+  expect((await list(owner.cookie)).json<InvitationPage>().items).toMatchObject([{ id: pending }]);
   const denied = await list(member.cookie);
   expect(denied.statusCode).toBe(403);
   expect(denied.body.includes(pending)).toBe(false);
-  const current = (await team()).json();
+  const current = consoleContracts["workspace.team"].response.parse((await team()).json());
   expect(current).toMatchObject({ currentUserRole: "member", members: [{ userId: member.id }] });
   const edit = (operation: string, role?: string) => app.inject({
     method: "POST", url: `${url}/${operation}`,
     headers: { origin: env.APP_URL, cookie: owner.cookie, "x-refref-user": owner.id },
-    payload: { memberId: current.members[0].memberId, role },
+    payload: { memberId: current.members[0]!.memberId, role },
   });
   expect((await edit("role", "admin")).statusCode).toBe(200);
-  expect((await list(member.cookie)).json().items).toMatchObject([{ id: pending }]);
-  expect((await team()).json().currentUserRole).toBe("admin");
+  expect((await list(member.cookie)).json<InvitationPage>().items).toMatchObject([{ id: pending }]);
+  expect(consoleContracts["workspace.team"].response.parse((await team()).json()).currentUserRole).toBe("admin");
   expect((await edit("remove")).statusCode).toBe(200);
   expect((await team()).statusCode).toBe(404);
   expect((await list(member.cookie)).statusCode).toBe(403);
@@ -350,7 +360,7 @@ it("teamScope: save or clear the selected Workspace profile without replacing it
   const create = () => post("organization/create", { name: "Managed", slug }, owner.cookie);
   const created = await create();
   expect(created.statusCode).toBe(200);
-  const organizationId = created.json().id;
+  const organizationId = created.json<{ id: string }>().id;
   expect(await roles(organizationId, owner.id)).toEqual([{ role: "owner" }]);
   expect((await create()).statusCode).toBe(400);
   expect(await db.$count(schema.workspace, eq(schema.workspace.slug, slug))).toBe(1);
@@ -376,11 +386,13 @@ it("teamScope: save or clear the selected Workspace profile without replacing it
   expect((await update({ logo: null })).statusCode).toBe(200);
   expect(await profile(organizationId)).toMatchObject({ name: "Renamed", logo: null, slug });
   expect(await profile(personal)).toEqual(before);
-  expect((await get("get-session", owner.cookie)).json().session.activeOrganizationId).toBe(personal);
+  const { session } = (await get("get-session", owner.cookie)).json<{ session: { activeOrganizationId: string | null } }>();
+  expect(session.activeOrganizationId).toBe(personal);
   expect(await roles(organizationId, owner.id)).toEqual([{ role: "owner" }]);
   expect(await roles(organizationId, member.id)).toEqual([{ role: "member" }]);
-  expect(await db.query.project.findFirst({ where: eq(schema.project.id, project.json().id) })).toMatchObject({ workspaceId: organizationId });
-  expect(await db.$count(schema.apikey, and(eq(schema.apikey.referenceId, organizationId), eq(schema.apikey.id, key.json().id)))).toBe(1);
+  const { id: projectId } = consoleContracts["project.create"].response.parse(project.json());
+  expect(await db.query.project.findFirst({ where: eq(schema.project.id, projectId) })).toMatchObject({ workspaceId: organizationId });
+  expect(await db.$count(schema.apikey, and(eq(schema.apikey.referenceId, organizationId), eq(schema.apikey.id, key.json<{ id: string }>().id)))).toBe(1);
 });
 
 it.each(["banned", "service"])("livePerson: stale %s credentials cannot inspect or consume a pending invitation", async state => {

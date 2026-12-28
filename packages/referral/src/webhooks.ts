@@ -17,6 +17,7 @@ import {
 } from "@refref/api-contracts/apps/v1";
 import {
   currentWebhookApiVersion,
+  envFlag,
   referralIdentifierSchema,
   webhookDeliveryStates,
 } from "@refref/types";
@@ -35,7 +36,7 @@ import { z } from "zod";
 import { historyScope } from "./console.js";
 import { fulfillOnDelivery } from "./delivery.js";
 import { isPrivateAddress } from "./private-address.js";
-import { webhookOriginAllowed } from "./webhook-origins.js";
+import { InvalidWebhookOrigin, webhookOriginAllowed, webhookTransportFromEnv } from "./webhook-origins.js";
 import { eventEnvelope } from "./webhook-events.js";
 import {
   fail,
@@ -94,6 +95,25 @@ export interface WebhookTransport {
   }) => Promise<number>;
 }
 type WebhookRequest = Parameters<NonNullable<WebhookTransport["send"]>>[0];
+
+/** The API checks destinations on write, Core at delivery. Compile one policy at startup. */
+export function webhookEnvSchema(production: boolean) {
+  return z.object({
+    WEBHOOK_ALLOWED_ORIGINS: z.string().optional(),
+    WEBHOOK_ALLOW_PRIVATE_TARGETS: envFlag.default(false).refine(allowed => !(production && allowed), {
+      message: "Production refuses webhooks to private addresses",
+    }),
+  }).transform((env, ctx) => {
+    try {
+      const origins = env.WEBHOOK_ALLOWED_ORIGINS?.split(",").map(value => value.trim()) ?? [];
+      return { webhookTransport: webhookTransportFromEnv(origins, env.WEBHOOK_ALLOW_PRIVATE_TARGETS) };
+    } catch (error) {
+      if (!(error instanceof InvalidWebhookOrigin)) throw error;
+      ctx.addIssue({ code: "custom", path: ["WEBHOOK_ALLOWED_ORIGINS"], message: error.message });
+      return z.NEVER;
+    }
+  });
+}
 
 const defaultResolve = async (host: string) =>
   (await lookup(host, { all: true, verbatim: true })).map(
@@ -687,7 +707,7 @@ export function resendWebhookDelivery(principal: Principal, input: unknown) {
 }
 
 type Claim = {
-  delivery: typeof schema.webhookDelivery.$inferSelect;
+  delivery: { id: string; projectId: string; attemptCount: number; version: string };
   endpoint: Endpoint;
   event: typeof schema.webhookEvent.$inferSelect;
   environment: (typeof schema.project.$inferSelect)["environment"];
@@ -722,7 +742,12 @@ async function claimDeliveries(db: DBType, limit: number): Promise<Claim[]> {
         updatedAt: sql`now()`,
       })
       .where(inArray(delivery.id, due))
-      .returning();
+      .returning({
+        id: delivery.id,
+        projectId: delivery.projectId,
+        attemptCount: delivery.attemptCount,
+        version: sql<string>`xmin::text`,
+      });
     if (claimed.length === 0) return [];
     const contexts = await tx
       .select({
@@ -782,12 +807,12 @@ async function settle(
   result: DeliveryResult & { final?: boolean },
 ) {
   const { delivery, endpoint, event } = claim;
-  // Only this claim's attempt settles: after a resend or an expired lease,
-  // a newer attempt owns the row, and this result changes no state.
+  // Resending resets attemptCount. Fence this short lease by the row
+  // version written by the claim, even when both attempts are number one.
   const ownAttempt = and(
     eq(schema.webhookDelivery.id, delivery.id),
     eq(schema.webhookDelivery.state, "pending"),
-    eq(schema.webhookDelivery.attemptCount, delivery.attemptCount),
+    sql`xmin::text = ${delivery.version}`,
   );
   await db.transaction(async (tx) => {
     // The log keeps a stale claim's attempt too. The lock keeps the delivery

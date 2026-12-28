@@ -1,7 +1,6 @@
-import { authEnvSchema, flag } from "@refref/auth";
-import { webhookTransportFromEnv } from "@refref/referral";
-import { originSchema } from "@refref/types";
-import { logLevels } from "@refref/utils";
+import { authEnvSchema } from "@refref/auth";
+import { webhookEnvSchema } from "@refref/referral";
+import { envFlag, originSchema, parseServerEnv, serverEnvFields } from "@refref/types";
 import { z } from "zod";
 
 /**
@@ -11,49 +10,14 @@ import { z } from "zod";
  */
 function envSchema(production: boolean) {
   // A production start must not fall back to a localhost URL.
-  const publicUrl = (localDefault: string) =>
-    production
-      ? z.url({ protocol: /^https?$/ })
-      : z.url({ protocol: /^https?$/ }).default(localDefault);
-  return z
-    .object({
-      NODE_ENV: z
-        .enum(["development", "test", "production"])
-        .default("development"),
-      PORT: z.coerce.number().int().min(1).max(65535).default(3001),
-      HOST: z.string().default("0.0.0.0"),
-      LOG_LEVEL: z.enum(logLevels).default("info"),
-      // A scheme check only: postgres.js also accepts multi-host and
-      // Unix-socket URLs, which a strict URL parser rejects.
-      DATABASE_URL: z
-        .string()
-        .regex(
-          /^postgres(ql)?:\/\//,
-          "Expected a postgres:// or postgresql:// URL",
-        ),
-      // The redirect service: the origin of the share links of the Widget.
-      REFERRAL_HOST_URL: publicUrl("http://localhost:3002"),
-      PARTNER_ORIGIN: originSchema.optional(),
-      CLASSIC_API_ORIGIN: originSchema.optional(),
-      CLASSIC_REFER_ORIGIN: originSchema.optional(),
-      // `true` when a reverse proxy is in front of the API: the client IP
-      // then comes from the forwarding headers (Fastify `trustProxy`).
-      TRUST_PROXY: flag("false"),
-      WEBHOOK_ALLOWED_ORIGINS: z
-        .string()
-        .optional()
-        .transform((csv) => csv?.split(",").map((s) => s.trim()) ?? []),
-      // `true` lets a webhook endpoint that a Workspace API
-      // key creates use an http URL or a private address, for local
-      // development and tests. Never in production.
-      WEBHOOK_ALLOW_PRIVATE_TARGETS: flag("false").refine(
-        (allowed) => !(production && allowed),
-        {
-          message: "Production refuses webhooks to private addresses",
-        },
-      ),
-    })
-    .and(authEnvSchema(production));
+  const redirect = z.url({ protocol: /^https?$/ });
+  return z.object({
+    ...serverEnvFields(3001),
+    REFERRAL_HOST_URL: production ? redirect : redirect.default("http://localhost:3002"),
+    CLASSIC_API_ORIGIN: originSchema.optional(),
+    CLASSIC_REFER_ORIGIN: originSchema.optional(),
+    TRUST_PROXY: envFlag.default(false),
+  }).and(webhookEnvSchema(production)).and(authEnvSchema(production));
 }
 
 export type ApiEnv = z.infer<ReturnType<typeof envSchema>>;
@@ -63,36 +27,15 @@ export type ApiEnv = z.infer<ReturnType<typeof envSchema>>;
  * Throws one message that names each missing or invalid variable and shows no value.
  */
 export function parseEnv(source: NodeJS.ProcessEnv): ApiEnv {
-  const values = Object.fromEntries(
-    Object.entries(source).filter(([, value]) => value !== ""),
-  );
-  const production = values.NODE_ENV === "production";
-  const result = envSchema(production).safeParse(values);
-  if (result.success) {
-    const { CLASSIC_API_ORIGIN: api, CLASSIC_REFER_ORIGIN: refer, PARTNER_ORIGIN: partner } = result.data;
-    if (api || refer) {
-      if (!api?.startsWith("https://") || !refer?.startsWith("https://") ||
-          !partner?.startsWith("https://") || new Set([api, refer, partner, result.data.REFERRAL_HOST_URL]).size !== 4)
-        throw new Error("Classic API and Refer require separate HTTPS origins");
-    }
-    if (production && partner && !partner.startsWith("https://"))
-      throw new Error("PARTNER_ORIGIN requires HTTPS in production");
-    webhookTransportFromEnv(
-      result.data.WEBHOOK_ALLOWED_ORIGINS,
-      result.data.WEBHOOK_ALLOW_PRIVATE_TARGETS,
-    );
-    return result.data;
+  const production = source.NODE_ENV === "production";
+  const env = parseServerEnv(`API environment${production ? " for production" : ""}`, source, envSchema(production));
+  const { CLASSIC_API_ORIGIN: api, CLASSIC_REFER_ORIGIN: refer, PARTNER_ORIGIN: partner } = env;
+  if (api || refer) {
+    if (!api?.startsWith("https://") || !refer?.startsWith("https://") ||
+        !partner?.startsWith("https://") || new Set([api, refer, partner, env.REFERRAL_HOST_URL]).size !== 4)
+      throw new Error("Classic API and Refer require separate HTTPS origins");
   }
-  const problems = result.error.issues.map(({ path, message }) => {
-    const name = String(path[0]);
-    return values[name] === undefined
-      ? `- ${name} is missing`
-      : `- ${name} is invalid: ${message}`;
-  });
-  throw new Error(
-    [
-      `Invalid API environment${production ? " for production" : ""}:`,
-      ...problems,
-    ].join("\n"),
-  );
+  if (production && partner && !partner.startsWith("https://"))
+    throw new Error("PARTNER_ORIGIN requires HTTPS in production");
+  return env;
 }

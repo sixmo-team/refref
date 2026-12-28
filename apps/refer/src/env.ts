@@ -1,26 +1,11 @@
-import { originSchema } from "@refref/types";
-import { logLevels } from "@refref/utils";
+import { envFlag, originSchema, parseServerEnv, serverEnvFields } from "@refref/types";
 import { z } from "zod";
 
 /** Every environment variable that the redirect service reads. */
 const envSchema = z.object({
-  NODE_ENV: z
-    .enum(["development", "test", "production"])
-    .default("development"),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3002),
-  HOST: z.string().default("0.0.0.0"),
-  LOG_LEVEL: z.enum(logLevels).default("info"),
-  PARTNER_ORIGIN: originSchema.optional(),
+  ...serverEnvFields(3002),
   REFERRAL_HOST_URL: originSchema.optional(),
-  TRUST_PROXY: z.enum(["false", "true"]).default("false").transform((value) => value === "true"),
-  // A scheme check only: postgres.js also accepts multi-host and Unix-socket
-  // URLs, which a strict URL parser rejects.
-  DATABASE_URL: z
-    .string()
-    .regex(
-      /^postgres(ql)?:\/\//,
-      "Expected a postgres:// or postgresql:// URL",
-    ),
+  TRUST_PROXY: envFlag.default(false),
 });
 
 export type ReferEnv = z.infer<typeof envSchema>;
@@ -30,24 +15,10 @@ export type ReferEnv = z.infer<typeof envSchema>;
  * Throws one message that names each missing or invalid variable and shows no value.
  */
 export function parseEnv(source: NodeJS.ProcessEnv): ReferEnv {
-  const values = Object.fromEntries(
-    Object.entries(source).filter(([, value]) => value !== ""),
-  );
-  const result = envSchema.safeParse(values);
-  if (result.success) {
-    const { NODE_ENV, PARTNER_ORIGIN: partner, REFERRAL_HOST_URL: native } = result.data;
-    if (partner && (!native || new URL(native).host === new URL(partner).host || (NODE_ENV === "production" &&
-        (!partner.startsWith("https://") || !native.startsWith("https://")))))
-      throw new Error("PARTNER_ORIGIN requires a distinct REFERRAL_HOST_URL");
-    return result.data;
-  }
-  const problems = result.error.issues.map(({ path, message }) => {
-    const name = String(path[0]);
-    return values[name] === undefined
-      ? `- ${name} is missing`
-      : `- ${name} is invalid: ${message}`;
-  });
-  throw new Error(
-    ["Invalid redirect service environment:", ...problems].join("\n"),
-  );
+  const env = parseServerEnv("redirect service environment", source, envSchema);
+  const { NODE_ENV, PARTNER_ORIGIN: partner, REFERRAL_HOST_URL: native } = env;
+  if (partner && (!native || new URL(native).host === new URL(partner).host || (NODE_ENV === "production" &&
+      (!partner.startsWith("https://") || !native.startsWith("https://")))))
+    throw new Error("PARTNER_ORIGIN requires a distinct REFERRAL_HOST_URL");
+  return env;
 }

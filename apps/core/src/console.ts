@@ -1,16 +1,12 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { canProvision, type Auth } from "@refref/auth";
-import { schema, verifiedPerson } from "@refref/coredb";
+import { canProvision } from "@refref/auth";
+import { schema } from "@refref/coredb";
 import { workspaceProject } from "@refref/referral";
-import {
-  registerRequestLimits,
-  sendAppsV1Error,
-  type RequestLimit,
-} from "@refref/utils";
+import { registerRequestLimits, sendAppsV1Error } from "@refref/utils";
 import { workspaceRoles } from "@refref/types";
-import { privateNoStore } from "./auth.js";
+import { guardBrowserRoutes, type BrowserScope } from "./browser-session.js";
 
 /** The Console session that the `/apps/v1` guard accepted. */
 interface ConsoleAccess {
@@ -36,8 +32,6 @@ declare module "fastify" {
   interface FastifyContextConfig {
     /** The route requires a Workspace owner or admin. */
     consoleAdmin?: boolean;
-    consolePartner?: boolean;
-    consoleInvite?: boolean;
   }
 }
 
@@ -69,57 +63,21 @@ const scopeParams = z.object({
  */
 export default async function consoleScope(
   fastify: FastifyInstance,
-  {
-    auth,
-    trustedOrigins,
-    appOrigin,
-    requestLimit,
-    routes,
-  }: {
-    auth: Auth;
-    trustedOrigins: string[];
-    appOrigin: string;
-    requestLimit: RequestLimit;
-    routes: FastifyPluginAsync;
-  },
+  options: BrowserScope & { routes: FastifyPluginAsync },
 ) {
-  const origins = new Set(trustedOrigins);
-  // A cross-site `text/plain` request needs no CORS preflight.
-  fastify.removeContentTypeParser("text/plain");
+  guardBrowserRoutes(fastify, options);
   fastify.decorateRequest("consoleAccess");
-
   fastify.addHook("onRequest", async (request, reply) => {
-    reply.header("cache-control", privateNoStore);
-    if (
-      request.method !== "GET" &&
-      request.method !== "HEAD" &&
-      !origins.has(request.headers.origin ?? "")
-    )
-      return sendAppsV1Error(reply, "FORBIDDEN", "Origin not allowed.");
-
-    const invite = request.routeOptions.config.consoleInvite;
-    if (invite && request.headers.origin !== appOrigin)
-      return sendAppsV1Error(reply, "FORBIDDEN", "Console origin required.");
-    const headers = new Headers();
-    if (request.headers.cookie) headers.set("cookie", request.headers.cookie);
-    const session = await auth.api.getSession({ headers });
-    if (!session)
-      return sendAppsV1Error(reply, "AUTH_REQUIRED", "Sign in to continue.");
-    const expected = request.headers["x-refref-user"];
-    const partnerWrite = request.routeOptions.config.consolePartner && request.method !== "GET" && request.method !== "HEAD";
-    if ((partnerWrite || expected !== undefined) && expected !== session.user.id)
-      return sendAppsV1Error(reply, "FORBIDDEN", "Session has changed.");
-    if (!(await verifiedPerson(fastify.db, session.user.id)))
-      return sendAppsV1Error(reply, "FORBIDDEN", "Verified person required.");
-
-    if (invite && !await canProvision(fastify.db, session.user.id))
+    // All Console routes require a verified session before membership lookup.
+    const userId = request.appUserId!;
+    if (request.routeOptions.config.sessionPolicy === "invite" && !await canProvision(fastify.db, userId))
       return sendAppsV1Error(reply, "FORBIDDEN", "Console account required.");
     const { workspaceId, projectId } = scopeParams.parse(request.params);
     if (!workspaceId)
       return sendAppsV1Error(reply, "NOT_FOUND", "Workspace not found.");
     const membership = await fastify.db.query.workspaceMember.findFirst({
       where: and(
-        eq(schema.workspaceMember.userId, session.user.id),
+        eq(schema.workspaceMember.userId, userId),
         eq(schema.workspaceMember.workspaceId, workspaceId),
       ),
     });
@@ -143,7 +101,7 @@ export default async function consoleScope(
     }
 
     request.consoleAccess = {
-      userId: session.user.id,
+      userId,
       workspaceId,
       role,
       project,
@@ -152,7 +110,7 @@ export default async function consoleScope(
 
   await registerRequestLimits(fastify, fastify.db, (request) => ({
     key: `console:${request.consoleAccess.userId}`,
-    ...requestLimit,
+    ...options.requestLimit,
   }));
-  await fastify.register(routes);
+  await fastify.register(options.routes);
 }

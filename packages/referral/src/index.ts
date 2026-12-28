@@ -79,7 +79,6 @@ export {
   listPublicRewards,
 } from "./delivery.js";
 export { listWebhookEvents } from "./webhook-events.js";
-export { webhookTransportFromEnv } from "./webhook-origins.js";
 export {
   listCustomUnits,
   createCustomUnit,
@@ -103,6 +102,7 @@ export {
   listPublicWebhookEndpoints,
   unsubscribeWebhookEndpoint,
   processWebhookBatch,
+  webhookEnvSchema,
   type WebhookTransport,
 } from "./webhooks.js";
 export {

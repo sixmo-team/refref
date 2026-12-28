@@ -135,7 +135,10 @@ it("payoutVisibility: one invoice, two rules, private recipient, exact adjusted 
   expect(history.json()).toEqual({ items: [first.json()], nextCursor: null });
   const list = (filter = {}) => app.inject({ ...consoleRequest("partner.payouts", { workspaceId, projectId }, filter), headers: operator });
   const queue = await list({ participantId: reward.participantId });
-  expect(queue.json()).toEqual(history.json());
+  const { audit, ...listed } = queue.json().items[0];
+  expect(listed).toEqual(first.json());
+  expect(audit).toMatchObject([{ actorId: owner["x-refref-user"], status: "requested" }]);
+  expect(history.body).not.toContain("actorId");
   expect((await list({ participantId: world.p1.referrerParticipantId })).json()).toEqual({ items: [], nextCursor: null });
   const publicRules = await app.inject({ url: `${root}/rules/${join.termsId}` });
   expect(publicRules.statusCode).toBe(200);
@@ -190,6 +193,41 @@ it("payoutVisibility: one invoice, two rules, private recipient, exact adjusted 
     expect(rejected.body).not.toContain(unrelated.clientSecret);
   }
   expect((await app.inject({ url: `${root}/projects/${unrelated.projectId}/wallet`, headers: other })).statusCode).toBe(404);
+  const act = (op: "partner.payoutClaim" | "partner.payoutComplete" | "partner.payoutReject", input: object) =>
+    app.inject({ ...consoleRequest(op, { workspaceId, projectId }, { id: first.json().id, ...input }), headers: operator });
+  vi.stubEnv("PAYOUT_MANUAL_EXECUTION_NAMESPACE", "private-settlement-account");
+  try {
+    const assigned = await act("partner.payoutClaim", {});
+    expect(assigned.statusCode).toBe(200);
+    expect(assigned.json()).toMatchObject({ status: "processing", executionMethod: "manual", provider: "manual", audit: [
+      { status: "requested", actorId: owner["x-refref-user"] }, { status: "processing", actorId: operator["x-refref-user"] },
+    ] });
+    expect((await act("partner.payoutClaim", {})).json()).toEqual(assigned.json());
+    expect(assigned.body).not.toContain("private-settlement-account");
+    const transfer = { currency: "RUB", amountMinor: "10", completedAt: new Date().toISOString(),
+      externalReference: "payment-104", paymentAndNoRefundVerified: true, idempotencyKey: "private-payment-key" };
+    for (let i = 0; i < 2; i++) expect((await act("partner.payoutComplete", transfer)).statusCode).toBe(200);
+  } finally { vi.unstubAllEnvs(); }
+  const receipt = { executionMethod: "manual", provider: "manual", externalReference: "payment-104" };
+  const operatorId = operator["x-refref-user"];
+  const paid = await list({ status: "completed" });
+  expect(paid.json().items).toMatchObject([{ ...receipt, assignedTo: operatorId, audit: [
+    { status: "requested", actorId: owner["x-refref-user"] }, { status: "processing", actorId: operatorId },
+    { status: "completed", actorId: operatorId },
+  ] }]);
+  const confirmed = await read("payouts?status=completed");
+  expect(confirmed.json().items).toMatchObject([{ ...receipt, assignedTo: null }]);
+  expect(confirmed.body).not.toMatch(/actorId|audit/);
+  expect((await read("payouts?status=completed", other)).json().items).toEqual([]);
+  const rejectedId = page.items[0].id;
+  expect((await act("partner.payoutReject", { id: rejectedId, reason: "Wrong account", transferNotExecutedVerified: true })).statusCode).toBe(200);
+  const declined = await list({ status: "rejected" });
+  expect(declined.json().items[0].audit).toMatchObject([{ status: "requested" }, { status: "rejected", reason: "Wrong account" }]);
+  expect((await read("payouts?status=rejected")).body).not.toContain("Wrong account");
+  for (const result of [paid, confirmed, declined]) {
+    expect(result.headers["cache-control"]).toContain("no-store");
+    expect(result.body).not.toMatch(/private-settlement-account|private-payment-key|recipient|evidence|not-a-real-account/i);
+  }
   const member = and(eq(schema.workspaceMember.workspaceId, workspaceId), eq(schema.workspaceMember.userId, operator["x-refref-user"]));
   await db.update(schema.workspaceMember).set({ role: "member" }).where(member);
   expect((await list()).statusCode).toBe(403);

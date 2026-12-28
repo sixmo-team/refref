@@ -1,5 +1,7 @@
 import type { WebhookTransport } from "./webhooks.js";
 
+export class InvalidWebhookOrigin extends Error {}
+
 /** An origin grants an endpoint, not a DNS suffix or a URL prefix. */
 export function webhookTransportFromEnv(
   origins: readonly string[],
@@ -14,7 +16,7 @@ export function webhookTransportFromEnv(
       (url.protocol !== "https:" &&
         !(allowPrivateTargets && url.origin === "http://acme:3003"))
     ) {
-      throw new Error("Invalid WEBHOOK_ALLOWED_ORIGINS");
+      throw new InvalidWebhookOrigin("Invalid WEBHOOK_ALLOWED_ORIGINS");
     }
     allowedOrigins.add(url.origin);
   }
