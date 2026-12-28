@@ -313,3 +313,39 @@ describe("Console client", () => {
     expect(outside).toEqual([]);
   });
 });
+
+it("a stalled Console operation times out without cancelling its owner or silently resubmitting", async () => {
+  const owner = new AbortController();
+  const timeout = new AbortController();
+  const deadline = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+  try {
+    fetch.mockImplementationOnce(async (_, options) => {
+      timeout.abort(new DOMException("Timed out", "TimeoutError"));
+      options?.signal?.throwIfAborted();
+      return json(200, []);
+    });
+    await expect(send("ws_a", "referrers.getAll", { offset: 0 }, "prj_acme", { signal: owner.signal }))
+      .rejects.toMatchObject({ name: "TimeoutError" });
+    expect(owner.signal.aborted).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    deadline.mockRestore();
+  }
+});
+
+it("without AbortSignal.any a late body cannot replace the view after cancellation", async () => {
+  const any = Object.getOwnPropertyDescriptor(AbortSignal, "any")!;
+  const owner = new AbortController();
+  try {
+    Reflect.deleteProperty(AbortSignal, "any");
+    fetch.mockImplementationOnce(async (_, options) => {
+      owner.abort();
+      expect(options?.signal?.aborted).toBe(true);
+      return json(200, []);
+    });
+    await expect(send("ws_a", "referrers.getAll", { offset: 0 }, "prj_acme", { signal: owner.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    Object.defineProperty(AbortSignal, "any", any);
+  }
+});

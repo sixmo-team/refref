@@ -9,7 +9,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { bootstrapActiveWorkspace } from "./active-workspace";
 import { authClient } from "./auth-client";
 import { signInURL } from "./config";
-import { ConsoleError } from "./console-client";
+import { ConsoleError, isAccessRefusal } from "./console-client";
 
 /**
  * Global error handling. A 401 opens the sign-in page of the auth app, which
@@ -29,8 +29,7 @@ export const queryClient = new QueryClient({
     onError: (error, query) => {
       // A refetch failure normally retains the old value. An explicit
       // refusal revokes access to it; keep the error and the other scopes.
-      if (query.queryKey[0] === "console" && query.state.data !== undefined &&
-          error instanceof ConsoleError && [401, 403, 404].includes(error.status))
+      if (query.queryKey[0] === "console" && query.state.data !== undefined && isAccessRefusal(error))
         query.setState({ data: undefined, dataUpdatedAt: 0 });
       handleError(error, true);
     },

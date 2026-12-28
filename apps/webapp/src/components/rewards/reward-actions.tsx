@@ -4,8 +4,8 @@ import { voidRewardSchema } from "@refref/api-contracts/apps/v1";
 import { ConfirmDestructive } from "@refref/ui/components/confirm-destructive";
 import { MoneyTotal } from "@refref/ui/components/money-total";
 import { useConsoleMutation } from "../../lib/console";
+import { participantName } from "../../lib/referral-rows";
 import {
-  nameOf,
   netMoney,
   voidReasons,
   type RewardRow,
@@ -57,7 +57,7 @@ export function VoidRewards({
       onOpenChange={(open) => !open && !pending && onCancel()}
       title={
         one && first
-          ? `Void the reward of ${nameOf(first.beneficiary, first.reward.beneficiaryParticipantId)}?`
+          ? `Void the reward of ${participantName(first.beneficiary, first.reward.beneficiaryParticipantId)}?`
           : `Void ${targets.length} rewards?`
       }
       consequence={

@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryKey,
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { notFound, useParams, useRouteContext } from "@tanstack/react-router";
@@ -12,6 +13,8 @@ import type {
   ConsoleRequest,
   ConsoleResponse,
 } from "@refref/api-contracts/apps/v1";
+import { isWorkspaceAdmin } from "@refref/types";
+import { authClient } from "./auth-client";
 import { config } from "./config";
 import { ConsoleError, createConsoleClient } from "./console-client";
 
@@ -95,6 +98,22 @@ export function useConsoleQuery<Operation extends ConsoleOperation>(
   });
 }
 
+/** Enrollment and payouts require a fresh grant, not a cached role left by a failed recheck. */
+export function usePartnerAdmin(workspaceId: string, userId: string) {
+  const session = authClient.useSession();
+  const signedIn = !session.error && session.data?.user.id === userId && session.data.user.emailVerified;
+  const role = useQuery({
+    queryKey: ["workspace-role", workspaceId],
+    queryFn: ({ signal }) => authClient.organization.getActiveMemberRole({
+      query: { organizationId: workspaceId }, fetchOptions: { throw: true, signal },
+    }),
+    enabled: signedIn, retry: false, staleTime: 0, refetchOnMount: "always",
+  });
+  const checking = session.isPending || session.isRefetching || role.isFetching;
+  const allowed = signedIn && role.isFetchedAfterMount && role.isSuccess && isWorkspaceAdmin(role.data.role);
+  return { session, role, signedIn, checking, allowed };
+}
+
 /** The project loader already fetched the policy for this exact environment. */
 export function usePartnerPrograms(projectId?: string) {
   const project = useQuery({
@@ -136,12 +155,13 @@ export function useConsoleHistory<
       "history",
       beforeId,
     ],
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       consoleClient(
         workspaceId,
         operation,
         { ...input, beforeId: pageParam },
         projectId,
+        { signal },
       ),
     initialPageParam: beforeId,
     getNextPageParam: (page) => {
@@ -155,6 +175,13 @@ export function useConsoleHistory<
     enabled: (query) => Boolean(workspaceId && (!preview || query.state.data)),
     gcTime: 0,
   });
+}
+
+/** A user-bound write also affects the ordinary reads of this project, never another account. */
+export function inConsoleProject(key: QueryKey, projectId: string, userId: string) {
+  const scope = key[3];
+  return typeof scope === "object" && scope !== null && "projectId" in scope && scope.projectId === projectId &&
+    (!("expectedUserId" in scope) || scope.expectedUserId === userId);
 }
 
 /**
@@ -195,6 +222,9 @@ export function useConsoleMutation<Operation extends ConsoleOperation>(
       for (const invalidated of invalidates)
         void client.invalidateQueries({
           queryKey: ["console", workspaceId, invalidated],
+          predicate: projectId && expectedUserId
+            ? query => inConsoleProject(query.queryKey, projectId, expectedUserId)
+            : undefined,
         });
       await options.onSuccess?.(...args);
     },

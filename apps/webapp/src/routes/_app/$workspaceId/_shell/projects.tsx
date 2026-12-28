@@ -14,6 +14,7 @@ import {
 } from "../../../../lib/console";
 
 export const Route = createFileRoute("/_app/$workspaceId/_shell/projects")({
+  remountDeps: ({ params }) => params.workspaceId,
   component: ProjectsPage,
 });
 
@@ -115,7 +116,7 @@ function ProjectsPage() {
           ))}
         </ul>
       )}
-      <CreateProjectDialog open={creating} onOpenChange={setCreating} />
+      <CreateProjectDialog open={creating && isAdmin === true} onOpenChange={setCreating} />
     </div>
   );
 }

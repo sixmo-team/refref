@@ -1,6 +1,5 @@
-import { useId, useState } from "react";
-import { Check, Copy } from "lucide-react";
-import { toast } from "@refref/ui/components/toast";
+import { useId } from "react";
+import { CopyCredential } from "@refref/ui/components/copy-credential";
 import { Button } from "@refref/ui/components/ui/button";
 import {
   Dialog,
@@ -31,17 +30,7 @@ export function SecretDialog({
   label: string;
   onClose: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
   const id = useId();
-  const copy = async (value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error("The secret was not copied");
-    }
-  };
   return (
     // Only Done closes it: the secret does not show again.
     <Dialog open={secret !== null}>
@@ -59,27 +48,11 @@ export function SecretDialog({
               value={secret ?? ""}
               className="font-mono text-xs"
             />
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0"
-              aria-label={`Copy ${label.toLowerCase()}`}
-              onClick={() => secret && void copy(secret)}
-            >
-              {copied ? <Check /> : <Copy />}
-              {copied ? "Copied" : "Copy"}
-            </Button>
+            {secret && <CopyCredential label={label.toLowerCase()} value={secret} error="The secret was not copied" />}
           </div>
         </div>
         <DialogFooter>
-          <Button
-            onClick={() => {
-              setCopied(false);
-              onClose();
-            }}
-          >
-            Done
-          </Button>
+          <Button onClick={onClose}>Done</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

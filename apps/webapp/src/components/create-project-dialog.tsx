@@ -1,5 +1,6 @@
-import { useRef, useState, type FormEvent } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useState, type FormEvent } from "react";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useRouteContext } from "@tanstack/react-router";
 import { Button } from "@refref/ui/components/ui/button";
 import {
   Dialog,
@@ -41,6 +42,8 @@ export function CreateProjectDialog({
 
 function ProjectForm({ close }: { close: () => void }) {
   const workspaceId = useUrlWorkspaceId();
+  const userId = useRouteContext({ from: "/_app", select: context => context.userId });
+  const client = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -50,12 +53,15 @@ function ProjectForm({ close }: { close: () => void }) {
   const [appType, setType] = useState<Answers["appType"]>();
   const [paymentProvider, setProvider] = useState<Answers["paymentProvider"]>();
   const [other, setOther] = useState("");
-  // Mutation observers update on the next tick; Escape and a second submit can arrive sooner.
-  const submitting = useRef(false);
+  const mutationKey = ["project.create", workspaceId, userId];
   const create = useConsoleMutation("project.create", {
-    invalidates: ["project.getAll"],
-    onError: () => { submitting.current = false; },
-    onSuccess: (project) => {
+    mutationKey, expectedUserId: userId, invalidates: ["project.getAll"],
+  });
+  const pending = useIsMutating({ mutationKey }) > 0;
+  const submitting = () => client.isMutating({ mutationKey }) > 0;
+  // Always refresh the list, but navigate only while this form still owns the request.
+  const save = (input: ConsoleRequest<"project.create">) => create.mutate(input, {
+    onSuccess: project => {
       close();
       void navigate({ to: projectHref(workspaceId, project.id, "programs") });
     },
@@ -63,7 +69,7 @@ function ProjectForm({ close }: { close: () => void }) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!name.trim() || submitting.current) return;
+    if (!name.trim() || submitting()) return;
     const website = projectWebsite(url);
     if (website === null) {
       setUrlError("Enter a hostname or an HTTP or HTTPS address without credentials.");
@@ -75,24 +81,20 @@ function ProjectForm({ close }: { close: () => void }) {
       return;
     }
     const project = { name: name.trim(), ...(website && { url: website }) };
-    if (step === 0) {
-      submitting.current = true;
-      return create.mutate(project);
-    }
+    if (step === 0) return save(project);
     if (!useCase.length) return;
     if (step === 1) return setStep(2);
     if (!appType) return;
     if (step === 2) return setStep(3);
     if (!paymentProvider || (paymentProvider === "other" && !other.trim())) return;
-    submitting.current = true;
-    create.mutate({ ...project, onboarding: {
+    save({ ...project, onboarding: {
       appType, useCase, paymentProvider,
       ...(paymentProvider === "other" && { otherPaymentProvider: other.trim() }),
     } });
   }
 
   return (
-    <Dialog open onOpenChange={next => { if (!next && !submitting.current) close(); }}>
+    <Dialog open onOpenChange={next => { if (!next && !submitting()) close(); }}>
       <DialogContent className="sm:max-w-md">
     <form className="grid gap-4" onSubmit={submit}>
       <DialogHeader>
@@ -147,15 +149,15 @@ function ProjectForm({ close }: { close: () => void }) {
       </fieldset>}
       <FieldError>{create.error?.message}</FieldError>
       <DialogFooter>
-        <Button type="button" variant="outline" disabled={create.isPending} onClick={() => step === 0 ? close() : setStep(step - 1)}>
+        <Button type="button" variant="outline" disabled={pending} onClick={() => step === 0 ? close() : setStep(step - 1)}>
           {step === 0 ? "Cancel" : "Back"}
         </Button>
-        <Button type="submit" disabled={create.isPending || !name.trim() || (step === 1 && !useCase.length) ||
+        <Button type="submit" disabled={pending || !name.trim() || (step === 1 && !useCase.length) ||
           (step === 2 && !appType) || (step === 3 && (!paymentProvider || (paymentProvider === "other" && !other.trim())))}>
-          {create.isPending && <Spinner />}
+          {pending && <Spinner />}
           {step === 1 || step === 2 ? "Next" : "Create Project"}
         </Button>
-        {step === 0 && <Button type="submit" value="details" variant="outline" disabled={create.isPending || !name.trim()}>
+        {step === 0 && <Button type="submit" value="details" variant="outline" disabled={pending || !name.trim()}>
           Add details
         </Button>}
       </DialogFooter>

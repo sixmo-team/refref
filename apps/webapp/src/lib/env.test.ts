@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { webappConfigFromEnv } from "./env";
+import { projectWebsite } from "./project-onboarding";
 
 describe("build-time configuration", () => {
   it("uses only operator-selected navigation addresses, not automatic vendor fallbacks", () => {
@@ -105,4 +106,22 @@ describe("build-time configuration", () => {
         `${name} must be an HTTP(S) origin`,
       );
   });
+});
+
+it("opens the configured Console and validates project websites on a constructor-only URL runtime", () => {
+  const parse = Object.getOwnPropertyDescriptor(URL, "parse")!;
+  const canParse = Object.getOwnPropertyDescriptor(URL, "canParse")!;
+  try {
+    Reflect.deleteProperty(URL, "parse");
+    Reflect.deleteProperty(URL, "canParse");
+    const origin = "https://docs.example.test";
+    expect(webappConfigFromEnv({ VITE_DOCS_ORIGIN: origin }).docsOrigin).toBe(origin);
+    expect(projectWebsite("shop.example.test/p")).toBe("https://shop.example.test/p");
+    expect(projectWebsite("https://shop.example.test:99999")).toBeNull();
+    expect(projectWebsite("https://name@shop.example.test")).toBeNull();
+    expect(() => webappConfigFromEnv({ VITE_CORE_URL: "https://bad host" })).toThrow("VITE_CORE_URL");
+  } finally {
+    Object.defineProperty(URL, "parse", parse);
+    Object.defineProperty(URL, "canParse", canParse);
+  }
 });

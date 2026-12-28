@@ -48,7 +48,7 @@ const id = z.string().min(1).max(128);
 const workspace = z.object({ id, name: z.string(), slug: z.string().nullish().transform(s => s ?? ""),
   logo: z.string().nullable(), createdAt: z.coerce.date() });
 const invitation = z.object({ id, organizationId: id, email: z.string(), role: z.string().nullable(),
-  status: z.string(), inviterId: id, createdAt: z.coerce.date(), expiresAt: z.coerce.date() });
+  status: z.string(), inviterId: id, invitedBy: z.string(), createdAt: z.coerce.date(), expiresAt: z.coerce.date() });
 
 type Options = { fetchOptions?: { signal?: AbortSignal; throw?: boolean } };
 async function directory<T extends { id: string }>(

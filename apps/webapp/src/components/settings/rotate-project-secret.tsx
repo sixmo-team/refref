@@ -26,9 +26,9 @@ export function RotateProjectSecret({ projectId, userId, rotating }: {
   const client = useQueryClient();
   const workspaceId = useUrlWorkspaceId();
   const credentials = { queryKey: ["console", workspaceId, "projectSecrets.get", { projectId }] };
+  const mutationKey = ["projectSecrets.rotate", workspaceId, projectId, userId];
   const rotate = useConsoleMutation("projectSecrets.rotate", {
-    projectId, expectedUserId: userId,
-    mutationKey: ["projectSecrets.rotate", workspaceId, projectId, userId],
+    projectId, expectedUserId: userId, mutationKey,
     // Cancel late reads before writing. Retire the old value even after a
     // network failure: the server may already have switched signing keys.
     onMutate: () => client.cancelQueries(credentials),
@@ -52,7 +52,7 @@ export function RotateProjectSecret({ projectId, userId, rotating }: {
 
       <AlertDialog
         open={confirming}
-        onOpenChange={(open) => !open && setConfirming(false)}
+        onOpenChange={(open) => !open && !client.isMutating({ mutationKey }) && setConfirming(false)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -65,13 +65,13 @@ export function RotateProjectSecret({ projectId, userId, rotating }: {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" onClick={() => setConfirming(false)}>
+            <Button variant="secondary" disabled={rotating} onClick={() => setConfirming(false)}>
               Cancel
             </Button>
             <Button
               variant="destructive"
               disabled={rotating || rotate.isPending}
-              onClick={() => rotate.mutate({})}
+              onClick={() => { if (!client.isMutating({ mutationKey })) rotate.mutate({}); }}
             >
               Rotate secret
             </Button>

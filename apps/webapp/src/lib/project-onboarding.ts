@@ -1,4 +1,5 @@
 import type { ConsoleRequest } from "@refref/api-contracts/apps/v1";
+import { parseUrl } from "@refref/types";
 
 type Answers = NonNullable<ConsoleRequest<"project.create">["onboarding"]>;
 
@@ -20,9 +21,9 @@ export function projectWebsite(input: string) {
   if (!value) return "";
   const host = /^(?:[^\s/:@?#\\]+|\[[a-f\d:.]+\])(?::\d+)?(?:[/?#]|$)/i;
   const page = host.test(value) ? `https://${value}` : value;
-  if (!/^https?:\/\/[^/?#\s]/.test(page) || page.includes("\\") || !URL.canParse(page)) return null;
-  const url = new URL(page);
-  return url.username || url.password ? null : page;
+  if (!/^https?:\/\/[^/?#\s]/.test(page) || page.includes("\\")) return null;
+  const url = parseUrl(page);
+  return !url || url.username || url.password ? null : page;
 }
 
 // Imported projects can have unrelated or pre-onboarding metadata. Never

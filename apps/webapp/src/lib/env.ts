@@ -1,4 +1,4 @@
-import { originSchema, signInMethodsFromEnv, type AuthAppConfig } from "@refref/types";
+import { originSchema, parseUrl, signInMethodsFromEnv, type AuthAppConfig } from "@refref/types";
 
 /** The build variables of the webapp. */
 export type WebappEnv = Pick<
@@ -41,7 +41,7 @@ export interface WebappConfig {
 /** Navigation only. Never fetch, preconnect or forward the Console URL. */
 function helpURL(name: string, value?: string): string | undefined {
   if (!value) return undefined;
-  const url = URL.parse(value);
+  const url = parseUrl(value);
   if (!url || url.protocol !== "https:" || url.username || url.password || url.port === "0" ||
     url.search || url.hash || (name === "VITE_DOCS_ORIGIN" ? url.origin !== value :
       value !== url.origin && value !== url.href)) {

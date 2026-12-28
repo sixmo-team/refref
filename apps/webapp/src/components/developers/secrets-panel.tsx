@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useIsMutating } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
-import { Check, Copy, Eye, EyeOff, LockKeyhole } from "lucide-react";
-import { toast } from "@refref/ui/components/toast";
+import { Eye, EyeOff, LockKeyhole } from "lucide-react";
+import { CopyCredential } from "@refref/ui/components/copy-credential";
 import { EmptyState } from "@refref/ui/components/empty-state";
 import {
   Frame,
@@ -35,7 +35,7 @@ export function SecretsPanel({ projectId }: { projectId: string }) {
       />
     );
 
-  return <ProjectCredentials projectId={projectId} userId={userId} />;
+  return <ProjectCredentials key={`${userId}:${projectId}`} projectId={projectId} userId={userId} />;
 }
 
 function ProjectCredentials({ projectId, userId }: { projectId: string; userId: string }) {
@@ -90,17 +90,7 @@ function Credential({
   masked?: boolean;
 }) {
   const [revealed, setRevealed] = useState(false);
-  const [copied, setCopied] = useState(false);
   const hidden = masked && !revealed;
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      toast.error(`${label} was not copied`);
-    }
-  };
   return (
     <div className="flex items-center gap-3 px-3 py-3">
       <div className="text-muted-foreground w-28 shrink-0 text-[13px]">
@@ -131,16 +121,7 @@ function Credential({
               {revealed ? <EyeOff /> : <Eye />}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7"
-            aria-label={`Copy ${label}`}
-            onClick={() => void copy(value)}
-          >
-            {copied ? <Check /> : <Copy />}
-            {copied ? "Copied" : "Copy"}
-          </Button>
+          <CopyCredential label={label} value={value} />
         </div>
       )}
     </div>

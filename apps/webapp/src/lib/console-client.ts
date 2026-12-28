@@ -27,6 +27,11 @@ export class ConsoleError extends Error {
   }
 }
 
+/** A missing or inaccessible resource revokes the previous private result. */
+export function isAccessRefusal(error: unknown) {
+  return error instanceof ConsoleError && [401, 403, 404].includes(error.status);
+}
+
 export interface ConsoleClientOptions {
   /** The origin of core. */
   baseURL: string;
@@ -56,7 +61,7 @@ export function createConsoleClient(options: ConsoleClientOptions): ConsoleClien
   ) {
     const { consoleContracts, consoleRoutes } = await import("@refref/api-contracts/apps/v1");
     return appsRequest(options, operation, consoleRoutes[operation], consoleContracts[operation], input,
-      { ...request, scope: { workspaceId, projectId } }) as Promise<ConsoleResponse<Operation>>;
+      { ...request, scope: { workspaceId, projectId } });
   };
 }
 
@@ -70,7 +75,7 @@ export async function appsRequest<C extends AppsV1Contract>(
 ): Promise<z.output<C["response"]>> {
   const { appsV1Prefix, pathParams } = await import("@refref/api-contracts/apps/v1");
   signal?.throwIfAborted();
-  const fields = z.encode(contract.request as z.ZodType, input) as Record<string, unknown>;
+  const fields: Record<string, unknown> = z.encode(contract.request, input);
   let route = path;
   for (const name of pathParams(path)) {
     const value = scope && (name === "workspaceId" || name === "projectId") ? scope[name] : fields[name];
@@ -81,20 +86,44 @@ export async function appsRequest<C extends AppsV1Contract>(
   }
   const url = new URL(`${appsV1Prefix}${route}`, baseURL);
   if (method === "GET") for (const [name, value] of Object.entries(fields)) {
-    if (value !== undefined) url.searchParams.set(name, String(value));
+    if (value === undefined) continue;
+    if (value === null || typeof value === "string" || typeof value === "number" ||
+        typeof value === "boolean" || typeof value === "bigint") {
+      url.searchParams.set(name, String(value));
+    } else {
+      throw new Error(`${operation} needs a scalar query parameter ${name}`);
+    }
   }
-  const response = await send(url, {
-    method, signal, credentials: "include", redirect: "error", cache: "no-store",
-    headers: {
-      ...(method !== "GET" && { "content-type": "application/json" }),
-      ...(expectedUserId && { "X-RefRef-User": expectedUserId }),
-    },
-    ...(method !== "GET" && { body: JSON.stringify(fields) }),
-  });
-  if (!response.ok) throw await errorOf(response);
-  const body: unknown = await response.json();
-  signal?.throwIfAborted();
-  return contract.response.parse(body) as z.output<C["response"]>;
+  // Bound a stalled connection (including its body) beyond the gateway's 30s read timeout.
+  const deadline = AbortSignal.timeout(60_000);
+  const request = async (active: AbortSignal) => {
+    const response = await send(url, {
+      method, signal: active, credentials: "include", redirect: "error", cache: "no-store",
+      headers: {
+        ...(method !== "GET" && { "content-type": "application/json" }),
+        ...(expectedUserId && { "X-RefRef-User": expectedUserId }),
+      },
+      ...(method !== "GET" && { body: JSON.stringify(fields) }),
+    });
+    if (!response.ok) throw await errorOf(response);
+    const body: unknown = await response.json();
+    active.throwIfAborted();
+    return z.parse<C["response"]>(contract.response, body);
+  };
+  if (!signal) return request(deadline);
+  if (typeof AbortSignal.any === "function") return request(AbortSignal.any([signal, deadline]));
+
+  // Safari <17.4 and Chromium <116 have timeout(), but cannot combine two signals.
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason ?? deadline.reason);
+  signal.addEventListener("abort", cancel);
+  deadline.addEventListener("abort", cancel);
+  try {
+    return await request(controller.signal);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    deadline.removeEventListener("abort", cancel);
+  }
 }
 
 /**

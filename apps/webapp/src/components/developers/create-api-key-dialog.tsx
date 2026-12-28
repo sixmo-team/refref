@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import type { apiKeyIssueBase, partnerKeyRequest } from "@refref/api-contracts/v1";
 import type { ConsoleResponse } from "@refref/api-contracts/apps/v1";
@@ -212,7 +212,10 @@ export function CreateApiKeyDialog({
     programs.isFetching || !program || !actions.length || actions.some(action => !choices.includes(action))
   )));
 
+  const client = useQueryClient();
+  const mutationKey = ["issue-api-key", workspaceId, userId];
   const createKeyMutation = useMutation({
+    mutationKey,
     mutationFn: async (body: KeyRequest) => {
       const { key } = z.object({ key: z.string() }).parse(
         await authClient.$fetch("/refref/api-keys", {
@@ -240,7 +243,8 @@ export function CreateApiKeyDialog({
   });
 
   const handleCreate = () => {
-    if (missingScope || createKeyMutation.isPending) return;
+    // A second activation can precede React's render of the pending state.
+    if (missingScope || client.isMutating({ mutationKey })) return;
     if (!name.trim() || name.trim().length > maxApiKeyNameLength) {
       toast.error(`Enter a key name of 1–${maxApiKeyNameLength} characters`);
       return;
@@ -290,7 +294,7 @@ export function CreateApiKeyDialog({
   }
 
   return (
-    <Dialog open onOpenChange={open => { if (!open && !createKeyMutation.isPending) onClose(); }}>
+    <Dialog open onOpenChange={open => { if (!open && !client.isMutating({ mutationKey })) onClose(); }}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg" showCloseButton={!createKeyMutation.isPending}>
         <DialogHeader>
           <DialogTitle>Create API key</DialogTitle>

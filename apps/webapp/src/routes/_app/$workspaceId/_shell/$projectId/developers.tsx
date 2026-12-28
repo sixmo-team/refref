@@ -152,7 +152,7 @@ function DevelopersPage() {
         )}
         {tab === "api-keys" && <ApiKeysPanel />}
         {tab === "secrets" && <SecretsPanel projectId={projectId} />}
-        {tab === "webhooks" && <WebhooksPanel projectId={projectId} />}
+        {tab === "webhooks" && <WebhooksPanel key={`${userId}:${projectId}:${admin === true}`} projectId={projectId} userId={userId} />}
       </Suspense>
     </div>
   );

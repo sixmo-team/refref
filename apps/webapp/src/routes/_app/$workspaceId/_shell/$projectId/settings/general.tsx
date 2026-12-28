@@ -16,9 +16,9 @@ export const Route = createFileRoute(
     if (isError && !data) return <p role="alert">Project details are no longer available.</p>;
     const answers = projectAnswers(data?.metadata ?? null);
     return (
-      <div className="flex flex-col gap-4">
+      <div key={projectId} className="flex flex-col gap-4">
         <UpdateProjectNameCard projectId={projectId} />
-        <UpdateProjectUrlCard key={projectId} projectId={projectId} />
+        <UpdateProjectUrlCard projectId={projectId} />
         {answers && (
           <section className="rounded-xl border bg-card p-6 text-sm">
             <h2 className="text-base font-medium">Product details</h2>

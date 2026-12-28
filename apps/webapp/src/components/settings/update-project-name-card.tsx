@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { useForm } from "@tanstack/react-form";
 import { toast } from "@refref/ui/components/toast";
 import { z } from "zod";
@@ -26,7 +25,8 @@ export function UpdateProjectNameCard({ projectId }: { projectId: string }) {
   const updateProjectMutation = useConsoleMutation("project.update", {
     projectId,
     invalidates: ["project.get", "project.getAll"],
-    onSuccess: () => {
+    onSuccess: saved => {
+      form.reset({ name: saved.name }, { keepDefaultValues: true });
       toast.success("Project name updated successfully");
     },
     onError: (error) => {
@@ -38,24 +38,17 @@ export function UpdateProjectNameCard({ projectId }: { projectId: string }) {
     defaultValues: {
       name: project?.name || "",
     },
-    onSubmit: async ({ value }) => {
-      if (!project) return;
+    onSubmit: ({ value }) => {
+      if (!project || updateProjectMutation.isPending) return;
 
       if (value.name === project.name) {
         toast.error("Project name is the same");
         return;
       }
 
-      await updateProjectMutation.mutateAsync({ name: value.name });
+      updateProjectMutation.mutate({ name: value.name });
     },
   });
-
-  // Update form values when project data loads
-  useEffect(() => {
-    if (project) {
-      form.setFieldValue("name", project.name);
-    }
-  }, [project, form]);
 
   if (isLoading || !project) {
     return (

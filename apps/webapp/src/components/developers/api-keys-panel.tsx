@@ -88,7 +88,9 @@ function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
     [keys.data],
   );
   const refresh = () => void queryClient.invalidateQueries({ queryKey });
+  const mutationKey = ["revoke-api-key", workspaceId];
   const revoke = useMutation({
+    mutationKey,
     // Better Auth finds a key through its configuration (its environment).
     mutationFn: (key: ApiKey) =>
       authClient.apiKey.delete({
@@ -249,7 +251,7 @@ function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
 
       <AlertDialog
         open={!keys.error && revoking !== null}
-        onOpenChange={(open) => !open && setRevoking(null)}
+        onOpenChange={(open) => !open && !queryClient.isMutating({ mutationKey }) && setRevoking(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -272,7 +274,9 @@ function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
             <Button
               variant="destructive"
               disabled={revoke.isPending}
-              onClick={() => revoking && revoke.mutate(revoking)}
+              onClick={() => {
+                if (revoking && !queryClient.isMutating({ mutationKey })) revoke.mutate(revoking);
+              }}
             >
               Revoke key
             </Button>

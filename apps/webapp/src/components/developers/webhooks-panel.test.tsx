@@ -300,8 +300,10 @@ describe("Webhooks", () => {
       find<HTMLInputElement>("[role='dialog'] input[name='url']"),
       "https://acme.example.test/hooks/new",
     );
-    click(find("[role='dialog'] button[type='submit']"));
+    const add = find("[role='dialog'] button[type='submit']");
+    act(() => { add.click(); add.click(); });
     await waitFor(() => expect(secretField().value).toBe("whsec_new"));
+    expect(requests(`POST ${projectPath}/webhooks`)).toHaveLength(1);
     expect(text()).toContain("RefRef shows it only once.");
     expect(requests(`POST ${projectPath}/webhooks`)[0]?.body).toEqual({
       url: "https://acme.example.test/hooks/new",
@@ -323,6 +325,8 @@ describe("Webhooks", () => {
       expect(document.body.querySelector("[role='dialog']")).toBeNull(),
     );
     expect(document.body.innerHTML).not.toContain("whsec_new");
+    await waitFor(() => expect(queryClient.getMutationCache().getAll().some(m =>
+      JSON.stringify(m.state).includes("whsec_new"))).toBe(false));
   });
 
   it("show the new secret after a rotation", async () => {
@@ -341,10 +345,15 @@ describe("Webhooks", () => {
     expect(
       requests(`POST ${projectPath}/webhooks/endpoint-a/rotate-secret`),
     ).toHaveLength(0);
-    click(find("button", "Rotate secret"));
+    const rotate = find("button", "Rotate secret");
+    act(() => { rotate.click(); rotate.click(); });
     await waitFor(() => expect(secretField().value).toBe("whsec_rotated"));
+    expect(requests(`POST ${projectPath}/webhooks/endpoint-a/rotate-secret`)).toHaveLength(1);
     expect(text()).toContain("New signing secret");
     expect(text()).toContain("The old secret keeps signing for 24 hours");
+    click(find("button", "Done"));
+    await waitFor(() => expect(queryClient.getMutationCache().getAll().some(m =>
+      JSON.stringify(m.state).includes("whsec_rotated"))).toBe(false));
   });
 
   it("replay a delivery that is not pending", async () => {

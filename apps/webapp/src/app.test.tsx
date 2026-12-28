@@ -103,7 +103,7 @@ vi.mock("./components/settings/better-auth-cards", () => ({
   ProfileCards: () => <p>Profile cards</p>,
 }));
 
-import { appsV1Prefix, consoleRoutes } from "@refref/api-contracts/apps/v1";
+import { appsV1Prefix, consoleContracts, consoleRoutes } from "@refref/api-contracts/apps/v1";
 import { queryClient } from "./lib/query-client";
 import { App, createAppRouter } from "./router";
 import { Route as signedInRoute } from "./routes/_app";
@@ -140,6 +140,10 @@ const json = (status: number, body: unknown) =>
 /** The URL of a fetch call. */
 const urlOf = (input: URL | RequestInfo) =>
   new URL(input instanceof Request ? input.url : input);
+function requestBody(init?: RequestInit): unknown {
+  if (typeof init?.body !== "string") throw new Error("Expected a JSON request");
+  return JSON.parse(init.body);
+}
 const projectsPath = `${appsV1Prefix}${consoleRoutes["project.getAll"].path}`;
 /**
  * Core: the Console routes of the shell. The path names the Workspace, and
@@ -185,7 +189,9 @@ const fetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit): Promis
       return json(409, { error: { code: "CONFLICT", message: "Fix the link destination first.",
         details: [{ path: "url", message: "Program summer: Set a landing page for referral codes." }],
       } });
-    found.url = null;
+    const changes = consoleContracts["project.update"].request.parse(requestBody(init));
+    if (changes.url !== undefined) found.url = changes.url;
+    if (changes.name !== undefined) found.name = changes.name;
     return json(200, found);
   }
   if (url.pathname.endsWith("/secrets"))
@@ -284,7 +290,7 @@ beforeEach(() => {
   authClient.useSession.mockImplementation(() =>
     useSyncExternalStore(auth.subscribe, auth.snapshot),
   );
-  authClient.organization.getActiveMemberRole.mockImplementation(({ fetchOptions }) => {
+  authClient.organization.getActiveMemberRole.mockImplementation(({ fetchOptions }: { fetchOptions?: { throw?: boolean } }) => {
     const data = { role: auth.state.role };
     return Promise.resolve(fetchOptions?.throw ? data : { data, error: null });
   });
@@ -481,7 +487,7 @@ describe("Console root", () => {
 
 describe("Projects page", () => {
   const button = (label: string, scope: ParentNode = document) => {
-    const node = [...scope.querySelectorAll("button")].find(candidate => candidate.textContent?.trim() === label);
+    const node = [...scope.querySelectorAll("button")].find(candidate => candidate.textContent.trim() === label);
     if (!node) throw new Error(`Missing button: ${label}`);
     return node;
   };
@@ -498,7 +504,7 @@ describe("Projects page", () => {
   };
   function writes(method: string) {
     return fetch.mock.calls.flatMap(([input, init]) => init?.method === method
-      ? [{ path: urlOf(input).pathname, body: JSON.parse(String(init.body)) as unknown }] : []);
+      ? [{ path: urlOf(input).pathname, body: requestBody(init) }] : []);
   }
   async function beginProject() {
     const router = await open("/ws_a/projects");
@@ -550,9 +556,32 @@ describe("Projects page", () => {
     await act(async () => release(json(409, { error: { code: "CONFLICT", message: "Choose another name." } })));
     await waitFor(() => expect(button("Create Project", dialog).disabled).toBe(false));
   });
+  it("does not navigate back to a previous workspace when creation finishes after leaving", async () => {
+    const router = await beginProject();
+    const late = Promise.withResolvers<Response>();
+    fetch.mockImplementationOnce(() => late.promise);
+    await press("Create Project");
+    await waitFor(() => expect(writes("POST")).toHaveLength(1));
+    await act(async () => { await router.navigate({ href: "/ws_b/projects" }); });
+    await waitFor(() => expect(text()).toContain("Beta project"));
+    expect(document.getElementById("project-name")).toBeNull();
+    const live = project("plus", "Acme Plus");
+    await act(async () => {
+      late.resolve(json(200, {
+        ...live, clientId: "client-live", clientSecret: "synthetic-live",
+        sandbox: { ...live, environment: "sandbox", id: `${live.id}_sandbox`, liveProjectId: live.id,
+          slug: "plus-sandbox", clientId: "client-test", clientSecret: "synthetic-test" },
+      }));
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(router.state.location.pathname).toBe("/ws_b/projects");
+    expect(text()).toContain("Beta project");
+  });
+
   it("Проект без сайта: quick creation sends neither details nor URL", async () => {
     const router = await beginProject();
-    await press("Create Project");
+    const submit = button("Create Project", document.querySelector('[role="dialog"]')!);
+    act(() => { submit.click(); submit.click(); });
     await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_plus/programs"));
     await waitFor(() => expect(writes("POST")).toEqual([{
       path: "/apps/v1/workspaces/ws_a/projects", body: { name: "Acme Plus" },
@@ -592,6 +621,33 @@ describe("Projects page", () => {
     await press("Confirm removal");
     await waitFor(() => expect(text()).not.toContain("Remove website"));
     await waitFor(() => expect(inputs()).not.toContain("https://acme.example.test"));
+  });
+  it("keeps local edits on project refresh, revokes stale removal and saves the reviewed URL", async () => {
+    await open("/ws_a/prj_acme/settings/general");
+    await waitFor(() => expect(inputs()).toContain("https://acme.example.test"));
+    const website = document.querySelector<HTMLInputElement>('[aria-label="Project URL"]')!;
+    const name = document.querySelector<HTMLInputElement>('[placeholder="Enter project name"]')!;
+    act(() => {
+      for (const [field, value] of [[name, "A new name"], [website, "draft.test"]] as const) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await press("Remove website");
+    projects["ws_a"]![0]!.url = "https://updated.example.test";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["console", "ws_a", "project.get"] }));
+    await waitFor(() => expect(text()).not.toContain("Confirm removal"));
+    expect(website.value).toBe("draft.test");
+    expect(name.value).toBe("A new name");
+    expect(writes("PATCH")).toEqual([]);
+    await act(async () => button("Save", website.form!).click());
+    await waitFor(() => expect(website.value).toBe("https://draft.test"));
+    expect(name.value).toBe("A new name");
+    await act(async () => button("Save", name.form!).click());
+    await waitFor(() => expect(writes("PATCH")).toEqual([
+      { path: "/apps/v1/workspaces/ws_a/projects/prj_acme", body: { url: "https://draft.test" } },
+      { path: "/apps/v1/workspaces/ws_a/projects/prj_acme", body: { name: "A new name" } },
+    ]));
   });
   it("lists the Projects of the Workspace of the URL, and an owner can create one", async () => {
     await open("/ws_a/projects");
@@ -883,7 +939,7 @@ it("normalizes a bare website at the product step and blocks a blank provider ev
   await click("Create Project");
   await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
-  expect(JSON.parse(String(post[1]?.body))).toEqual({ name: "Shop", url: "https://example.test",
+  expect(requestBody(post[1])).toEqual({ name: "Shop", url: "https://example.test",
     onboarding: { appType: "saas", useCase: ["referrals"], paymentProvider: "stripe" } });
 });
 

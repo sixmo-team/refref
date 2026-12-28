@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTable } from "@tanstack/react-table";
 import { Plus, Webhook } from "lucide-react";
 import { toast } from "@refref/ui/components/toast";
@@ -124,29 +125,24 @@ const TypeTag = ({ type }: { type: string }) => (
  * The webhook endpoints of the Project and their delivery log. Every member sees them; only an owner or admin changes
  * them. A signing secret shows once, after create and after rotate.
  */
-export function WebhooksPanel({ projectId }: { projectId: string }) {
+export function WebhooksPanel({ projectId, userId }: { projectId: string; userId: string }) {
+  const client = useQueryClient();
   const isAdmin = useIsWorkspaceAdmin() === true;
-  const endpoints = useConsoleQuery("webhooks.getAll", {}, projectId);
+  const endpoints = useConsoleQuery("webhooks.getAll", {}, projectId, { expectedUserId: userId });
   const [editing, setEditing] = useState<Endpoint | "new" | null>(null);
   const [removing, setRemoving] = useState<Endpoint | null>(null);
   const [rotating, setRotating] = useState<Endpoint | null>(null);
   const [testing, setTesting] = useState<Endpoint | null>(null);
-  const [secret, setSecret] = useState<{
-    value: string;
-    rotated: boolean;
-  } | null>(null);
+  const mutationKey = ["webhook-secret", projectId, userId];
 
   const create = useConsoleMutation("webhooks.create", {
-    projectId,
+    projectId, expectedUserId: userId, mutationKey,
     invalidates: endpointInvalidates,
-    onSuccess: (endpoint) => {
-      setEditing(null);
-      setSecret({ value: endpoint.secret, rotated: false });
-    },
+    onSuccess: () => setEditing(null),
     onError: (error) => toast.error(error.message),
   });
   const update = useConsoleMutation("webhooks.update", {
-    projectId,
+    projectId, expectedUserId: userId,
     invalidates: endpointInvalidates,
     onSuccess: (endpoint, input) => {
       setEditing(null);
@@ -162,7 +158,7 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
   });
   const updateEndpoint = update.mutate;
   const remove = useConsoleMutation("webhooks.remove", {
-    projectId,
+    projectId, expectedUserId: userId,
     invalidates: [...endpointInvalidates, "webhooks.deliveries"],
     onSuccess: () => {
       setRemoving(null);
@@ -170,15 +166,14 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
     },
     onError: (error) => toast.error(error.message),
   });
-  const { mutate: rotateSecret } = useConsoleMutation("webhooks.rotateSecret", {
-    projectId,
+  const rotate = useConsoleMutation("webhooks.rotateSecret", {
+    projectId, expectedUserId: userId, mutationKey,
     invalidates: endpointInvalidates,
-    onSuccess: (endpoint) =>
-      setSecret({ value: endpoint.secret, rotated: true }),
+    onSuccess: () => setRotating(null),
     onError: (error) => toast.error(error.message),
   });
   const sendTest = useConsoleMutation("webhooks.sendTest", {
-    projectId,
+    projectId, expectedUserId: userId,
     onSuccess: (result) =>
       result.ok
         ? toast.success(`Test event delivered (${result.statusCode}).`)
@@ -334,25 +329,27 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
         <EndpointDialog
           endpoint={editing === "new" ? null : editing}
           pending={create.isPending || update.isPending}
-          onClose={() => setEditing(null)}
-          onSubmit={(values) =>
-            editing === "new"
-              ? create.mutate(values)
-              : update.mutate({ endpointId: editing.id, ...values })
-          }
+          onClose={() => {
+            if (!client.isMutating({ mutationKey }) && !update.isPending) setEditing(null);
+          }}
+          onSubmit={(values) => {
+            if (client.isMutating({ mutationKey }) || update.isPending) return;
+            if (editing === "new") create.mutate(values);
+            else update.mutate({ endpointId: editing.id, ...values });
+          }}
         />
       )}
 
       <SecretDialog
-        secret={secret?.value ?? null}
-        title={secret?.rotated ? "New signing secret" : "Endpoint added"}
+        secret={rotate.data?.secret ?? create.data?.secret ?? null}
+        title={rotate.data ? "New signing secret" : "Endpoint added"}
         label="Signing secret"
         description={`Copy the signing secret now. RefRef shows it only once.${
-          secret?.rotated
+          rotate.data
             ? " The old secret keeps signing for 24 hours; update your server in that time."
             : ""
         }`}
-        onClose={() => setSecret(null)}
+        onClose={() => { rotate.reset(); create.reset(); }}
       />
 
       {testing !== null && (
@@ -368,7 +365,7 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
 
       <AlertDialog
         open={rotating !== null}
-        onOpenChange={(open) => !open && setRotating(null)}
+        onOpenChange={(open) => !open && !client.isMutating({ mutationKey }) && setRotating(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -380,13 +377,13 @@ export function WebhooksPanel({ projectId }: { projectId: string }) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button variant="secondary" onClick={() => setRotating(null)}>
+            <Button variant="secondary" disabled={rotate.isPending} onClick={() => setRotating(null)}>
               Cancel
             </Button>
             <Button
+              disabled={rotate.isPending}
               onClick={() => {
-                if (rotating) rotateSecret({ endpointId: rotating.id });
-                setRotating(null);
+                if (rotating && !client.isMutating({ mutationKey })) rotate.mutate({ endpointId: rotating.id });
               }}
             >
               Rotate secret
@@ -653,7 +650,7 @@ function EndpointDialog({
             </p>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" disabled={!canSubmit || pending}>

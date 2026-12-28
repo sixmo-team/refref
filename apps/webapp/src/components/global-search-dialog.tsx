@@ -100,6 +100,7 @@ export default function GlobalSearchDialog({
                     <IconUsers className="mr-2 h-4 w-4" />
                     <div className="flex flex-col">
                       <span>{participantLabel(participant)}</span>
+                      {participant.email && <span className="text-xs">{participant.email}</span>}
                       <span className="text-xs text-muted-foreground">
                         {participant.kind} · ID: {participant.id}
                       </span>
