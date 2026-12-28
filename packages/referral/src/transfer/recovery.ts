@@ -1,10 +1,6 @@
-import type { DBType } from '@refref/coredb';
-import { baseProjection, classify, counts, extract, inventory, pages, type Recovery, type Table } from './preflight.js';
+import { baseProjection, classify, counts, extract, inventory, pages, type Recovery, type Sql, type Table, type Tx } from './preflight.js';
 import { ensure } from './rehearsal-policy.js';
 import { computeSourceDigest } from './verify.js';
-
-type Sql = DBType['$client'];
-type Tx = Parameters<Parameters<Sql['begin']>[1]>[0];
 
 // Only the checked-in B snapshot determines identifiers and casts. All
 // values travel as parameters, including nullable JSON and exact decimals.

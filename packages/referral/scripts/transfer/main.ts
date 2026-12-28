@@ -1,6 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { admitEvidence, admitRecovery, extract, inspect } from '../../src/transfer/preflight.ts';
 
+function connection(secret: 'source' | 'target' | 'recovery' | 'writer') {
+  const role = secret === 'source' || secret === 'target' ? 'reader' : secret;
+  const side = secret === 'writer' ? 'target' : secret;
+  const url = readFileSync(`/run/secrets/transfer_${secret}`, 'utf8').replace(/\n$/, '');
+  if (!new RegExp(`^postgres://transfer_${role}:[a-f0-9]{64}@transfer-${side}:5432/refref_${side}$`).test(url))
+    throw new Error('Invalid connection');
+  return url;
+}
+
 // The owner mounts the independently measured rehearsal evidence read-only.
 // Never accept paths, hosts, credentials or admin connections from argv/env.
 async function main() {
@@ -14,11 +23,7 @@ async function main() {
     const plan = admitRecovery();
     extract('B');
     extract('F');
-    const from = readFileSync('/run/secrets/transfer_source', 'utf8').replace(/\n$/, '');
-    const into = readFileSync('/run/secrets/transfer_recovery', 'utf8').replace(/\n$/, '');
-    if (!/^postgres:\/\/transfer_reader:[a-f0-9]{64}@transfer-source:5432\/refref_source$/.test(from) ||
-      !/^postgres:\/\/transfer_recovery:[a-f0-9]{64}@transfer-recovery:5432\/refref_recovery$/.test(into))
-      throw new Error('Invalid recovery connection');
+    const from = connection('source'), into = connection('recovery');
     const { normalizeFork } = await import('../../dist/transfer/recovery.js');
     const { createDb } = await import('@refref/coredb');
     const source = createDb(from).$client, copy = createDb(into).$client;
@@ -31,13 +36,6 @@ async function main() {
   if (![evidence.catalogs.B, evidence.catalogs.F, evidence.catalogs.target].every(x => /^[a-f0-9]{64}$/.test(x ?? '')) ||
     ![evidence.sourceMarker, evidence.targetMarker].every(x => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x)) ||
     evidence.sourceMarker === evidence.targetMarker) throw new Error('Invalid evidence');
-  function connection(side: 'source' | 'target') {
-    const url = readFileSync(`/run/secrets/transfer_${side}`, 'utf8').replace(/\n$/, '');
-    if (!new RegExp(`^postgres://transfer_reader:[a-f0-9]{64}@transfer-${side}:5432/refref_${side}$`).test(url)) {
-      throw new Error('Invalid connection');
-    }
-    return url;
-  }
   const from = connection('source'), into = connection('target');
   // The driver must not even load before independent supply admission.
   const { createDb } = await import('@refref/coredb');
@@ -56,10 +54,7 @@ async function main() {
     const { rehearse } = await import('../../dist/transfer/rehearsal.js');
     const result = await rehearse(mode, source, target, proof, () => {
       if (mode !== 'import') throw new Error('Read-only operation');
-      const url = readFileSync('/run/secrets/transfer_writer', 'utf8').replace(/\n$/, '');
-      if (!/^postgres:\/\/transfer_writer:[a-f0-9]{64}@transfer-target:5432\/refref_target$/.test(url))
-        throw new Error('Invalid destination');
-      return createDb(url);
+      return createDb(connection('writer'));
     });
     // Detailed differences are private, never print row IDs or source fields.
     const { blocking, unexplained, newPayments, businessDigest, counts,

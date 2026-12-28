@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { historyRows, historicalEdition, eventLineage, historicalRule, notAfter } from '../packages/referral/src/transfer/history-mapping.ts';
-
+import { historyRows, historicalEdition, eventLineage, historicalRule } from '../packages/referral/src/transfer/history-mapping.ts';
+import { utcNotAfter } from '../packages/types/src/partner-time.ts';
 const at = '2025-01-02T03:04:05.001234Z';
 const base = { product_id: 'p', created_at: at, updated_at: at, program_id: null };
 const row = (table, id, fields) => ({ table: `public.${table}`, id, absent: [], columns: {}, values: { ...base, id, ...fields } });
@@ -12,11 +12,11 @@ const event = parse([row('event', 'sale', { participant_id: 'buyer', referral_id
 
 test('an accepted order cannot precede approval or follow payment by even one wire digit', () => {
   const later = '2025-01-02T03:04:05.001234001Z';
-  assert.equal(notAfter(later, at), false);
-  assert.equal(notAfter(at, later), true);
-  assert.equal(notAfter(at, '2025-01-02T03:04:05.001234000Z'), true);
-  assert.equal(notAfter('2025-01-03T03:04:05.001234001Z', at, 1), false);
-  assert.equal(notAfter('2025-01-03T03:04:05.001234Z', at, 1), true);
+  assert.equal(utcNotAfter(later, at), false);
+  assert.equal(utcNotAfter(at, later), true);
+  assert.equal(utcNotAfter(at, '2025-01-02T03:04:05.001234000Z'), true);
+  assert.equal(utcNotAfter('2025-01-03T03:04:05.001234001Z', at, 1), false);
+  assert.equal(utcNotAfter('2025-01-03T03:04:05.001234Z', at, 1), true);
 });
 
 test('currentEdition: retain the F document and require an exact version-bound projection, never republish to obtain consent', () => {

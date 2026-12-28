@@ -4,9 +4,11 @@ import { catalogDigest, extract, inspect, measureZone, type Evidence } from '../
 import { legacyFixture } from './transfer-source.js';
 
 let cluster: Awaited<ReturnType<typeof startPostgres>>;
+let close: (() => Promise<void>) | undefined;
 let proof: Evidence;
 beforeAll(async () => {
   cluster = await startPostgres();
+  close = () => cluster.close();
   const reference = await legacyFixture(cluster, 'reference', 8);
   await cluster.createMigratedDatabase('clean');
   proof = {
@@ -14,7 +16,7 @@ beforeAll(async () => {
     sourceMarker: '00000000-0000-0000-0000-000000000001', targetMarker: '00000000-0000-0000-0000-000000000002',
   };
 });
-afterAll(async () => { await cluster?.close(); });
+afterAll(async () => { await close?.(); });
 
 it('noCrossRestore: journal, catalog, DB identity and emptiness are independent', async () => {
   const target = cluster.connect('clean');
@@ -46,6 +48,16 @@ it('noCrossRestore: journal, catalog, DB identity and emptiness are independent'
   const { sql: changed } = await legacyFixture(cluster, 'drift', 8);
   await changed`ALTER TABLE public.reward ADD COLUMN synthetic text`;
   expect((await inspect(changed, target, proof)).stage).toBe('UNKNOWN');
+});
+
+it('blocks settlement view drift even when its columns and the migration journal are unchanged', async () => {
+  const { sql } = await legacyFixture(cluster, 'view_source', 8);
+  await cluster.createMigratedDatabase('view_target');
+  const target = cluster.connect('view_target');
+  expect((await inspect(sql, target, proof)).blockers).not.toContain('TARGET_LINEAGE');
+  const [view] = await target<{ definition: string }[]>`SELECT pg_get_viewdef('partner.commission_net'::regclass) AS definition`;
+  await target.unsafe(`CREATE OR REPLACE VIEW partner.commission_net AS ${view!.definition.replace(/;\s*$/, '')} LIMIT 0`);
+  expect((await inspect(sql, target, proof)).blockers).toContain('TARGET_LINEAGE');
 });
 
 it('baseIsNotAnEmptyFork: preserve the old key, disputed orders, owners, money and definition ID', async () => {
@@ -91,4 +103,16 @@ it('reports an existing F payout without creating another, changing its state or
   expect(result.source.counts['public.payout']).toBe('1');
   expect(result.blockers).toContain('TIME_BASIS');
   expect(await sql`SELECT id,status,amount_minor::text FROM payout`).toMatchObject([{ id: 'old', status: 'requested', amount_minor: '125' }]);
+});
+
+it('rejects stray and detached journal sequences even with unchanged hashes and business tables', async () => {
+  const { sql } = await legacyFixture(cluster, 'journal_source', 8);
+  await cluster.createMigratedDatabase('journal_target');
+  const target = cluster.connect('journal_target');
+  await target`ALTER SEQUENCE drizzle.partner_migrations_id_seq OWNED BY NONE`;
+  const detached = await inspect(sql, target, proof);
+  expect(detached.stage).toBe('F');
+  expect(detached.blockers).toContain('TARGET_LINEAGE');
+  await sql`CREATE SEQUENCE drizzle.partner_migrations_id_seq`;
+  expect((await inspect(sql, cluster.connect('clean'), proof)).stage).toBe('UNKNOWN');
 });

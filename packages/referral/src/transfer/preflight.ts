@@ -21,6 +21,31 @@ function requireProof(ok: unknown): asserts ok {
 
 export type Table = { columns: Record<string, { type: string; primaryKey: boolean; notNull: boolean }> };
 type Entry = { idx: number; tag: string; when: number };
+
+// Preflight also runs before workspace dependencies are admitted.
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function document(text: string) {
+  const value: unknown = JSON.parse(text);
+  requireProof(record(value));
+  return value;
+}
+function strings(value: unknown): value is Record<string, string> {
+  return record(value) && Object.values(value).every(item => typeof item === 'string');
+}
+function journalEntries(text: string): Entry[] {
+  const { entries } = document(text);
+  requireProof(Array.isArray(entries) && entries.every((item: unknown): item is Entry =>
+    record(item) && typeof item.idx === 'number' && typeof item.when === 'number' && typeof item.tag === 'string'));
+  return entries;
+}
+function snapshotTables(value: unknown): value is Record<string, Table> {
+  return record(value) && Object.values(value).every(table => record(table) && record(table.columns) &&
+    Object.values(table.columns).every(column => record(column) && typeof column.type === 'string' &&
+      typeof column.primaryKey === 'boolean' && typeof column.notNull === 'boolean'));
+}
+
 type Chain = {
   sha: string; tree: string; files: Record<string, string>; blobs: Record<string, string>;
   steps: { tag: string; when: number; sql: string; hash: string; blob: string; snapshot: string; tables: Record<string, Table> }[];
@@ -35,13 +60,13 @@ export function validateFiles(root: Root, files: Record<string, string>): Chain 
     return `100644 blob ${blob}\t${path}\n`;
   }).join(''));
   requireProof(tree === roots[root].tree);
-  const entries: Entry[] = JSON.parse(files[`${folder}/meta/_journal.json`]!).entries;
+  const entries = journalEntries(files[`${folder}/meta/_journal.json`]!);
   const steps = entries.map(({ idx, tag, when }, i) => {
     const path = `${folder}/${tag}.sql`;
     const snapshot = `${folder}/meta/${tag.slice(0, 4)}_snapshot.json`;
     const sql = files[path]!;
-    const tables: Record<string, Table> = JSON.parse(files[snapshot]!).tables;
-    requireProof(idx === i && when > (entries[i - 1]?.when ?? 0));
+    const { tables } = document(files[snapshot]!);
+    requireProof(snapshotTables(tables) && idx === i && when > (entries[i - 1]?.when ?? 0));
     return { tag, when, sql, hash: digest(sql), blob: blobs[path]!, snapshot: blobs[snapshot]!, tables };
   });
   return { ...roots[root], files, blobs, steps };
@@ -100,20 +125,28 @@ export type Recovery = {
 // A partial F requires an exact separate restore, not row replays or patches.
 export function parseRecovery(bytes: Buffer, approved: string): Recovery {
   requireProof(createHash('sha256').update(bytes).digest('hex') === approved);
-  const plan: Recovery = JSON.parse(bytes.toString('utf8'));
+  const plan = document(bytes.toString('utf8'));
   requireProof(Buffer.from(JSON.stringify(plan)).equals(bytes));
+  validateRecovery(plan);
+  return plan;
+}
+
+function validateRecovery(plan: Record<string, unknown>): asserts plan is Recovery {
+  requireProof(plan.purpose === 'recovery-copy' && typeof plan.stage === 'string');
   const path = ['B', 'F:4', 'F:5', 'F:6', 'F:7', 'F'];
   const first = path.indexOf(plan.stage === 'B_PUSH' ? 'B' : plan.stage);
   const marker = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-  requireProof(plan.purpose === 'recovery-copy' && first >= 0 && first < path.length - 1 &&
-    marker.test(plan.sourceMarker) && marker.test(plan.copyMarker) && plan.sourceMarker !== plan.copyMarker &&
+  requireProof(first >= 0 && first < path.length - 1 &&
+    typeof plan.sourceMarker === 'string' && marker.test(plan.sourceMarker) &&
+    typeof plan.copyMarker === 'string' && marker.test(plan.copyMarker) && plan.sourceMarker !== plan.copyMarker &&
     typeof plan.archiveRef === 'string' && plan.archiveRef.trim() &&
-    /^[1-9]\d*$/.test(plan.requiredBytes) && /^[1-9]\d*$/.test(plan.availableBytes) &&
+    typeof plan.requiredBytes === 'string' && /^[1-9]\d*$/.test(plan.requiredBytes) &&
+    typeof plan.availableBytes === 'string' && /^[1-9]\d*$/.test(plan.availableBytes) &&
     BigInt(plan.availableBytes) >= BigInt(plan.requiredBytes) &&
     Array.isArray(plan.stages) && plan.stages.length === path.length - first &&
-    plan.stages.every((entry, i) => entry.stage === path[first + i] &&
-      fingerprint.test(entry.schema) && fingerprint.test(entry.data)));
-  return plan;
+    plan.stages.every((entry: unknown, i) => record(entry) && entry.stage === path[first + i] &&
+      typeof entry.schema === 'string' && fingerprint.test(entry.schema) &&
+      typeof entry.data === 'string' && fingerprint.test(entry.data)));
 }
 
 export function admitRecovery() {
@@ -142,8 +175,8 @@ export function classify(fork: Chain, journal: Journal | null, schema: string, r
   return schema === references[stage] ? stage : 'UNKNOWN';
 }
 
-type Sql = DBType['$client'];
-type Tx = Parameters<Parameters<Sql['begin']>[1]>[0];
+export type Sql = DBType['$client'];
+export type Tx = Parameters<Parameters<Sql['begin']>[1]>[0];
 // Digest deparsed PostgreSQL 16 definitions, not OIDs or physical column
 // positions (push and ALTER can produce different attnums). Internal FK
 // trigger names contain OIDs; record their state without those names.
@@ -157,6 +190,7 @@ async function catalog(tx: Tx) {
       UNION ALL SELECT jsonb_build_array('extension',extname,extversion) FROM pg_extension
       UNION ALL SELECT jsonb_build_array('relation',nspname,relname,relkind,relpersistence,relrowsecurity,relforcerowsecurity)
         FROM rel
+      UNION ALL SELECT jsonb_build_array('view',nspname,relname,pg_get_viewdef(oid)) FROM rel WHERE relkind IN ('v','m')
       UNION ALL SELECT jsonb_build_array('column',r.nspname,r.relname,a.attname,format_type(a.atttypid,a.atttypmod),
         a.attnotnull,a.attidentity,a.attgenerated,a.attcollation::regcollation::text,pg_get_expr(d.adbin,d.adrelid))
         FROM rel r JOIN pg_attribute a ON a.attrelid=r.oid LEFT JOIN pg_attrdef d ON d.adrelid=r.oid AND d.adnum=a.attnum
@@ -176,7 +210,7 @@ async function catalog(tx: Tx) {
   return digest(rows.map(row => row.item).join('\n'));
 }
 
-async function readOnly<T>(sql: Sql, work: (tx: Tx) => Promise<T>) {
+export async function readOnly<T>(sql: Sql, work: (tx: Tx) => Promise<T>) {
   return sql.begin('isolation level repeatable read read only', async tx => {
     await tx`SET LOCAL search_path = pg_catalog`;
     await tx`SET LOCAL row_security = off`;
@@ -253,10 +287,10 @@ function probes(zone: string) {
 // detached claims. Never treat a parsed document as authority on its own.
 export function parseTimeBasis(bytes: Buffer, approved: string): TimeBasis {
   requireProof(createHash('sha256').update(bytes).digest('hex') === approved);
-  const { sourceMarker, sourceCatalog, cluster, database, checkpoint, zone } = JSON.parse(bytes.toString('utf8'));
+  const { sourceMarker, sourceCatalog, cluster, database, checkpoint, zone } = document(bytes.toString('utf8'));
   requireProof(typeof sourceMarker === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sourceMarker) &&
     typeof sourceCatalog === 'string' && fingerprint.test(sourceCatalog) &&
-    [cluster, database].every(id => typeof id === 'string' && /^[1-9]\d*$/.test(id)) &&
+    typeof cluster === 'string' && /^[1-9]\d*$/.test(cluster) && typeof database === 'string' && /^[1-9]\d*$/.test(database) &&
     typeof checkpoint === 'string' && /^\d+:\d+:(?:\d+(?:,\d+)*)?$/.test(checkpoint) &&
     typeof zone === 'string' && /^[A-Za-z][A-Za-z0-9_+/-]*$/.test(zone));
   const proof = { sourceMarker, sourceCatalog, cluster, database, checkpoint, zone, observations: probes(zone) };
@@ -285,7 +319,12 @@ export function confirmedZone(proof: TimeBasis, source: TimeSource, measured: Ob
 // A plain evidence.json, including a copy of the exact measurements, cannot
 // grant TIME_BASIS. Only this process's independent admission can bind it.
 const admitted = new WeakMap<Evidence, TimeBasis>();
-function admittedReport(): { inputs: Record<string, string>; artifacts: Record<string, string> } {
+function readReport() {
+  const { inputs, artifacts } = document(readFileSync('/admission/report.json', 'utf8'));
+  requireProof(strings(inputs) && strings(artifacts));
+  return { inputs, artifacts };
+}
+function admittedReport() {
   const root = '/run/refref-source';
   const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').map(line => line.split(' '))
     .filter(row => row[4] === root || row[4]?.startsWith(`${root}/`));
@@ -300,7 +339,7 @@ function admittedReport(): { inputs: Record<string, string>; artifacts: Record<s
     const approved = readFileSync(`${root}/packages/referral/${file}`);
     requireProof(approved.equals(readFileSync(new URL(file, installed))));
   }
-  return JSON.parse(readFileSync('/admission/report.json', 'utf8'));
+  return readReport();
 }
 
 // Baseline plus guards through 0005_wallet_exposure. Read one extra row
@@ -316,18 +355,28 @@ export function validatePartnerSteps(steps: NonNullable<Evidence['partnerSteps']
   }));
 }
 
+function validateEvidence(value: Record<string, unknown>): asserts value is Evidence {
+  requireProof(!Object.hasOwn(value, 'time') && strings(value.catalogs) &&
+    typeof value.sourceMarker === 'string' && typeof value.targetMarker === 'string' &&
+    (value.sourceDigest === undefined || typeof value.sourceDigest === 'string') &&
+    (value.availableBytes === undefined || typeof value.availableBytes === 'string') &&
+    (value.requiredBytes === undefined || typeof value.requiredBytes === 'string') &&
+    (value.partnerSteps === undefined || Array.isArray(value.partnerSteps) &&
+      value.partnerSteps.every((step: unknown) => record(step) && typeof step.when === 'number' && typeof step.hash === 'string')));
+}
+
 export function admitEvidence(): Evidence {
   const path = 'transfer/time-basis.json';
   const { artifacts, inputs } = admittedReport();
   const hash = artifacts[path];
   requireProof(hash);
   const proof = parseTimeBasis(readFileSync(`/admission/${path}`), hash);
-  const evidence: Evidence = JSON.parse(readFileSync('/run/transfer/evidence.json', 'utf8'));
-  requireProof(!Object.hasOwn(evidence, 'time') && evidence.sourceMarker === proof.sourceMarker &&
-    evidence.catalogs.F === proof.sourceCatalog);
+  const evidence = document(readFileSync('/run/transfer/evidence.json', 'utf8'));
+  validateEvidence(evidence);
+  requireProof(evidence.sourceMarker === proof.sourceMarker && evidence.catalogs.F === proof.sourceCatalog);
   if (evidence.partnerSteps) {
-    const journal = JSON.parse(readFileSync('/run/refref-source/packages/coredb/partner-drizzle/meta/_journal.json', 'utf8'));
-    validatePartnerSteps(evidence.partnerSteps, journal.entries, inputs);
+    const journal = readFileSync('/run/refref-source/packages/coredb/partner-drizzle/meta/_journal.json', 'utf8');
+    validatePartnerSteps(evidence.partnerSteps, journalEntries(journal), inputs);
   }
   admitted.set(evidence, proof);
   return evidence;
@@ -337,7 +386,11 @@ type Summary = { version: number; checkpoint: string; bytes: string; schema: str
 export type Inventory = { source: Summary; target: Summary; stage: string; timeBasis: string | null; blockers: string[] };
 
 export async function inventory(tx: Tx) {
-  const [info] = await tx`
+  const [info] = await tx<{
+    version: number; checkpoint: string; bytes: string; db: string; cluster: string | null;
+    gist: boolean; drizzle: boolean; journal: boolean; marked: boolean; partner: boolean; known: boolean; restricted: boolean;
+    journal_objects: number;
+  }[]>`
     SELECT current_setting('server_version_num')::int AS version, pg_current_snapshot()::text AS checkpoint,
       pg_database_size(current_database())::text AS bytes,
       (SELECT oid::text FROM pg_database WHERE datname=current_database()) AS db,
@@ -350,31 +403,33 @@ export async function inventory(tx: Tx) {
       EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('refref_guard.installation') AND relkind='r') AS marked,
       EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('drizzle.partner_migrations') AND relkind='r'
         AND NOT relrowsecurity) AS partner,
+      (SELECT count(*)::int FROM pg_class WHERE relnamespace=to_regnamespace('drizzle')) AS journal_objects,
       NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='drizzle'
-        AND NOT (
+        AND (c.relpersistence='p' AND (
           (c.relname IN ('__drizzle_migrations','partner_migrations') AND c.relkind='r' AND NOT c.relhassubclass
-            AND NOT c.relrowsecurity AND NOT c.relhastriggers
+            AND NOT c.relrowsecurity AND NOT c.relhastriggers AND NOT c.relhasrules
+            AND pg_get_serial_sequence('drizzle.'||c.relname,'id')='drizzle.'||c.relname||'_id_seq'
             AND (SELECT array_agg(a.attname::text||':'||format_type(a.atttypid,a.atttypmod) ORDER BY a.attnum)
               FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
               =ARRAY['id:integer','hash:text','created_at:bigint']
             AND EXISTS (SELECT FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary
               AND i.indisvalid AND i.indnkeyatts=1 AND i.indkey[0]=1)) OR
           (c.relname IN ('__drizzle_migrations_pkey','partner_migrations_pkey') AND c.relkind='i') OR
-          (c.relname IN ('__drizzle_migrations_id_seq','partner_migrations_id_seq') AND c.relkind='S'))) AS known,
+          (c.relname IN ('__drizzle_migrations_id_seq','partner_migrations_id_seq') AND c.relkind='S'))) IS NOT TRUE) AS known,
       NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls) AND session_user=current_user
         AND current_setting('transaction_read_only')='on' AS restricted FROM pg_roles WHERE rolname=current_user`;
   requireProof(info);
-  const markers = info.marked ? await tx`SELECT marker::text FROM ONLY refref_guard.installation LIMIT 2` : [];
-  const marker = markers.length === 1 ? markers[0]?.marker : null;
-  const journal = !info.known ? [] : info.journal
+  const markers = info.marked ? await tx<{ marker: string | null }[]>`SELECT marker::text FROM ONLY refref_guard.installation LIMIT 2` : [];
+  const marker = markers.length === 1 ? markers[0]!.marker : null;
+  const known = info.known && info.journal_objects === 3 * (Number(info.journal) + Number(info.partner));
+  const journal = !known ? [] : info.journal
     ? await tx<Journal>`SELECT hash,created_at::text FROM ONLY drizzle.__drizzle_migrations ORDER BY id LIMIT 9`
     : info.drizzle ? [] : null;
   const schema = await catalog(tx);
   const tables = await tx<{ name: string; space: string }[]>`
     SELECT relname AS name,nspname AS space FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE nspname IN ('public','partner') AND relkind IN ('r','p') ORDER BY 2,1`;
-  const summary = { version: Number(info.version), checkpoint: String(info.checkpoint), bytes: String(info.bytes),
-    schema, counts: {} as Record<string, string> };
+  const summary: Summary = { version: info.version, checkpoint: info.checkpoint, bytes: info.bytes, schema, counts: {} };
   return { info, marker, journal, tables, summary };
 }
 
@@ -429,7 +484,7 @@ export async function fromAdmittedSource(source: Sql, evidence: Evidence, load: 
 
 export function rehearsalInputs(evidence: Evidence) {
   requireProof(admitted.has(evidence));
-  const report = JSON.parse(readFileSync('/admission/report.json', 'utf8'));
+  const report = readReport();
   function read(name: string) {
     const path = `transfer/${name}.json`;
     const bytes = readFileSync(`/admission/${path}`);
@@ -485,7 +540,7 @@ export async function inspect(source: Sql, target: Sql, evidence?: Evidence,
 export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evidence,
   receive?: (record: SourceRecord) => Promise<void>): Promise<Inventory> {
   const base = extract('B'), fork = extract('F'), upstream = extract('U');
-  requireProof(base.steps.every((step, i) => step.blob === fork.steps[i]?.blob && step.snapshot === fork.steps[i]?.snapshot));
+  requireProof(base.steps.every((step, i) => step.blob === fork.steps[i]?.blob && step.snapshot === fork.steps[i].snapshot));
   const refs = evidence?.catalogs ?? {};
   async function inspectSource(tx: Tx) {
     const db = await inventory(tx);
@@ -515,7 +570,7 @@ export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evi
     }
     let timeBasis = null;
     const proof = evidence && admitted.get(evidence);
-    if (proof && stage === 'F' && !issues.includes('SOURCE_SCHEMA') && db.marker === evidence?.sourceMarker &&
+    if (proof && stage === 'F' && !issues.includes('SOURCE_SCHEMA') && db.marker === evidence.sourceMarker &&
         db.info.restricted && db.info.cluster) {
       // The independent calibration is bound to this copy and checkpoint.
       // Cross-check ICU against PostgreSQL without adding synthetic consent
@@ -546,17 +601,17 @@ export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evi
   if (!dst.valid) blockers.push('TARGET_LINEAGE');
   if (!dst.verifiedPartner || !dst.tables.some(t => t.space === 'partner' && t.name === 'project_policy')) blockers.push('TARGET_PARTNER');
   if (Object.values(dst.summary.counts).some(n => n !== '0')) blockers.push('TARGET_NOT_EMPTY');
-  let shared = src.info.cluster && src.info.cluster === dst.info.cluster;
+  let shared = !!src.info.cluster && src.info.cluster === dst.info.cluster;
   if (!src.info.cluster || !dst.info.cluster) {
     // An unprivileged inspector may still see its own source connection
     // through the destination. This can only add blockers, never admit it.
-    const [session] = await source`SELECT pid, extract(epoch FROM backend_start)::text AS started
+    const [session] = await source<{ pid: number; started: string | null }[]>`SELECT pid, extract(epoch FROM backend_start)::text AS started
       FROM pg_stat_activity WHERE pid=pg_backend_pid()`;
     if (session?.started) {
-      const [visible] = await target`SELECT EXISTS (SELECT FROM pg_stat_activity
+      const [visible] = await target<{ same: boolean }[]>`SELECT EXISTS (SELECT FROM pg_stat_activity
         WHERE pid=${session.pid} AND datid::text=${src.info.db}
           AND extract(epoch FROM backend_start)::text=${session.started}) AS same`;
-      shared = visible?.same;
+      shared = visible?.same === true;
     }
   }
   if (shared && src.info.db === dst.info.db || src.marker && src.marker === dst.marker)
@@ -564,8 +619,8 @@ export async function inspectTransactions(source: Tx, target: Tx, evidence?: Evi
   // pg_current_snapshot() is cluster-wide: committing a target on the
   // source cluster would invalidate the signed source watermark by itself.
   if (shared) blockers.push('SHARED_CLUSTER');
-  if (!src.info.cluster || !dst.info.cluster || !src.marker || !dst.marker ||
-    src.marker !== evidence?.sourceMarker || dst.marker !== evidence?.targetMarker) blockers.push('DATABASE_IDENTITY');
+  if (!evidence || !src.info.cluster || !dst.info.cluster || !src.marker || !dst.marker ||
+    src.marker !== evidence.sourceMarker || dst.marker !== evidence.targetMarker) blockers.push('DATABASE_IDENTITY');
   if (![src, dst].every(db => db.info.restricted && Math.trunc(db.summary.version / 10000) === 16)) blockers.push('DATABASE_POLICY');
   const { availableBytes, requiredBytes } = evidence ?? {};
   if (!availableBytes || !requiredBytes || !/^[1-9]\d*$/.test(availableBytes) || !/^[1-9]\d*$/.test(requiredBytes) ||

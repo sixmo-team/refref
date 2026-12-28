@@ -6,7 +6,8 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { startPostgres } from '../../coredb/test/disposable-postgres.js';
 import { migratedDatabase } from '../../coredb/test/tenant-world.js';
-import { finalizeIdentityPolicies, identityRows, identityTables, importIdentities, parseVerifiedMapping, type IdentityBatch } from '../src/transfer/identities.js';
+import { finalizeIdentityPolicies, identityRows, identityTables, importIdentities, parseVerifiedMapping } from '../src/transfer/identities.js';
+import { importPage } from '../src/transfer/rehearsal.js';
 import { finalizeHistory, historyRows, historyTables, importHistory, parseHistoryMapping } from '../src/transfer/history.js';
 import { auditMoney, financeRows, financeTables, importFinance, parseFinanceMapping } from '../src/transfer/finance.js';
 import { catalogDigest, extract, inspect, pages, type Inventory, type SourcePages } from '../src/transfer/preflight.js';
@@ -99,25 +100,21 @@ it('interruptAfterEveryPhase: atomic rollback, independent replay, logical resto
     const read: SourcePages = name => pages(src, name, tables, tables);
     const sourceDigest = await computeSourceDigest(read, inventory.source.counts);
     const snapshot = checksum(`${sourceDigest}:${checksum(identityBytes)}:${checksum(historyBytes)}:${checksum(financeBytes)}`);
-    const record: IdentityBatch['record'] = async (tx, entry) => {
-      await tx.execute(sql`INSERT INTO refref_guard.transfer_receipt(snapshot,source_table,source_id,disposition,detail)
-        VALUES (${snapshot},${entry.sourceTable},${entry.sourceId},${entry.disposition},${JSON.stringify(entry.detail)}::jsonb)`);
-    };
     function load(client: Client, interrupt?: string, isolationLevel: 'read committed' | 'serializable' = 'read committed', mapping = history, policy = identities) {
       return drizzle(client, { schema }).transaction(async tx => {
         await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
         await assertJournal(tx);
         for (const table of identityTables) for await (const page of read(table)) {
-          await importIdentities(tx, { inventory, rows: identityRows(page, utc), record }, policy);
+          await importPage(tx, snapshot, page, record => importIdentities(tx, { inventory, rows: identityRows(page, utc), record }, policy));
         }
         if (interrupt === 'identity') throw new Error('interrupted');
         for (const table of historyTables) for await (const page of read(table)) {
-          await importHistory(tx, { inventory, rows: historyRows(page, utc), record, mapping,
-            async firstClaim() { throw new Error('Unexpected event in identity fixture'); } });
+          await importPage(tx, snapshot, page, record => importHistory(tx, { inventory, rows: historyRows(page, utc), record, mapping,
+            async firstClaim() { throw new Error('Unexpected event in identity fixture'); } }));
         }
         if (interrupt === 'history') throw new Error('interrupted');
         for (const table of financeTables) for await (const page of read(table)) {
-          await importFinance(tx, { inventory, rows: financeRows(page, utc), record, mapping: finance });
+          await importPage(tx, snapshot, page, record => importFinance(tx, { inventory, rows: financeRows(page, utc), record, mapping: finance }));
         }
         if (interrupt === 'finance') throw new Error('interrupted');
         await finalizeIdentityPolicies(tx, inventory, policy, mapping);

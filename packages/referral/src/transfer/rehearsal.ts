@@ -1,16 +1,15 @@
 import type { DBType } from '@refref/coredb';
-import { sql } from 'drizzle-orm';
+import { inArray, sql, type SQL } from 'drizzle-orm';
 import type { Transaction } from '../service.js';
 import { catalogDigest, fromAdmittedSource, inspect, rehearsalInputs, type Evidence, type Inventory,
-  type SourceRecord } from './preflight.js';
+  type SourceRecord, type Sql } from './preflight.js';
 import { ensure, matchAcknowledgements, matchProgramScopes, mappedBlockers, transferMode, validatePlan, claimPage } from './rehearsal-policy.js';
 import { sourceClock } from './source-time.js';
 import { finalizeIdentityPolicies, identityTables, identityRows, importIdentities, parseVerifiedMapping } from './identities.js';
-import { finalizeHistory, historyTables, historyRows, importHistory, parseHistoryMapping } from './history.js';
+import { finalizeHistory, historyTables, historyRows, importHistory, parseHistoryMapping, type HistoryBatch } from './history.js';
 import { financeRows, financeTables, importFinance, parseFinanceMapping } from './finance.js';
 import { assertJournal, sourceHasher, targetDigest, verify } from './verify.js';
 
-type Sql = DBType['$client'];
 type RecordEntry = (tx: Transaction, entry: {
   sourceTable: string; sourceId: string; disposition: string; detail: Record<string, unknown>;
 }) => Promise<void>;
@@ -36,21 +35,48 @@ async function emptyTarget(tx: Transaction, target: Sql, inventory: Inventory, e
       AND NOT EXISTS (SELECT FROM ONLY refref_guard.transfer_completion) AS authorized
     FROM pg_catalog.pg_roles WHERE rolname=current_user`);
   ensure(identity?.authorized && inventory.target.schema === await catalogDigest(target));
-  for (const key of Object.keys(inventory.target.counts)) {
+  const checks = Object.entries(inventory.target.counts).map(([key, count]) => {
     const [space, name] = key.split('.');
-    ensure((space === 'public' || space === 'partner') && name && inventory.target.counts[key] === '0');
-    const rows = await tx.execute(sql`SELECT 1 FROM ${sql.identifier(space)}.${sql.identifier(name)} LIMIT 1`);
-    ensure(!rows.length);
-  }
+    ensure((space === 'public' || space === 'partner') && name && count === '0');
+    return sql`SELECT 1 FROM ${sql.identifier(space)}.${sql.identifier(name)}`;
+  });
+  ensure(checks.length && !(await tx.execute(sql`${sql.join(checks, sql` UNION ALL `)} LIMIT 1`)).length);
 }
 
-async function firstClaim(tx: Transaction, snapshot: string, projectId: string, buyerId: string) {
-  const [row] = await tx.execute<{ event: string | null }>(sql`
-    SELECT detail->>'firstPurchaseEventId' AS event FROM ONLY refref_guard.transfer_receipt
-    WHERE snapshot=${snapshot} AND source_table='public.participant' AND source_id=${buyerId}
-      AND disposition='imported' AND detail->>'projectId'=${projectId} AND detail ? 'firstPurchaseEventId'`);
-  ensure(row);
-  return row.event;
+// A page belongs to one transaction. Collect exactly one decision per PK
+// before inserting the page's private receipts, never a partial journal.
+export async function importPage(tx: Transaction, snapshot: string, rows: SourceRecord[],
+  load: (record: RecordEntry) => Promise<unknown>) {
+  const page = claimPage(rows);
+  const receipts: SQL[] = [];
+  await load(async (owner, { sourceTable, sourceId, disposition, detail }) => {
+    ensure(owner === tx && disposition !== 'quarantined');
+    page.take(sourceTable, sourceId);
+    receipts.push(sql`(${snapshot}, ${sourceTable}, ${sourceId}, ${disposition}, ${JSON.stringify(detail)}::jsonb)`);
+  });
+  const expected = page.complete();
+  const inserted = await tx.execute(sql`INSERT INTO refref_guard.transfer_receipt
+    (snapshot, source_table, source_id, disposition, detail) VALUES ${sql.join(receipts, sql`, `)}`);
+  ensure(inserted.count === expected);
+  return expected;
+}
+
+export async function participantClaims(tx: Transaction, snapshot: string, rows: HistoryBatch['rows']): Promise<HistoryBatch['firstClaim']> {
+  const buyers = new Set<string>();
+  for (const row of rows) if (row.table === 'public.event' && row.participantId !== null) buyers.add(row.participantId);
+  const claims = new Map<string, { project: string; event: string | null }>();
+  if (buyers.size) {
+    const receipts = await tx.execute<{ id: string; project: string; event: string | null }>(sql`
+      SELECT source_id AS id, detail->>'projectId' AS project, detail->>'firstPurchaseEventId' AS event
+      FROM ONLY refref_guard.transfer_receipt WHERE snapshot=${snapshot} AND source_table='public.participant'
+        AND ${inArray(sql`source_id`, [...buyers])} AND disposition='imported' AND detail ? 'firstPurchaseEventId'`);
+    for (const receipt of receipts) claims.set(receipt.id, receipt);
+  }
+  return async (projectId, buyerId) => {
+    const claim = claims.get(buyerId);
+    ensure(claim && claim.project === projectId);
+    return claim.event;
+  };
 }
 
 export async function rehearse(mode: 'import' | 'verify', source: Sql, target: Sql, evidence: Evidence,
@@ -87,16 +113,8 @@ export async function rehearse(mode: 'import' | 'verify', source: Sql, target: S
             for (const table of tables) {
               let count = 0n;
               for await (const rows of read(table)) {
-                const page = claimPage(rows);
                 for (const row of rows) hash.add(row);
-                await load(rows, async (owner, { sourceTable, sourceId, disposition, detail }) => {
-                  ensure(owner === tx && disposition !== 'quarantined');
-                  page.take(sourceTable, sourceId);
-                  await tx.execute(sql`INSERT INTO refref_guard.transfer_receipt
-                    (snapshot, source_table, source_id, disposition, detail)
-                    VALUES (${snapshot}, ${sourceTable}, ${sourceId}, ${disposition}, ${JSON.stringify(detail)}::jsonb)`);
-                });
-                count += BigInt(page.complete());
+                count += BigInt(await importPage(tx, snapshot, rows, record => load(rows, record)));
               }
               ensure(count.toString() === inventory.source.counts[table]);
             }
@@ -107,10 +125,11 @@ export async function rehearse(mode: 'import' | 'verify', source: Sql, target: S
             SELECT count(*)::text AS n FROM ONLY refref_guard.transfer_receipt WHERE snapshot=${snapshot}
               AND source_table='public.participant' AND detail->>'firstPurchaseEventId' IS NOT NULL`);
           ensure(claims?.n === String(history.claims.length));
-          await stage(historyTables, (rows, record) => importHistory(tx, {
-            inventory: accepted, mapping: history, rows: historyRows(rows, utc), record,
-            firstClaim: (projectId, buyerId) => firstClaim(tx, snapshot, projectId, buyerId),
-          }));
+          await stage(historyTables, async (page, record) => {
+            const rows = historyRows(page, utc);
+            return importHistory(tx, { inventory: accepted, mapping: history, rows, record,
+              firstClaim: await participantClaims(tx, snapshot, rows) });
+          });
           await stage(financeTables, (rows, record) => importFinance(tx,
             { inventory: accepted, rows: financeRows(rows, utc), mapping: finance, record }));
           ensure(hash.digest() === evidence.sourceDigest);

@@ -8,17 +8,6 @@ export function requireHistory(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unresolved transfer history');
 }
 
-// Inputs are validated UTC timestamps. F kept the wire fraction in the
-// snapshot but persisted occurred_at through a millisecond JS Date.
-export function notAfter(left: string, right: string, extraDays = 0) {
-  const delta = Math.floor(Date.parse(left) / 1000) - Math.floor(Date.parse(right) / 1000);
-  const limit = extraDays * 86400;
-  if (delta !== limit) return delta < limit;
-  const a = left.split('.')[1]?.slice(0, -1) ?? '';
-  const b = right.split('.')[1]?.slice(0, -1) ?? '';
-  return a.padEnd(b.length, '0') <= b.padEnd(a.length, '0');
-}
-
 type Clock = (record: SourceRecord, field: string) => string;
 type Fields = Record<string, unknown>;
 function object(value: unknown): Fields {
@@ -44,7 +33,7 @@ function historyRow(record: SourceRecord, utc: Clock) {
     const raw = field(key);
     if (raw === null) return null;
     // Never round an integer through JSON.parse on the way to a jsonb journal.
-    return object(JSON.parse(raw, (_, value) => {
+    return object(JSON.parse(raw, (_, value: unknown) => {
       requireHistory(!Number.isInteger(value) || Number.isSafeInteger(value));
       return value;
     }));

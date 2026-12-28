@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { frozenCommissionSchema, purchaseEventMetadataV2Schema, referralSnapshotV1Schema } from '@refref/api-contracts/v1';
+import { frozenCommissionSchema, minorPurchaseRequestSchema, purchaseEventMetadataV2Schema, referralSnapshotV1Schema } from '@refref/api-contracts/v1';
 import { partnerSchema as p, settlementSchema } from '@refref/coredb';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { apiSource, type Transaction } from '../service.js';
 import { partnerRewardConfig } from '@refref/api-contracts/apps/v1';
-import { approvedEconomics, buyerDiscount } from '../partner/program-policy.js';
+import { utcNotAfter } from '@refref/types';
+import { approvedEconomics, buyerDiscount, withinWindow } from '../partner/program-policy.js';
 import { currentTermsId } from '../partner/membership.js';
 import { retainedCredit } from '../partner/commission.js';
 import { historicalKey, verifiedLandingPage } from '../partner/landing.js';
 import { utcInstant } from './identity-mapping.js';
 import type { Counts, IdentityBatch } from './identities.js';
-import { historyRows, historicalEdition, eventLineage, historicalRule, notAfter, requireHistory as check } from './history-mapping.js';
+import { historyRows, historicalEdition, eventLineage, historicalRule, requireHistory as check } from './history-mapping.js';
 export { historyRows, historyTables } from './history-mapping.js';
 
 const id = z.string().refine(value => !!value.trim());
@@ -25,6 +26,7 @@ const period = { startDate: id.nullable(), endDate: id.nullable() };
 const object = z.record(z.string(), z.json());
 const review = z.strictObject({ ...period, version, approvedBy: id, approvedAt: id, digest,
   economics: object, rewardConfig: object, effectiveRules: z.array(object), confirmation: object });
+const payment = minorPurchaseRequestSchema.shape.payload.shape;
 const document = z.strictObject({
   sourceCatalog: digest, checkpoint: id, timeBasis: id, archiveRef: id, cutoverAt: id,
   programs: z.array(z.strictObject({ id, ...project, templateId: id, version, revision: version, mode, reviews: z.array(review) })),
@@ -34,9 +36,10 @@ const document = z.strictObject({
   links: z.array(z.strictObject({ id, ...project, codeId: id, productSlug: id, destination: id })),
   custom: z.array(z.strictObject({ id, projectIds: z.array(id) })),
   claims: z.array(z.strictObject({ ...project, buyerId: id, eventId: id })),
-  orders: z.array(z.strictObject({ ...scope, version, orderId: id, externalId: id, snapshot: referralSnapshotV1Schema, closedAt: id, evidence: id })),
+  orders: z.array(z.strictObject({ ...scope, version, orderId: payment.orderId, externalId: payment.userId,
+    snapshot: referralSnapshotV1Schema, closedAt: id, evidence: id })),
   acknowledgements: z.array(z.strictObject({ id, ...scope, orderId: id, buyerId: id, version, inputTimestamp: z.iso.datetime(), evidence: id })),
-  classicProcessing: z.array(z.strictObject({ id, ...scope, evidence: id, outcome: z.literal('processed'),
+  classicProcessing: z.array(z.strictObject({ id, ...project, programId: id.nullable(), evidence: id, outcome: z.literal('processed'),
     transport: z.enum(['web', 'api']), profile: z.enum(['direct', 'partner']),
     purchase: z.strictObject({ definitionId: id, buyerId: id.nullable(), referralId: id.nullable(), codeId: id.nullable(), metadata: object }).optional(),
     credits: z.array(z.strictObject({ id, ruleId: id, participantId: id, type: z.enum(['discount', 'cash']),
@@ -45,11 +48,15 @@ const document = z.strictObject({
   })).default([]),
 });
 type Document = z.output<typeof document>;
+export type ClassicCredit = Document['classicProcessing'][number]['credits'][number];
 type Indexed = 'programs' | 'rules' | 'terms' | 'links' | 'custom' | 'acknowledgements' | 'classicProcessing';
 export type HistoryMapping = Omit<Document, Indexed> & { [K in Indexed]: ReadonlyMap<string, Document[K][number]> };
 function index<T extends { id: string }>(items: T[]) {
-  const map = new Map(items.map(item => [item.id, item]));
-  check(map.size === items.length);
+  const map = new Map<string, T>();
+  for (const item of items) {
+    check(!map.has(item.id));
+    map.set(item.id, item);
+  }
   return map;
 }
 
@@ -63,7 +70,15 @@ export function parseHistoryMapping(bytes: Buffer, approvedSha256: string): Hist
   check(parsed.success);
   const { programs, rules, terms, links, custom, acknowledgements, classicProcessing, ...rest } = parsed.data;
   const cutoff = utcInstant(rest.cutoverAt);
-  for (const order of rest.orders) check(utcInstant(order.closedAt) <= cutoff && notAfter(order.snapshot.acceptedAt, order.closedAt));
+  const byRule = index(rules);
+  for (const order of rest.orders) {
+    check(utcInstant(order.closedAt) <= cutoff && utcNotAfter(order.snapshot.acceptedAt, order.closedAt));
+    // Late payment posts the accepted rates but still needs the original FK.
+    for (const { ruleId } of order.snapshot.commission.rules) {
+      const rule = byRule.get(ruleId);
+      check(rule && rule.projectId === order.projectId && rule.programId === order.programId);
+    }
+  }
   const slots = new Set<string>();
   for (const rule of rules) if (rule.origin === 'template' && rule.isActive === true) {
     const slot = JSON.stringify([rule.programId, rule.type]);
@@ -75,7 +90,8 @@ export function parseHistoryMapping(bytes: Buffer, approvedSha256: string): Hist
   const classic = index(classicProcessing);
   const credits = new Set<string>();
   for (const proof of classic.values()) {
-    check((proof.transport === 'api' || proof.profile === 'partner') && proof.credits.some(c => c.type === 'discount' || c.initial) &&
+    check((proof.transport === 'api' || proof.profile === 'partner') &&
+      (proof.credits.length ? proof.programId !== null && proof.credits.some(c => c.type === 'discount' || c.initial) : !!proof.purchase) &&
       new Set(proof.credits.map(c => c.ruleId)).size === proof.credits.length);
     for (const credit of proof.credits) {
       check(!credits.has(credit.id) && (!proof.purchase || credit.initial));
@@ -84,7 +100,7 @@ export function parseHistoryMapping(bytes: Buffer, approvedSha256: string): Hist
   }
   for (const claim of rest.claims) check(!classic.has(claim.eventId));
   for (const ack of acknowledgements) check(!classic.has(ack.id));
-  return { ...rest, programs: index(programs), rules: index(rules), terms: index(terms), links: index(links),
+  return { ...rest, programs: index(programs), rules: byRule, terms: index(terms), links: index(links),
     custom: index(custom), acknowledgements: index(acknowledgements), classicProcessing: classic };
 }
 
@@ -131,6 +147,21 @@ function ordered(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, ordered(v)]));
 }
 
+// Resolve the page against the already imported definitions and scoped
+// referrals. A missing referral must not look like a referral without a code.
+type EventLink = { id: string; type: string; codeId: string | null };
+async function eventLinks(tx: Transaction, rows: HistoryBatch['rows']) {
+  const keys = [];
+  for (const row of rows) if (row.table === 'public.event')
+    keys.push({ id: row.id, project: row.projectId, definition: row.definitionId, referral: row.referralId });
+  return index(await tx.execute<EventLink>(sql`
+    SELECT e.id, d.type, r.code_id AS "codeId"
+    FROM jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) AS e(id text, project text, definition text, referral text)
+    JOIN partner.event_definition d ON d.id=e.definition
+    LEFT JOIN partner.referral r ON r.project_id=e.project AND r.id=e.referral
+    WHERE e.referral IS NULL OR r.id IS NOT NULL`));
+}
+
 export async function importHistory(tx: Transaction, batch: HistoryBatch): Promise<Counts> {
   const { inventory, rows, mapping: map } = batch;
   check(inventory.stage === 'F' && !inventory.blockers.length && inventory.timeBasis === map.timeBasis &&
@@ -138,6 +169,10 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
   for (const [table, entries] of [['program', map.programs], ['reward_rule', map.rules], ['program_terms', map.terms], ['reflink', map.links]] as const)
     check(inventory.source.counts[`public.${table}`] === String(entries.size));
   const counts: Counts = {};
+  // Load on first use: a dependency can be inserted earlier in this batch.
+  let programs: Map<string, Pick<typeof p.program.$inferSelect, 'id' | 'templateId' | 'status'>> | undefined;
+  let links: Map<string, EventLink> | undefined;
+  const namespaces = new Map<string, string>();
   for (const row of rows) {
     const { id, table } = row;
     const base = { id, createdAt: instant(row.createdAt), updatedAt: instant(row.updatedAt) };
@@ -164,15 +199,22 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
           serverTracking: !!server, approvedBy: server?.approvedBy, approvedAt: server ? instant(server.approvedAt) : null, approvedEconomics: current?.economics });
         for (const review of proof.reviews) await tx.insert(p.programReview).values({ ...review, ...dates(review),
           projectId: row.projectId, programId: id, approvedAt: instant(review.approvedAt) });
+        programs?.set(id, { id, templateId: row.templateId, status: row.status });
         detail.version = proof.version;
         break;
       }
       case 'public.reward_rule': {
         const rule = map.rules.get(id), program = map.programs.get(row.programId);
         check(rule && program && rule.programId === row.programId && rule.projectId === program.projectId);
-        const [source] = await tx.select({ template: p.program.templateId, status: p.program.status }).from(p.program).where(eq(p.program.id, row.programId));
+        if (!programs) {
+          const ids = new Set<string>();
+          for (const item of rows) if (item.table === 'public.reward_rule') ids.add(item.programId);
+          const { id, templateId, status } = p.program;
+          programs = index(await tx.select({ id, templateId, status }).from(p.program).where(inArray(id, [...ids])));
+        }
+        const source = programs.get(row.programId);
         check(source && !(source.status === 'active' && rule.origin === 'unresolved'));
-        const config = historicalRule(source.template, rule.origin, row.type, row.config);
+        const config = historicalRule(source.templateId, rule.origin, row.type, row.config);
         // Verify every side, including Single's hidden discount and custom
         // rules sharing a template type. A slot label alone is not evidence.
         check(rule.type === row.type && rule.priority === row.priority && rule.isActive === row.isActive &&
@@ -210,15 +252,17 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
       case 'public.reflink': {
         const link = map.links.get(id);
         check(link && link.codeId === row.codeId && link.projectId === row.projectId &&
-          historicalKey(row.slug, true) === row.slug.toLowerCase() && /^[a-zA-Z0-9_-]{1,128}$/.test(link.productSlug));
+          historicalKey(row.slug, true) === row.slug.toLowerCase() && historicalKey(link.productSlug, true) === link.productSlug.toLowerCase());
         await tx.insert(p.link).values({ ...base, ...link, slug: row.slug });
         break;
       }
       case 'public.referral':
         await tx.insert(p.referral).values({ ...row, ...base });
+        links = undefined;
         break;
       case 'public.event_definition': {
         await tx.insert(p.eventDefinition).values({ ...base, name: row.name, description: row.description, type: row.type, config: sql`${row.config}::jsonb` });
+        links = undefined;
         const custom = map.custom.get(id);
         if (custom) {
           check(!['signup', 'purchase'].includes(row.type) && new Set(custom.projectIds).size === custom.projectIds.length);
@@ -232,13 +276,11 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
       }
       case 'public.event': {
         const { projectId, programId, participantId: buyerId, referralId, definitionId } = row;
-        const [definition] = await tx.select({ type: p.eventDefinition.type }).from(p.eventDefinition).where(eq(p.eventDefinition.id, definitionId));
-        check(definition);
-        const [ref] = referralId === null ? [] : await tx.select({ codeId: p.referral.codeId }).from(p.referral)
-          .where(and(eq(p.referral.projectId, projectId), eq(p.referral.id, referralId)));
-        check(referralId === null || ref);
+        links ??= await eventLinks(tx, rows);
+        const link = links.get(id);
+        check(link);
         const claim = buyerId === null ? null : await batch.firstClaim(projectId, buyerId);
-        const { mode, businessKey, payment, ...origin } = eventLineage(row, definition.type, claim);
+        const { mode, businessKey, payment, ...origin } = eventLineage(row, link.type, claim);
         const ack = map.acknowledgements.get(id), classic = map.classicProcessing.get(id);
         let ruleSnapshot: unknown = null;
         if (classic) {
@@ -248,15 +290,19 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
           const { purchase, transport, profile } = classic;
           check(!!payment === !!purchase);
           if (purchase) {
-            check(isDeepStrictEqual(purchase, { definitionId, buyerId, referralId, codeId: ref?.codeId ?? null, metadata: row.metadata }) &&
+            check(isDeepStrictEqual(purchase, { definitionId, buyerId, referralId, codeId: link.codeId, metadata: row.metadata }) &&
               purchase.metadata.schemaVersion === 1 && purchase.metadata.orderId === businessKey);
             if (transport === 'api') {
               const data = purchase.metadata.customData;
-              check(buyerId && purchase.metadata.source === 'api' && typeof purchase.metadata.orderAmount === 'number' &&
-                purchase.metadata.orderAmount > 0 && data && typeof data === 'object' && 'userId' in data && typeof data.userId === 'string' &&
-                'currency' in data && typeof data.currency === 'string' && data.currency.trim() &&
-                await tx.$count(p.identity, and(eq(p.identity.projectId, projectId), eq(p.identity.participantId, buyerId),
-                  eq(p.identity.externalId, data.userId))) === 1);
+              check(purchase.metadata.source === 'api' && typeof purchase.metadata.orderAmount === 'number' &&
+                purchase.metadata.orderAmount > 0 && data && typeof data === 'object' &&
+                'userId' in data && typeof data.userId === 'string' && data.userId.trim() &&
+                'currency' in data && typeof data.currency === 'string' && data.currency.trim());
+              // F could acknowledge a purchase before signup. Never infer
+              // its buyer or referral from the state at cutover.
+              if (buyerId === null) check(referralId === null && !classic.credits.length);
+              else check(await tx.$count(p.identity, and(eq(p.identity.projectId, projectId), eq(p.identity.participantId, buyerId),
+                eq(p.identity.externalId, data.userId))) === 1);
             }
           }
           ruleSnapshot = { revision: null, rules: classic.credits,
@@ -265,13 +311,13 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
         }
         if (mode === 'frozen') {
           const parsed = purchaseEventMetadataV2Schema.safeParse(row.metadata);
-          check(parsed.success && row.occurredAt && notAfter(parsed.data.referralSnapshot.acceptedAt, ack?.inputTimestamp ?? row.occurredAt));
+          check(parsed.success && row.occurredAt && utcNotAfter(parsed.data.referralSnapshot.acceptedAt, ack?.inputTimestamp ?? row.occurredAt));
           const rules = parsed.data.referralSnapshot.commission.rules;
           for (const rule of rules) check(map.rules.get(rule.ruleId)?.programId === programId);
           if (ack) {
             const program = map.programs.get(ack.programId);
             check(program && ack.projectId === projectId && ack.programId === programId && ack.buyerId === buyerId && ack.orderId === businessKey &&
-              ack.version <= program.version && notAfter(ack.inputTimestamp, map.cutoverAt) &&
+              ack.version <= program.version && utcNotAfter(ack.inputTimestamp, map.cutoverAt) &&
               BigInt(Date.parse(ack.inputTimestamp)) * 1000n === utcInstant(row.occurredAt));
           }
           ruleSnapshot = ack ? { revision: ack.version, rules, inputTimestamp: ack.inputTimestamp } : { rules };
@@ -279,10 +325,14 @@ export async function importHistory(tx: Transaction, batch: HistoryBatch): Promi
         const provenance = ack ? { transport: 'api', profile: 'partner', outcome: 'processed' } as const :
           classic ? { transport: classic.transport, profile: classic.profile, outcome: classic.outcome } : origin;
         await tx.insert(p.event).values({ ...base, ...provenance, mode, projectId, programId, participantId: buyerId, referralId, definitionId,
-          codeId: ref?.codeId ?? null, occurredAt: nullable(row.occurredAt), status: row.status, businessKey, metadata: sql`${row.rawMetadata}::jsonb`, ruleSnapshot });
+          codeId: link.codeId, occurredAt: nullable(row.occurredAt), status: row.status, businessKey, metadata: sql`${row.rawMetadata}::jsonb`, ruleSnapshot });
         if (payment) {
           check(businessKey);
-          const { id: sourceNamespaceId } = await apiSource(tx, projectId);
+          let sourceNamespaceId = namespaces.get(projectId);
+          if (sourceNamespaceId === undefined) {
+            sourceNamespaceId = (await apiSource(tx, projectId)).id;
+            namespaces.set(projectId, sourceNamespaceId);
+          }
           // The purchase trigger reserves the exact same API order as checkout.
           await tx.insert(p.purchase).values({ ...base, ...payment, projectId, programId, eventId: id, buyerId, mode, sourceNamespaceId,
             resourceType: 'order', externalResourceId: businessKey });
@@ -332,7 +382,7 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
       .leftJoin(rule, and(eq(rule.id, reward.ruleId), eq(rule.programId, reward.programId), eq(rule.projectId, reward.projectId)))
       .innerJoin(event, and(eq(event.id, reward.eventId), eq(event.projectId, reward.projectId)))
       .leftJoin(owner, and(eq(owner.projectId, reward.projectId), eq(owner.participantId, reward.participantId)))
-      .where(and(eq(reward.projectId, proof.projectId), eq(reward.programId, proof.programId), eq(reward.eventId, proof.id),
+      .where(and(eq(reward.projectId, proof.projectId), eq(reward.eventId, proof.id),
         eq(event.mode, 'classic'), eq(event.outcome, proof.outcome), eq(event.transport, proof.transport), eq(event.profile, proof.profile)))
       .limit(proof.credits.length + 1);
     check(rows.length === proof.credits.length);
@@ -346,20 +396,33 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
         if (row.owner) continue;
         check(credit.initial && row.managed === false && row.origin && row.origin !== 'unresolved' && row.unrestricted);
       } else check(proof.transport === 'web' ? typeof row.coupon === 'string' && row.coupon.trim() : row.coupon === null);
-      if (row.initial.status === 'approved' && !row.initial.disbursedAt) outstanding = true;
-      else check(row.initial.status === 'disbursed' && row.initial.disbursedAt);
+      // Exact evidence proves processing, not approval. An undelivered
+      // award can still be decided; either delivery marker is terminal.
+      const { status, disbursedAt } = row.initial;
+      if (!credit.initial) check(status === 'approved' && !disbursedAt || status === 'disbursed' && disbursedAt);
+      if (status !== 'disbursed' && !disbursedAt) outstanding = true;
     }
-    check(outstanding);
+    check(proof.purchase || outstanding);
   }
-  for (const custom of map.custom.values())
-    check(await tx.$count(p.eventDefinition, eq(p.eventDefinition.id, custom.id)) === 1);
+  const customIds = [...map.custom.keys()];
+  for (let i = 0; i < customIds.length; i += 256) {
+    const ids = customIds.slice(i, i + 256);
+    check(await tx.$count(p.eventDefinition, inArray(p.eventDefinition.id, ids)) === ids.length);
+  }
   const c = p.firstClaim;
   check(await tx.$count(c) === map.claims.length);
   const seen = new Set<string>();
-  for (const claim of map.claims) {
-    check(!seen.has(claim.eventId));
-    seen.add(claim.eventId);
-    check(await tx.$count(c, and(eq(c.projectId, claim.projectId), eq(c.buyerId, claim.buyerId), eq(c.eventId, claim.eventId))) === 1);
+  for (let i = 0; i < map.claims.length; i += 256) {
+    const claims = map.claims.slice(i, i + 256);
+    for (const { eventId } of claims) {
+      check(!seen.has(eventId));
+      seen.add(eventId);
+    }
+    const [matched] = await tx.execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM jsonb_to_recordset(${JSON.stringify(claims)}::jsonb)
+        AS e("projectId" text, "buyerId" text, "eventId" text)
+      JOIN ${c} ON ${c.projectId}=e."projectId" AND ${c.buyerId}=e."buyerId" AND ${c.eventId}=e."eventId"`);
+    check(matched?.n === claims.length);
   }
   for (const program of map.programs.values()) {
     const [current] = await tx.select().from(p.program).where(eq(p.program.id, program.id));
@@ -370,10 +433,9 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
       const terms = map.terms.get(termsId);
       check(terms && terms.programId === program.id);
       if (current.selfService) {
-        const [latest] = await tx.select({ id: p.terms.id }).from(p.terms).where(eq(p.terms.programId, program.id))
-          .orderBy(sql`${p.terms.createdAt} desc`, sql`${p.terms.id} desc`).limit(1);
-        check(latest?.id === termsId && terms.version === current.version && terms.mode === current.mode &&
-          await currentTermsId(tx, current) === termsId);
+        // currentTermsId checks the latest edition, including the publication
+        // pointer, immutable rules and sub-millisecond dates.
+        check(terms.version === current.version && terms.mode === current.mode && await currentTermsId(tx, current) === termsId);
       }
     }
     // Validate only the live approval. Never run old purchases through this policy.
@@ -388,9 +450,7 @@ export async function finalizeHistory(tx: Transaction, map: HistoryMapping) {
     const accepted = snapshot.acceptedAt;
     const days = review.economics.validityDays;
     check(isDeepStrictEqual(review.economics, { calculationVersion, firstPaidOnly, buyerDiscount, commission, currency: pricing.currency, validityDays: days }) &&
-      notAfter(review.approvedAt, accepted) && (!review.startDate || notAfter(review.startDate, accepted)) &&
-      (!review.endDate || notAfter(accepted, review.endDate)) && (days === null || typeof days === 'number' && Number.isSafeInteger(days) && days > 0 &&
-        review.startDate && notAfter(accepted, review.startDate, days)));
+      withinWindow(accepted, review, days));
     const code = p.code;
     check(await tx.$count(code, and(eq(code.projectId, projectId), eq(code.id, codeId), eq(code.programId, programId), eq(code.code, codeValue),
       eq(code.participantId, referrerParticipantId), sql`${code.createdAt} <= ${snapshot.acceptedAt}::timestamptz`)) === 1);

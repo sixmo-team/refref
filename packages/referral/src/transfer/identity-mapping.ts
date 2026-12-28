@@ -53,18 +53,24 @@ export const identityTables = [
 function keyScope(metadata: string | null, permissions: string | null) {
   if (metadata === null && permissions === null) return null;
   requireIdentity(metadata && permissions);
-  const { organizationId: orgId, referralScope } = JSON.parse(metadata);
-  const grants = JSON.parse(permissions);
-  requireIdentity(typeof orgId === 'string' && orgId.trim() && Array.isArray(grants[orgId]) &&
-    grants[orgId].length === 1 && grants[orgId][0] === 'full_access');
-  if (referralScope === undefined) {
+  const meta: unknown = JSON.parse(metadata);
+  const grants: unknown = JSON.parse(permissions);
+  requireIdentity(meta && typeof meta === 'object' && 'organizationId' in meta &&
+    grants && typeof grants === 'object' && !Array.isArray(grants));
+  const orgId = meta.organizationId;
+  requireIdentity(typeof orgId === 'string' && orgId.trim() && Object.hasOwn(grants, orgId));
+  const access: unknown = Reflect.get(grants, orgId);
+  requireIdentity(Array.isArray(access) && access.length === 1 && access[0] === 'full_access');
+  if (!('referralScope' in meta)) {
     requireIdentity(Object.keys(grants).length === 1);
     return { orgId, productId: null, programId: null };
   }
-  const { productId, programId } = referralScope;
+  const scope = meta.referralScope;
+  requireIdentity(scope && typeof scope === 'object' && 'productId' in scope && 'programId' in scope);
+  const { productId, programId } = scope;
   requireIdentity(typeof productId === 'string' && productId.trim() && typeof programId === 'string' && programId.trim() &&
-    Object.keys(grants).length === 2 && Array.isArray(grants.referrals) && grants.referrals.length === 2 &&
-    grants.referrals.includes('resolve') && grants.referrals.includes('purchase'));
+    Object.keys(grants).length === 2 && 'referrals' in grants && Array.isArray(grants.referrals) &&
+    grants.referrals.length === 2 && grants.referrals.includes('resolve') && grants.referrals.includes('purchase'));
   return { orgId, productId, programId };
 }
 
@@ -202,7 +208,7 @@ export function participantBinding(row: Row<'public.participant'>, proof: Entry<
     requireIdentity(verifiedBy && verifiedAt && (evidence?.trim() || (evidence === null && userId === verifiedBy && userId === externalId)));
     if (row.payoutRecipient !== null) {
       const recipient = row.payoutRecipient;
-      requireIdentity(typeof recipient === 'object' && recipient && 'providedBy' in recipient && recipient.providedBy === userId);
+      requireIdentity(typeof recipient === 'object' && 'providedBy' in recipient && recipient.providedBy === userId);
     }
     owner = { userId, verifiedBy, verifiedAt, evidence };
   }
@@ -243,9 +249,9 @@ export function requireOrderDomains(ids: VerifiedMapping, history: HistoryMappin
     requireIdentity(project);
     const referrerId = snapshot.attribution.referrerParticipantId;
     const referrer = ids.participants.get(referrerId);
-    // Checkout also checks the individual identity when the buyer is a group.
-    if (referrer && referrer.productId === projectId && referrer.origin !== 'archive-unused')
-      requireIdentity(referrer.externalId !== externalId);
+    // Late checkout still joins the code to its owner, even for buyer-only terms.
+    requireIdentity(referrer && referrer.productId === projectId && referrer.origin !== 'archive-unused' &&
+      referrer.ownerUserId && referrer.externalId !== externalId);
     const key = `${projectId}\0${externalId}`;
     if (project.ingress === 'partner') {
       // The project's fixed buyer kind also applies to buyers created on payment.

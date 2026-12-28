@@ -1,18 +1,15 @@
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { DBType } from '@refref/coredb';
 import type { Transaction } from '../service.js';
-import type { Evidence, Inventory, SourcePages, SourceRecord } from './preflight.js';
+import type { Evidence, Inventory, SourcePages, SourceRecord, Sql, Tx } from './preflight.js';
 import type { VerifiedMapping } from './identities.js';
-import type { HistoryMapping } from './history.js';
+import type { ClassicCredit, HistoryMapping } from './history.js';
 import { auditMoney, financeRows, financeTables, type FinanceMapping } from './finance.js';
 import { identityRows, identityTables, keyLifetime, requireOrderDomains, utcInstant } from './identity-mapping.js';
 import { historyRows, historyTables } from './history-mapping.js';
 
 const sourceTables = [...identityTables, ...historyTables, ...financeTables];
 
-type Sql = DBType['$client'];
-type Tx = Parameters<Parameters<Sql['begin']>[1]>[0];
 type Fields = Record<string, unknown>;
 type Counts = Record<string, Record<string, number>>;
 type Difference = { code: string; table: string; count: number };
@@ -102,9 +99,9 @@ export function compareRehearsals(first: Report, repeat: Report, restored: Repor
   return first.businessDigest;
 }
 
-// Bound memory on both sides: PG can spill the sort; only two opaque hashes
-// per row cross the cursor. The exact checkpoint also covers auth material,
-// generated IDs, volatile stamps and all private receipts, never completion
+// PG can spill the sort; only opaque hashes cross the cursor. The exact
+// checkpoint covers auth material, generated IDs, volatile stamps and all
+// private receipts, never completion
 // itself. The logical digest omits only generated fields, whose associations
 // are verified separately against merchant, environment and order keys.
 const logical: Record<string, string> = {
@@ -116,46 +113,51 @@ const logical: Record<string, string> = {
   'partner.resource_owner': `(to_jsonb(t)-'source_namespace_id')::text`,
   'refref_guard.transfer_receipt': `(to_jsonb(t)#-'{detail,sourceNamespaceId}')::text`,
 };
-async function captureTarget(query: (statement: string) => Promise<readonly Fields[]>) {
+async function captureTarget(query: (statement: string) => Promise<readonly Fields[]>,
+  audit?: { business: Hash; credentials: Hash }) {
   await query(`SET LOCAL TIME ZONE 'UTC'`);
   await query(`SET LOCAL DateStyle = 'ISO, YMD'`);
   const tables = await query(`SELECT n.nspname||'.'||c.relname AS name FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('public','partner') AND c.relkind IN ('r','p')
     UNION ALL SELECT 'refref_guard.transfer_receipt'`);
-  const exact = hash(), business = hash(), credentials = hash();
+  const exact = hash();
   for (const name of tables.map(t => t.name).sort()) {
     requireMatch(typeof name === 'string' && /^(public|partner|refref_guard)\.[a-z_]+$/.test(name));
     exact.update(name).update('\n');
-    business.update(name).update('\n');
+    audit?.business.update(name).update('\n');
     const table = name.split('.').map(part => `"${part}"`).join('.');
     const raw = `encode(sha256(convert_to(t::text,'UTF8')),'hex') COLLATE "C"`;
-    const stable = logical[name] ? `encode(sha256(convert_to(${logical[name]},'UTF8')),'hex') COLLATE "C"` : raw;
-    const secret = name === 'public.project_secret' ? `,encode(sha256(convert_to(t.client_secret,'UTF8')),'hex') AS secret` : '';
-    await query(`DECLARE transfer_rows NO SCROLL CURSOR FOR SELECT ${raw} AS exact,${stable} AS stable${secret}
-      FROM ONLY ${table} AS t ORDER BY 2,1`);
+    // Keep the checkpoint's stable-then-exact order even when sealing.
+    // Most tables have identical projections: hash, sort and fetch once.
+    const stable = logical[name] ? `,encode(sha256(convert_to(${logical[name]},'UTF8')),'hex') COLLATE "C" AS stable` : '';
+    const secret = audit && name === 'public.project_secret' ? `,encode(sha256(convert_to(t.client_secret,'UTF8')),'hex') AS secret` : '';
+    await query(`DECLARE transfer_rows NO SCROLL CURSOR FOR SELECT ${raw} AS exact${stable}${secret}
+      FROM ONLY ${table} AS t ORDER BY ${stable ? '2,1' : '1'}`);
     let page;
     do {
       page = await query('FETCH FORWARD 256 FROM transfer_rows');
       for (const row of page) {
         exact.update(String(row.exact));
-        business.update(String(row.stable));
-        if (secret) credentials.update(String(row.secret));
+        audit?.business.update(String(stable ? row.stable : row.exact));
+        if (secret) audit?.credentials.update(String(row.secret));
       }
     } while (page.length === 256);
     await query('CLOSE transfer_rows');
   }
-  return { targetDigest: exact.digest('hex'), businessDigest: business.digest('hex'), credentialDigest: credentials.digest('hex') };
+  return exact.digest('hex');
 }
 
 export async function targetDigest(tx: Transaction) {
   // Pure evidence tools run before supply admission, without Drizzle or
   // workspace packages. Load DB dependencies only inside the admitted paths.
   const { sql } = await import('drizzle-orm');
-  return (await captureTarget(statement => tx.execute(sql.raw(statement)))).targetDigest;
+  return captureTarget(statement => tx.execute(sql.raw(statement)));
 }
 
-export function readCheckpoint(tx: Tx) {
-  return captureTarget(statement => tx.unsafe(statement));
+export async function readCheckpoint(tx: Tx) {
+  const business = hash(), credentials = hash();
+  const targetDigest = await captureTarget(statement => tx.unsafe(statement), { business, credentials });
+  return { targetDigest, businessDigest: business.digest('hex'), credentialDigest: credentials.digest('hex') };
 }
 
 // The regular catalog digest deliberately excludes the operator schema.
@@ -234,6 +236,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   // loading. These modules resolve beside verify in the admitted dist tree.
   const { sourceClock } = await import('./source-time.js');
   const { checkReviews } = await import('./history.js');
+  const { frozenCommissionSchema } = await import('@refref/api-contracts/v1');
   const { identities: ids, history, finance, source, target, snapshot } = input;
   requireOrderDomains(ids, history);
   const utc = sourceClock(ids.timeBasis);
@@ -245,12 +248,12 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   const custom = new Map<string, string[]>();
   let purchaseDefinition: string | null = null;
   let received = 0, acknowledgements = 0, classicEvents = 0, actions = 0;
-  const unpaid = new Set<string>();
+  const reconciled = new Set<string>();
   const untracked = new Set<string>();
-  const classicCredits = new Map<string, { eventId: string; participantId: string; ruleId: string; type: string; initial?: unknown }>();
+  const classicCredits = new Map<string, { eventId: string; credit: ClassicCredit }>();
   for (const proof of history.classicProcessing.values()) for (const credit of proof.credits) {
     requireMatch(!classicCredits.has(credit.id));
-    classicCredits.set(credit.id, { ...credit, eventId: proof.id });
+    classicCredits.set(credit.id, { credit, eventId: proof.id });
   }
   function difference(code: string, table: string, count: number) {
     if (!count) return;
@@ -437,15 +440,18 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
             case 'public.program_terms': {
               const proof = history.terms.get(id);
               requireMatch(proof && proof.fingerprint === row.fingerprint && proof.projectId === row.projectId && proof.programId === row.programId);
-              const commission = JSON.parse(row.commission);
-              const rewardConfig = JSON.parse(row.rewardConfig);
+              const raw: unknown = JSON.parse(row.commission);
+              const parsed = frozenCommissionSchema.safeParse(raw);
+              requireMatch(parsed.success && isDeepStrictEqual(parsed.data, raw));
+              const commission = parsed.data;
+              const rewardConfig: unknown = JSON.parse(row.rewardConfig);
               const review = history.programs.get(row.programId)?.reviews.find(r => r.version === proof.version);
               if (review) requireMatch(review.startDate === row.startDate && review.endDate === row.endDate &&
                 isDeepStrictEqual(review.rewardConfig, rewardConfig) && isDeepStrictEqual(review.economics.commission, commission));
-              const historical = commission.rules.map((r: Fields) => ({ id: r.ruleId, type: 'cash', priority: r.priority, config: r.config }));
               add('partner.terms', { ...base, project_id: row.projectId, program_id: row.programId, body: row.body, version: proof.version,
                 mode: proof.mode, economics: review?.economics ?? { rewardConfig, commission },
-                source_edition: { fingerprint: row.fingerprint, rewardConfig, commission }, effective_rules: review?.effectiveRules ?? historical,
+                source_edition: { fingerprint: row.fingerprint, rewardConfig, commission },
+                effective_rules: review?.effectiveRules ?? commission.rules.map(r => ({ id: r.ruleId, type: 'cash', priority: r.priority, config: r.config })),
                 start_date: row.startDate, end_date: row.endDate, fingerprint: review?.digest ?? row.fingerprint, published_by: row.publishedBy });
               detail.fingerprint = row.fingerprint;
               break;
@@ -506,9 +512,11 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
                     const buyer = row.participantId && ids.participants.get(row.participantId);
                     const data = metadata.customData as Fields | undefined;
                     requireMatch(metadata.source === 'api' && typeof metadata.orderAmount === 'number' && metadata.orderAmount > 0 &&
-                      buyer && buyer.origin !== 'archive-unused' && buyer.productId === row.projectId &&
-                      data?.userId === buyer.externalId && typeof data.currency === 'string' && data.currency.trim());
+                      typeof data?.userId === 'string' && data.userId.trim() && typeof data.currency === 'string' && data.currency.trim());
+                    if (row.participantId === null) requireMatch(row.referralId === null && !classic.credits.length);
+                    else requireMatch(buyer && buyer.origin !== 'archive-unused' && buyer.productId === row.projectId && data.userId === buyer.externalId);
                   }
+                  reconciled.add(id);
                 }
                 classicEvents++;
                 detail.classicProcessing = classic.evidence;
@@ -554,15 +562,18 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
             if (classic) {
               // Check the original F credits independently of the restored
               // event snapshot. auditMoney compares the complete target rows.
-              const credit = classicCredits.get(row.id);
-              requireMatch(credit && credit.eventId === eventId && classic.programId === program.id && classic.projectId === program.projectId &&
+              const entry = classicCredits.get(row.id);
+              requireMatch(entry && entry.eventId === eventId);
+              const { credit } = entry;
+              requireMatch(classic.programId === program.id && classic.projectId === program.projectId &&
                 credit.participantId === row.values.participant_id && credit.ruleId === row.values.reward_rule_id &&
                 credit.type === row.values.reward_type && history.rules.get(credit.ruleId)?.programId === program.id);
+              const metadata: unknown = row.values.metadata == null ? null : JSON.parse(row.values.metadata);
               if (credit.initial) {
                 const [award] = financeRows([row], utc);
                 requireMatch(award?.table === 'public.reward' && isDeepStrictEqual(credit.initial, {
                   amountMinor: award.amountMinor?.toString() ?? null, currency: award.currency, status: award.initialStatus,
-                  disbursedAt: award.disbursedAt, metadata: award.metadata === null ? null : JSON.parse(award.metadata) }));
+                  disbursedAt: award.disbursedAt, metadata }));
               } else requireMatch(!classic.purchase);
               const party = ids.participants.get(credit.participantId);
               requireMatch(party && party.origin !== 'archive-unused' && party.productId === program.projectId);
@@ -572,12 +583,14 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
                 requireMatch(credit.initial && untracked.has(program.id) && rule.origin !== 'unresolved' &&
                   (conditions?.firstPaidOnly === undefined || conditions.firstPaidOnly === false));
               } else if (credit.type === 'discount') {
-                const coupon = row.values.metadata && JSON.parse(row.values.metadata)?.couponCode;
+                const coupon = metadata && typeof metadata === 'object' && 'couponCode' in metadata ? metadata.couponCode : null;
                 requireMatch(classic.transport === 'web' ? typeof coupon === 'string' && coupon.trim() : coupon == null);
               }
               if (credit.type === 'discount' || !party.ownerUserId) {
-                if (row.values.status === 'approved' && row.values.disbursed_at === null) unpaid.add(classic.id);
-                else requireMatch(row.values.status === 'disbursed' && row.values.disbursed_at != null);
+                const { status, disbursed_at } = row.values;
+                if (!credit.initial) requireMatch(status === 'approved' && disbursed_at === null ||
+                  status === 'disbursed' && disbursed_at != null);
+                if (status !== 'disbursed' && disbursed_at === null) reconciled.add(classic.id);
               }
               classicCredits.delete(row.id);
             }
@@ -598,7 +611,7 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
   }
   const [journal] = await tx`SELECT count(*)::text AS n FROM ONLY refref_guard.transfer_receipt`;
   requireMatch(journal!.n === String(received) && acknowledgements === history.acknowledgements.size &&
-    classicEvents === history.classicProcessing.size && unpaid.size === classicEvents && !classicCredits.size);
+    classicEvents === history.classicProcessing.size && reconciled.size === classicEvents && !classicCredits.size);
   for (const project of ids.projects.values()) {
     const project_id = project.id;
     add('partner.project_policy', { project_id, customer_kind: project.customerKind, ingress: project.ingress,
@@ -661,19 +674,15 @@ export async function auditProjection(tx: Tx, read: SourcePages, input: Projecti
 export async function verify(source: Sql, target: Sql, mapping: Mapping): Promise<Report> {
   // Admission is process-local: resolve the exact same preflight module as
   // the CLI, without importing a driver in standalone evidence checks.
-  const { extract, inspectTransactions, pages, rehearsalInputs } = await import('./preflight.js');
+  const { extract, inspectTransactions, pages, readOnly, rehearsalInputs } = await import('./preflight.js');
   const { matchAcknowledgements, matchProgramScopes, mappedBlockers, transferMode } = await import('./rehearsal-policy.js');
   const { evidence, inventory, snapshot, manifest, identities, history, finance } = mapping;
   matchAcknowledgements(history.acknowledgements, finance.acknowledgements);
   matchProgramScopes(identities, history.programs);
   const approved = rehearsalInputs(evidence);
   requireMatch(approved.snapshot === snapshot && approved.manifest === manifest && source !== target);
-  const mode = 'isolation level repeatable read read only';
-  return source.begin(mode, async src => target.begin(mode, async dst => {
+  return readOnly(source, src => readOnly(target, async dst => {
     for (const tx of [src, dst]) {
-      await tx`SET LOCAL search_path = pg_catalog`;
-      await tx`SET LOCAL row_security = off`;
-      await tx`SET LOCAL statement_timeout = '30s'`;
       await tx`SET LOCAL TIME ZONE 'UTC'`;
       await tx`SET LOCAL DateStyle = 'ISO, YMD'`;
     }
@@ -689,7 +698,8 @@ export async function verify(source: Sql, target: Sql, mapping: Mapping): Promis
       document.sourceCatalog === current.source.schema && document.timeBasis === current.timeBasis &&
       document.archiveRef === identities.archiveRef && document.cutoverAt === identities.cutoverAt);
     await assertJournal(dst);
-    const completed = await dst`SELECT singleton,snapshot,manifest,target_digest FROM ONLY refref_guard.transfer_completion LIMIT 2`;
+    const completed = await dst<{ singleton: boolean; snapshot: string; manifest: string; target_digest: string }[]>`
+      SELECT singleton,snapshot,manifest,target_digest FROM ONLY refref_guard.transfer_completion LIMIT 2`;
     requireMatch(completed.length === 1 && completed[0]!.singleton === true && completed[0]!.manifest === manifest);
     transferMode('verify', blockers, completed[0]!.snapshot, snapshot);
     const checkpoint = await readCheckpoint(dst);

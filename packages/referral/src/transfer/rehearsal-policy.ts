@@ -9,7 +9,7 @@ export function ensure(verified: unknown): asserts verified {
 // An ACK belongs to one purchase in both signed documents. A count match
 // alone could let the loader store the wrong evidence for a historical retry.
 export function matchAcknowledgements(history: ReadonlyMap<string, { evidence: string }>,
-  finance: ReadonlyMap<string, Record<string, unknown>>) {
+  finance: ReadonlyMap<string, { evidence: string }>) {
   ensure(history.size === finance.size);
   for (const [id, row] of history) ensure(finance.get(id)?.evidence === row.evidence);
 }

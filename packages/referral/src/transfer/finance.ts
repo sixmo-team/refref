@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { DBType, settlementSchema } from '@refref/coredb';
+import type { settlementSchema } from '@refref/coredb';
 import type { Transaction } from '../service.js';
 import type { Counts, IdentityBatch } from './identities.js';
 import { utcInstant } from './identity-mapping.js';
-import type { SourceRecord } from './preflight.js';
+import type { SourceRecord, Tx } from './preflight.js';
 
 export const financeTables = ['public.reward', 'public.payout'] as const;
-type Tx = Parameters<Parameters<DBType['$client']['begin']>[1]>[0];
 type Fields = Record<string, unknown>;
 type Payout = typeof settlementSchema.payout.$inferSelect;
 type Status = Payout['status'];
@@ -17,7 +16,8 @@ type RewardRow = Common & { table: 'public.reward'; programId: string; eventId: 
   type: string; initialStatus: string; amountMinor: bigint | null; currency: string | null; metadata: string | null; disbursedAt: string | null };
 type PayoutRow = Common & Omit<Payout, 'createdAt' | 'updatedAt' | 'completedAt' | 'importEvidence' |
   'paymentAndNoRefundVerified' | 'transferNotExecutedVerified'> & { table: 'public.payout'; completedAt: string | null; audit: Action[] };
-type Proofs = ReadonlyMap<string, Fields>;
+type Proof = Fields & { id: string; evidence: string };
+type Proofs = ReadonlyMap<string, Proof>;
 export type FinanceMapping = {
   sourceCatalog: string; checkpoint: string; archiveRef: string; timeBasis: string; cutoverAt: string;
   manual: Proofs; payouts: Proofs; acknowledgements: Proofs;
@@ -38,16 +38,32 @@ function shape(value: unknown, fields: string): asserts value is Fields {
   check(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length &&
     keys.every(k => Object.hasOwn(value, k)));
 }
+function proof(value: unknown, fields: string): asserts value is Proof {
+  shape(value, `id evidence ${fields}`);
+  text(value.id);
+  text(value.evidence);
+}
 function proofs(rows: unknown, fields: string): Proofs {
   check(Array.isArray(rows));
-  const index = new Map<string, Fields>();
+  const index = new Map<string, Proof>();
   for (const row of rows) {
-    shape(row, `id evidence ${fields}`);
-    const id = text(row.id);
-    check(!index.has(id) && text(row.evidence));
-    index.set(id, row);
+    proof(row, fields);
+    check(!index.has(row.id));
+    index.set(row.id, row);
   }
   return index;
+}
+
+// The standalone evidence reader runs without application modules. Narrow
+// the F vocabulary to the native payout type on both input paths.
+function checkCurrency(value: unknown): asserts value is Payout['currency'] {
+  check(value === 'USD' || value === 'EUR' || value === 'GBP' || value === 'RUB');
+}
+function checkExecution(status: unknown, assignedTo: unknown, namespace: unknown, reference: unknown): asserts status is Status {
+  check(status === 'requested' || status === 'processing' || status === 'completed' || status === 'rejected');
+  if (assignedTo === null) check((status === 'requested' || status === 'rejected') && namespace === null);
+  else check(status !== 'requested' && text(assignedTo) && text(namespace).trim() === namespace);
+  check(status === 'completed' ? text(reference) : reference === null);
 }
 
 function payoutMinor(value: unknown) {
@@ -73,16 +89,15 @@ export function parseFinanceMapping(bytes: Buffer, approvedSha256: string): Fina
   for (const row of manual.values()) {
     check(text(row.projectId) && text(row.participantId) && text(row.programId));
     check(row.amountMinor === null || /^(0|-?[1-9]\d{0,9})$/.test(text(row.amountMinor)));
-    check(row.currency === null ? row.amountMinor === null : ['USD', 'EUR', 'GBP', 'RUB'].includes(text(row.currency)));
+    if (row.currency === null) check(row.amountMinor === null);
+    else checkCurrency(row.currency);
   }
   const payouts = proofs(doc.payouts, `${account} status assignedTo executionNamespace externalReference outcome`);
   for (const row of payouts.values()) {
-    check(text(row.projectId) && text(row.participantId) && ['USD', 'EUR', 'GBP', 'RUB'].includes(text(row.currency)));
+    check(text(row.projectId) && text(row.participantId));
+    checkCurrency(row.currency);
     payoutMinor(row.amountMinor);
-    check(['requested', 'processing', 'completed', 'rejected'].includes(text(row.status)));
-    if (row.assignedTo === null) check((row.status === 'requested' || row.status === 'rejected') && row.executionNamespace === null);
-    else check(row.status !== 'requested' && text(row.assignedTo) && text(row.executionNamespace).trim() === row.executionNamespace);
-    check(row.status === 'completed' ? text(row.externalReference) : row.externalReference === null);
+    checkExecution(row.status, row.assignedTo, row.executionNamespace, row.externalReference);
     check(row.outcome === (row.status === 'completed' ? 'paid-no-refund' : 'unexecuted'));
   }
   return { sourceCatalog, checkpoint, cutoverAt, archiveRef: text(doc.archiveRef), timeBasis: text(doc.timeBasis),
@@ -102,8 +117,8 @@ function payoutRow(values: SourceRecord['values'], base: Common, completedAt: st
   const assignedTo = optional('assigned_to'), executionNamespace = optional('execution_namespace');
   const executionMethod = optional('execution_method'), provider = optional('provider');
   const confirmedBy = optional('confirmed_by'), confirmationKey = optional('confirmation_key'), externalReference = optional('external_reference');
-  check(status === 'requested' || status === 'processing' || status === 'completed' || status === 'rejected');
-  check(currency === 'USD' || currency === 'RUB' || currency === 'EUR' || currency === 'GBP');
+  checkExecution(status, assignedTo, executionNamespace, externalReference);
+  checkCurrency(currency);
   const amountMinor = payoutMinor(values.amount_minor);
   const requestedBy = text(values.requested_by);
   const snapshot: unknown = JSON.parse(text(values.recipient));
@@ -111,21 +126,20 @@ function payoutRow(values: SourceRecord['values'], base: Common, completedAt: st
   const recipient = { name: text(snapshot.name), details: text(snapshot.details), providedBy: text(snapshot.providedBy), providedAt: text(snapshot.providedAt) };
   check(recipient.providedBy === requestedBy);
   const assigned = assignedTo !== null;
-  if (assigned) {
-    check(status !== 'requested' && executionMethod === 'manual' && provider === 'manual' &&
-      executionNamespace && executionNamespace === executionNamespace.trim());
-  } else check((status === 'requested' || status === 'rejected') && executionMethod === null && provider === null && executionNamespace === null);
+  check(assigned ? executionMethod === 'manual' && provider === 'manual' : executionMethod === null && provider === null);
+  const created = utcInstant(base.createdAt);
+  const completed = completedAt === null ? null : utcInstant(completedAt);
   if (status === 'completed') {
-    check(confirmedBy === assignedTo && externalReference && confirmationKey && completedAt &&
-      utcInstant(completedAt) >= utcInstant(base.createdAt) && utcInstant(completedAt) <= utcInstant(base.updatedAt));
-  } else check(confirmedBy === null && externalReference === null && confirmationKey === null && completedAt === null);
+    check(confirmedBy === assignedTo && confirmationKey && completed !== null &&
+      completed >= created && completed <= utcInstant(base.updatedAt));
+  } else check(confirmedBy === null && confirmationKey === null && completed === null);
 
   const entries: unknown = JSON.parse(text(values.audit));
   const steps: Status[] = ['requested'];
   if (assigned) steps.push('processing');
   if (status === 'completed' || status === 'rejected') steps.push(status);
   check(Array.isArray(entries) && entries.length === steps.length);
-  let previous = utcInstant(base.createdAt);
+  let previous = created;
   const audit = steps.map((step, i): Action => {
     const action: unknown = entries[i];
     shape(action, step === 'rejected' ? 'status actorId at reason' : 'status actorId at');
@@ -133,7 +147,7 @@ function payoutRow(values: SourceRecord['values'], base: Common, completedAt: st
     check(action.status === step && instant >= previous);
     if (step === 'requested') check(actorId === requestedBy && utcInstant(recipient.providedAt) <= instant);
     else if (assigned) check(actorId === assignedTo);
-    if (step === 'completed') check(completedAt && utcInstant(completedAt) <= instant);
+    if (step === 'completed') check(completed !== null && completed <= instant);
     previous = instant;
     return step === 'rejected' ? { status: step, actorId, at, reason: text(action.reason) } : { status: step, actorId, at };
   });
@@ -158,7 +172,8 @@ export function financeRows(records: readonly SourceRecord[], utc: (record: Sour
     const amountMinor = rewardMinor(field('amount'));
     check(['pending_disbursal', 'approved', 'rejected', 'disbursed'].includes(initialStatus));
     check(type !== 'cash' || amountMinor !== null);
-    check(currency === null ? amountMinor === null : ['USD', 'EUR', 'GBP', 'RUB'].includes(currency));
+    if (currency === null) check(amountMinor === null);
+    else checkCurrency(currency);
     return { ...base, table, programId: text(v.program_id), eventId: field('event_id'), ruleId: field('reward_rule_id'),
       type, currency, initialStatus, amountMinor, metadata: field('metadata'), disbursedAt: date('disbursed_at') };
   });
@@ -214,10 +229,10 @@ export async function importFinance(tx: Transaction, batch: FinanceBatch): Promi
         completedAt: row.completedAt === null ? null : instant(row.completedAt),
         paymentAndNoRefundVerified: status === 'completed' ? true : null,
         transferNotExecutedVerified: status === 'rejected' ? true : null });
-      for (const [i, evidence] of audit.entries()) await tx.insert(s.payoutAction).values({
+      await tx.insert(s.payoutAction).values(audit.map((evidence, i) => ({
         projectId, participantId, payoutId: id, currency: row.currency, sequence: i + 1, evidence,
         actorId: evidence.actorId, status: evidence.status, createdAt: instant(evidence.at),
-      });
+      })));
     }
     await batch.record(tx, { sourceTable: table, sourceId: id, disposition: 'imported', detail });
     counts[table] = (counts[table] ?? 0) + 1;
@@ -366,11 +381,14 @@ async function auditOrders(src: Tx, dst: Tx, finance: FinanceMapping) {
   // As for importFinance, do not load application modules for standalone admission checks.
   const { purchaseEventMetadataV2Schema, minorPurchaseResponseSchema, frozenCommissionMinor } = await import('@refref/api-contracts/v1');
   let replies = 0;
+  // A frozen retry also checks the generated award metadata. Compare the
+  // replayable F credits to the entire target ledger, not just the ACK totals.
   await compare(src`SELECT e.id,e.product_id AS project,e.program_id,e.participant_id,e.business_key AS order_id,e.referral_id,
       r.refcode_id AS code,r.referrer_id,r.external_id,e.metadata,
       coalesce((SELECT jsonb_agg(jsonb_build_array(w.id,w.reward_rule_id,w.participant_id,w.reward_type,w.currency,trim_scale(w.amount*100)::text)
-        ORDER BY w.id COLLATE "C") FROM (SELECT * FROM public.reward WHERE event_id=e.id LIMIT 33) w),'[]') AS rewards
-    FROM public.event e LEFT JOIN public.referral r ON r.id=e.referral_id
+        ORDER BY w.id COLLATE "C") FROM (SELECT * FROM public.reward WHERE event_id=e.id LIMIT 33) w
+        WHERE w.metadata=jsonb_build_object('schemaVersion',1,'notes','Generated from '||d.name||' event')),'[]') AS rewards
+    FROM public.event e JOIN public.event_definition d ON d.id=e.event_definition_id LEFT JOIN public.referral r ON r.id=e.referral_id
     WHERE e.metadata->>'schemaVersion'='2' ORDER BY e.id COLLATE "C"`.cursor(256),
   dst`SELECT e.id,e.project_id AS project,e.program_id,b.buyer_id AS participant_id,b.external_resource_id AS order_id,e.referral_id,
       e.code_id AS code,r.referrer_id,r.external_id,e.metadata,

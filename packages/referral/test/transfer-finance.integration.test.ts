@@ -153,6 +153,11 @@ it('cashAtCutover: signed manual history, frozen multi-rule ACK, debt and active
     await expect(audit(changed)).rejects.toThrow();
   }
   await expect(audit(mapping({ ...document, acknowledgements: [] }))).rejects.toThrow('Unresolved transfer finance');
+  // The totals and observed ACK still match, but a replay would reject
+  // the retained credits against the renamed definition.
+  await src`UPDATE public.event_definition SET name='Renamed' WHERE id='paid'`;
+  await expect(audit()).rejects.toThrow('Unresolved transfer finance');
+  await src`UPDATE public.event_definition SET name='Sale' WHERE id='paid'`;
   await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(recipient)}::text::jsonb WHERE id='owner'`;
   await expect(audit()).rejects.toThrow('Unresolved transfer finance');
   await src`UPDATE public.participant SET payout_recipient=${JSON.stringify(current)}::text::jsonb WHERE id='owner'`;
