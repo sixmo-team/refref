@@ -47,15 +47,18 @@ export function startSession(request: NextRequest, user: User, status: 200 | 201
   return response;
 }
 
+// An old tab may still be open when another tab replaces the cookie. This
+// header can only narrow access; the cookie always determines the account.
+export function sessionChanged(request: NextRequest, userId: string | undefined) {
+  const expected = request.headers.get("X-Acme-User");
+  if (expected !== null && expected !== userId)
+    return NextResponse.json({ error: "Session changed" }, { status: 409 });
+}
+
 export function sessionUser(request: NextRequest) {
   const session = getSession(request.cookies.get("session")?.value ?? "");
   const user = session && getUserById(session.userId);
   if (!user)
     return NextResponse.json({ error: "Sign in first" }, { status: 401 });
-  // An old tab may still be open when another tab replaces the cookie. This
-  // header can only narrow access; the cookie always determines the account.
-  const expected = request.headers.get("X-Acme-User");
-  if (expected !== null && expected !== user.id)
-    return NextResponse.json({ error: "Session changed" }, { status: 409 });
-  return registrationError(user) ?? user;
+  return sessionChanged(request, user.id) ?? registrationError(user) ?? user;
 }

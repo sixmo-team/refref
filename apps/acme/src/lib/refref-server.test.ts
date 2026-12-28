@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeJwt } from "jose";
 import {
   clearIntegrationState,
@@ -283,7 +283,11 @@ describe("ACME trusted backend integration", () => {
 
   it("never completes signup on a mismatched participant or a missing event receipt", async () => {
     const original = fetch;
-    for (const receipt of [{ eventId: "event", participantId: "other" }, { participantId: "participant" }]) {
+    for (const receipt of [
+      { eventId: "event", participantId: "other" },
+      { participantId: "participant" },
+      { eventId: " ", participantId: "participant" },
+    ]) {
       vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
         url.endsWith("/track/events")
           ? Promise.resolve(Response.json({ success: true, ...receipt }))
@@ -366,7 +370,8 @@ describe("ACME trusted backend integration", () => {
     }
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       expect(new URL(url).pathname).toBe("/v1/rewards/reward/revocation");
-      expect(JSON.parse(String(init.body))).toEqual({ projectId: "project" });
+      assert(typeof init.body === "string");
+      expect(JSON.parse(init.body)).toEqual({ projectId: "project" });
       return Response.json(receipt);
     });
     await expect(revokeRefRefReward("reward")).resolves.toBeUndefined();

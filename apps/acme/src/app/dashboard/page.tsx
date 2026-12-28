@@ -28,15 +28,29 @@ async function initRefRefWidget({ user, signal }: StoreSession) {
 export default function DashboardPage() {
   const [session, setSession] = useState<StoreSession | null>(null);
   const [error, setError] = useState("");
+  const [loggingOut, setLoggingOut] = useState(false);
   useEffect(() => loadSession(setSession), []);
 
   const handleLogout = async () => {
+    if (!session || loggingOut) return;
+    setLoggingOut(true);
+    setError("");
     try {
-      const response = await fetch("/api/logout", { method: "POST" });
+      session.signal.throwIfAborted();
+      const response = await fetch("/api/logout", {
+        method: "POST",
+        headers: { "X-Acme-User": session.user.id },
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (session.signal.aborted) return;
+      if (response.status === 409) return window.location.reload();
       if (!response.ok) throw new Error("Logout not confirmed");
       setSession(null);
       window.location.replace("/login");
     } catch {
+      if (session.signal.aborted) return;
+      setLoggingOut(false);
       setError("Logout not confirmed. Please try again.");
     }
   };
@@ -64,6 +78,7 @@ export default function DashboardPage() {
         <h1>ACME Dashboard</h1>
         <button
           onClick={() => void handleLogout()}
+          disabled={loggingOut}
           data-testid="acme-logout-button"
           style={{
             padding: "8px 16px",

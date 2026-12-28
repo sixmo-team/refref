@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { clearAllData, createSession, getUserByEmail } from "@/lib/state";
 import { clearIntegrationState } from "@/lib/refref-server";
 import { POST as login } from "../login/route";
@@ -20,6 +21,7 @@ function request(path: string, body?: unknown, cookie = "", headers = {}) {
   });
 }
 
+const factSchema = z.record(z.string(), z.unknown());
 const facts: Record<string, unknown>[] = [];
 let unavailable: string | undefined;
 
@@ -33,7 +35,8 @@ beforeEach(() => {
   facts.length = 0;
   unavailable = undefined;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-    facts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+    assert(typeof init.body === "string");
+    facts.push(factSchema.parse(JSON.parse(init.body)));
     const path = new URL(url).pathname;
     if (path === unavailable) throw new Error("private upstream failure");
     const result = {
@@ -199,6 +202,8 @@ it("refuses an old tab and acknowledges only a complete purchase with its origin
   const cookie = `session=${response.cookies.get("session")!.value}`;
   const stale = { "X-Acme-User": "previous" };
   await expectDenied(await token(request("refref/token", undefined, cookie, stale)), 409);
+  await expectDenied(await logout(request("logout", {}, cookie, stale)), 409);
+  expect(me(request("me", undefined, cookie)).status).toBe(200);
   await expectDenied(await purchase(request("purchase", order, cookie, stale)), 409);
   expect(facts.some((fact) => fact.kind === "subscription.started")).toBe(false);
   unavailable = "/v1/evidence/paid-history";
@@ -210,4 +215,22 @@ it("refuses an old tab and acknowledges only a complete purchase with its origin
   const before = facts.length;
   await expectDenied(await purchase(request("purchase", { ...order, planId: "basic" }, cookie)), 409);
   expect(facts).toHaveLength(before);
+});
+
+it("replays one invoice when a lost acknowledgement is retried with another UUID spelling", async () => {
+  const response = await signup(request("signup", form));
+  const cookie = `session=${response.cookies.get("session")!.value}`;
+  const requestId = "abcdef00-0000-4000-8000-000000000001";
+  const send = (id: string, planId = "pro") =>
+    purchase(request("purchase", { requestId: id, planId }, cookie));
+  unavailable = "/v1/evidence/paid-history";
+  await expectDenied(await send(requestId), 503);
+  unavailable = undefined;
+  const retry = await send(requestId.toUpperCase());
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toMatchObject({ invoiceId: `acme-invoice:${requestId}` });
+  const proofs = facts.filter((fact) => fact.coverage);
+  expect(proofs).toHaveLength(2);
+  expect(proofs[1]).toEqual(proofs[0]);
+  await expectDenied(await send(requestId.toUpperCase(), "basic"), 409);
 });

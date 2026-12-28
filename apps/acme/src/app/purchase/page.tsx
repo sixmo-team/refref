@@ -26,11 +26,12 @@ export default function PurchasePage() {
     setError("");
     setSelectedProduct(product.id);
     try {
-      await purchasePlan(session.user.id, product.id);
+      await purchasePlan(session.user.id, product.id, session.signal);
       if (session.signal.aborted) return;
       alert(`Successfully purchased ${product.name}!`);
       window.location.replace("/dashboard");
     } catch {
+      if (session.signal.aborted) return;
       busy.current = false;
       setError(`Purchase not confirmed. Select ${product.name} again to retry.`);
     }

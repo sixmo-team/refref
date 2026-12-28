@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { captureSettled, captureSignup, loadSession, purchasePlan } from "./refref-browser";
 import { refrefConfig } from "./refref-config";
+import { paymentInputSchema } from "./refref-server";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -30,6 +31,24 @@ it("loads attribution only for an accepted handoff and still allows signup on a 
     dataset: { apiUrl: "http://localhost:3001", mobile: "off", cookieDomain: "" },
   });
   expect(script.remove).toHaveBeenCalledOnce();
+});
+
+it("exchanges an opted-in handoff on browsers without Promise.withResolvers", async () => {
+  vi.stubGlobal("Promise", Object.defineProperty(class extends Promise<unknown> {}, "withResolvers", { value: undefined }));
+  const location = new URL("http://localhost:3003/signup?refref_handoff=valid");
+  const page = { location, RefRefAttribution: undefined as { capture(): Promise<void> } | undefined };
+  vi.stubGlobal("window", page);
+  const script = { dataset: {}, onload: () => {}, remove: vi.fn() };
+  vi.stubGlobal("document", {
+    cookie: "", createElement: () => script,
+    head: { append() {
+      page.RefRefAttribution = { capture: async () => { location.search = ""; } };
+      script.onload();
+    } },
+  });
+  expect(await captureSignup(true)).toBe(true);
+  expect(location.search).toBe("");
+  await captureSignup(false);
 });
 
 it("shares an accepted handoff and cancels its exchange on the original script-loading deadline", async () => {
@@ -98,11 +117,18 @@ it("invalidates an outstanding grant before refusal or a different handoff can f
 
 it("keeps a completed grant for retries and withdraws it without clearing a replacement handle", async () => {
   const location = new URL("http://localhost:3003/signup?refref_handoff=first");
-  const capture = vi.fn(async (_signal: AbortSignal) => { location.search = ""; });
+  const stale = Promise.withResolvers<void>();
+  const capture = vi.fn<(signal: AbortSignal) => Promise<void>>()
+    .mockReturnValueOnce(stale.promise)
+    .mockImplementation(async () => { location.search = ""; });
   vi.stubGlobal("window", { location, RefRefAttribution: { capture } });
   vi.stubGlobal("document", { cookie: "" });
+  const first = captureSignup(true);
+  location.search = "?refref_handoff=next";
   expect(await captureSignup(true)).toBe(true);
-  const grant = capture.mock.calls[0]![0];
+  const grant = capture.mock.calls[1]![0];
+  stale.resolve();
+  expect(await first).toBe(false);
   expect(await captureSignup(true)).toBe(true);
   expect(grant.aborted).toBe(false);
 
@@ -192,7 +218,7 @@ it("retires the old document and its Widget token requests on Back", async () =>
   vi.stubGlobal("window", page);
   vi.stubGlobal("document", { body });
   vi.stubGlobal("fetch", async () =>
-    Response.json({ user: { id: "buyer" }, storageBonusMb: 0 }),
+    Response.json({ user: { id: "buyer", name: "Buyer", email: "buyer@example.test" }, storageBonusMb: 0 }),
   );
   const ready = Promise.withResolvers<AbortSignal>();
   const cleanup = loadSession(({ signal }) => ready.resolve(signal));
@@ -212,13 +238,16 @@ it("reuses the invoice request until confirmed, including a lost or malformed re
     setItem: (key: string, value: string) => stored.set(key, value),
     removeItem: (key: string) => stored.delete(key),
   });
+  const { signal } = new AbortController();
   const sent: { planId: string; requestId: string }[] = [];
   vi.stubGlobal("fetch", async (_url: string, options: RequestInit) => {
-    const body = JSON.parse(String(options.body)) as (typeof sent)[number];
+    assert(typeof options.body === "string");
+    const body = paymentInputSchema.parse(JSON.parse(options.body));
     sent.push(body);
     if (sent.length === 1) throw new Error("offline");
     if (sent.length === 2) return new Response(null, { status: 503 });
     if (sent.length === 3) return Response.json({ success: true });
+    if (sent.length === 4) return Response.json(null);
     return Response.json({
       success: true,
       invoiceId: `acme-invoice:${body.requestId}`,
@@ -228,14 +257,16 @@ it("reuses the invoice request until confirmed, including a lost or malformed re
     });
   });
   for (let i = 0; i < 3; i++)
-    await expect(purchasePlan("first", "pro")).rejects.toThrow();
-  await purchasePlan("second", "pro");
-  await purchasePlan("first", "pro");
-  await purchasePlan("first", "pro");
-  expect(sent[0]).toEqual({ planId: "pro", requestId: expect.any(String) });
+    await expect(purchasePlan("first", "pro", signal)).rejects.toThrow();
+  await expect(purchasePlan("first", "pro", signal)).rejects.toThrow("Invalid purchase receipt");
+  await purchasePlan("second", "pro", signal);
+  await purchasePlan("first", "pro", signal);
+  await purchasePlan("first", "pro", signal);
+  expect(sent[0]?.planId).toBe("pro");
   expect(sent[1]).toEqual(sent[0]);
   expect(sent[2]).toEqual(sent[0]);
-  expect(sent[3]?.requestId).not.toBe(sent[0]?.requestId);
-  expect(sent[4]).toEqual(sent[0]);
-  expect(sent[5]?.requestId).not.toBe(sent[0]?.requestId);
+  expect(sent[3]).toEqual(sent[0]);
+  expect(sent[4]?.requestId).not.toBe(sent[0]?.requestId);
+  expect(sent[5]).toEqual(sent[0]);
+  expect(sent[6]?.requestId).not.toBe(sent[0]?.requestId);
 });

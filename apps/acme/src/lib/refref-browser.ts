@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { refrefConfig } from "./refref-config";
 
 type LandingWindow = Window & { RefRefAttribution?: { capture(signal: AbortSignal): Promise<void> } };
@@ -46,10 +47,11 @@ export async function captureSignup(consent: boolean) {
   script.dataset.mobile = "off";
   script.dataset.cookieDomain = "";
   script.referrerPolicy = "no-referrer";
-  const loaded = Promise.withResolvers<void>();
-  script.onload = () => loaded.resolve();
-  script.onerror = () => loaded.reject(new Error("Capture unavailable"));
-  const result = captureSettled(3000, loaded.promise);
+  const loaded = new Promise<void>((resolve, reject) => {
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("Capture unavailable"));
+  });
+  const result = captureSettled(3000, loaded);
   try {
     document.head.append(script);
     return await result;
@@ -65,35 +67,36 @@ export function captureSettled(timeoutMs = 3000, loaded?: Promise<void>): Promis
   if (pending) return pending;
   const controller = new AbortController();
   const { signal } = controller;
-  const cancelled = Promise.withResolvers<boolean>();
-  const cancel = () => cancelled.resolve(false);
-  signal.addEventListener("abort", cancel);
+  const cancelled = new Promise<boolean>((resolve) => {
+    signal.onabort = () => resolve(false);
+  });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   async function exchange() {
     if (loaded) await loaded;
     if (signal.aborted || handoff() !== token) return false;
     await (window as LandingWindow).RefRefAttribution?.capture(signal);
     // A retryable failure leaves the handoff in the URL.
-    if (signal.aborted || handoff() !== null) return false;
+    signal.throwIfAborted();
+    if (handoff() !== null) return false;
     if (token !== null) granted = controller;
     return true;
   }
-  const result = Promise.race([exchange(), cancelled.promise])
+  const result = Promise.race([exchange(), cancelled])
     .catch(() => false)
     .finally(() => {
       clearTimeout(timer);
-      signal.removeEventListener("abort", cancel);
+      signal.onabort = null;
       if (active?.controller === controller) active = undefined;
     });
   active = { token, controller, result };
   return result;
 }
 
-export type StoreSession = {
-  user: { id: string; email: string; name: string };
-  storageBonusMb: number;
-  signal: AbortSignal;
-};
+const sessionSchema = z.object({
+  user: z.object({ id: z.string().min(1), email: z.string(), name: z.string() }),
+  storageBonusMb: z.number(),
+});
+export type StoreSession = z.infer<typeof sessionSchema> & { signal: AbortSignal };
 
 /** Never revive a cached document with its old user, Widget or token queue. */
 export function loadSession(onReady: (session: StoreSession) => void) {
@@ -115,7 +118,7 @@ export function loadSession(onReady: (session: StoreSession) => void) {
           window.location.replace(response.status === 409 ? "/signup" : "/login");
         return;
       }
-      const data = (await response.json()) as Omit<StoreSession, "signal">;
+      const data = sessionSchema.parse(await response.json());
       if (!signal.aborted) onReady({ ...data, signal });
     })
     .catch(() => {
@@ -128,8 +131,15 @@ export function loadSession(onReady: (session: StoreSession) => void) {
   };
 }
 
+const receiptSchema = z.object({
+  success: z.literal(true),
+  invoiceId: z.string(),
+  eventId: z.string().trim().min(1),
+});
+
 /** The same tab can retry a lost response, including after a reload. */
-export async function purchasePlan(userId: string, planId: string) {
+export async function purchasePlan(userId: string, planId: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   const key = `acme:purchase:${userId}:${planId}`;
   const requestId = sessionStorage.getItem(key) ?? crypto.randomUUID();
   sessionStorage.setItem(key, requestId);
@@ -140,22 +150,16 @@ export async function purchasePlan(userId: string, planId: string) {
     redirect: "error",
     signal: AbortSignal.timeout(35_000),
   });
+  signal.throwIfAborted();
   if (!response.ok) {
     if (response.status === 401) window.location.replace("/login");
     if (response.status === 409) window.location.reload();
     throw new Error("Purchase not confirmed");
   }
-  const receipt = (await response.json()) as {
-    success: boolean;
-    invoiceId: string;
-    eventId: string;
-  };
-  if (
-    receipt.success !== true ||
-    receipt.invoiceId !== `acme-invoice:${requestId}` ||
-    typeof receipt.eventId !== "string" ||
-    !receipt.eventId
-  )
+  const receipt = receiptSchema.safeParse(await response.json());
+  if (!receipt.success || receipt.data.invoiceId !== `acme-invoice:${requestId}`)
     throw new Error("Invalid purchase receipt");
+  // A retired page cannot show confirmation. Keep its invoice for the next visit.
+  signal.throwIfAborted();
   sessionStorage.removeItem(key);
 }

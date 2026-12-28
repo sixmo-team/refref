@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { SignJWT } from "jose";
+import { referralIdentifierSchema as idSchema } from "@refref/types";
 import {
   trackResponseSchema,
   v1ErrorSchema,
@@ -17,7 +18,6 @@ import {
 import { demoOrigin } from "./refref-config";
 import type { User } from "./state";
 
-const idSchema = z.string().min(1);
 const successSchema = z.object({ success: z.literal(true) });
 const programSchema = successSchema.extend({
   programId: idSchema,
@@ -234,7 +234,8 @@ async function recordPayment(
 
   // Invoice IDs are project-wide. Reserve the owner and plan before sending
   // a subscription fact: its response can be lost, too.
-  const key = `${config.projectId}:${input.requestId}`;
+  const requestId = input.requestId.toLowerCase(); // UUID hex is case-insensitive.
+  const key = `${config.projectId}:${requestId}`;
   let order = state.orders.get(key);
   if (!order) {
     order = { userId: user.id, planId: input.planId };
@@ -273,7 +274,7 @@ async function recordPayment(
         throw new Error("Unexpected subscription participant.");
       subscription.accepted = true;
     }
-    const id = `acme-invoice:${input.requestId}`;
+    const id = `acme-invoice:${requestId}`;
     const previous = state.latest.get(user.id)?.history.coverage;
     // Proofs include both endpoints. Two invoices in one millisecond would
     // contradict the first proof. Never move the clock into the future.
