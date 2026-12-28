@@ -1,9 +1,9 @@
-import { useEffect, type ComponentType, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import { ForgotPassword } from "@refref/ui/components/auth/forgot-password";
 import { ResetLinkSent } from "@refref/ui/components/auth/reset-link-sent";
 import { ResetPassword } from "@refref/ui/components/auth/reset-password";
-import { SignIn, type SignInProps } from "@refref/ui/components/auth/sign-in";
+import { SignIn } from "@refref/ui/components/auth/sign-in";
 import { SignUp } from "@refref/ui/components/auth/sign-up";
 import {
   Card,
@@ -24,54 +24,32 @@ function Logo() {
   return <img src="/logo.svg" alt="RefRef" className="mx-auto mb-4 h-10" />;
 }
 
-type AuthCardView =
-  | "SIGN_IN"
-  | "SIGN_UP"
-  | "FORGOT_PASSWORD"
-  | "RESET_LINK_SENT"
-  | "RESET_PASSWORD";
-
-/** The Better Auth UI views that the auth app shows. */
-const views: Record<
-  AuthCardView,
-  ComponentType<{
-    className?: string;
-    cardHeader?: ReactNode;
-    defaultEmail?: string;
-    allowSignUp?: boolean;
-    renderMagicLink?: SignInProps["renderMagicLink"];
-    resetRedirect?: string;
-  }>
-> = {
-  SIGN_IN: SignIn,
-  SIGN_UP: SignUp,
-  FORGOT_PASSWORD: ForgotPassword,
-  RESET_LINK_SENT: ResetLinkSent,
-  RESET_PASSWORD: ResetPassword,
-};
-
-/** The heading of each view. */
-type Heading = { title: string; description?: string };
-
-const viewHeadings: Record<AuthCardView, Heading> = {
+/** Each Better Auth UI view and the RefRef header shown with it. */
+const views = {
   SIGN_IN: {
+    View: SignIn,
     title: "Sign in to RefRef",
     description: "Welcome back. Sign in to manage your referral programs.",
   },
   SIGN_UP: {
+    View: SignUp,
     title: "Create your RefRef account",
     description: "Set up referral programs for your product.",
   },
   FORGOT_PASSWORD: {
+    View: ForgotPassword,
     title: "Reset your password",
     description: "Enter your email, and we send you a link to reset it.",
   },
-  RESET_LINK_SENT: { title: "Check your email" },
+  RESET_LINK_SENT: { View: ResetLinkSent, title: "Check your email", description: undefined },
   RESET_PASSWORD: {
+    View: ResetPassword,
     title: "Choose a new password",
     description: newPasswordPlaceholder,
   },
 };
+
+type AuthCardView = keyof typeof views;
 
 /**
  * Names the page in the browser tab, such as "Check your email · RefRef". A
@@ -105,9 +83,8 @@ export function AuthCard({
   magicLinkURL?: string;
   resetRedirect?: string;
 }) {
-  const heading = viewHeadings[view];
-  usePageTitle(heading.title);
-  const View = views[view];
+  const { View, title, description } = views[view];
+  usePageTitle(title);
   return (
     <View
       className={cn(cardClassName, "max-w-md")}
@@ -126,11 +103,11 @@ export function AuthCard({
         <div className="mb-2 text-center">
           <Logo />
           <h1 className="text-2xl font-semibold tracking-tight">
-            {heading.title}
+            {title}
           </h1>
-          {heading.description && (
+          {description && (
             <p className="text-muted-foreground mt-2 text-sm">
-              {heading.description}
+              {description}
             </p>
           )}
         </div>

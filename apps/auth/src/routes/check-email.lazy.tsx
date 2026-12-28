@@ -24,6 +24,8 @@ function CheckEmail() {
   }, []);
   const { left: wait, start } = useCooldown(verificationMailCooldown);
   const [result, setResult] = useState<"idle" | "pending" | "requested" | "failed">("idle");
+  const address = prefilledEmail(email.trim());
+  const busy = wait > 0 || result === "pending";
   const back = (
     <Link
       to="/sign-in"
@@ -39,13 +41,12 @@ function CheckEmail() {
     return <PageCard title="Password sign-in is disabled">{back}</PageCard>;
   async function send(event: FormEvent) {
     event.preventDefault();
-    const address = prefilledEmail(email.trim());
-    if (!address || wait || result === "pending") return;
+    if (!address || busy) return;
     start();
     setResult("pending");
     try {
       const { error } = await authClient.sendVerificationEmail({ email: address, callbackURL });
-      setResult(error?.status === 429 ? "failed" : "requested");
+      setResult(error ? "failed" : "requested");
     } catch { setResult("failed"); }
   }
   return (
@@ -54,7 +55,7 @@ function CheckEmail() {
         <Label htmlFor="verification-email">Email</Label>
         <Input id="verification-email" type="email" name="email" autoComplete="email" required maxLength={254}
           value={email} onChange={(event) => setEmail(event.target.value)} />
-        <Button type="submit" disabled={wait > 0 || !prefilledEmail(email.trim()) || result === "pending"}>
+        <Button type="submit" disabled={busy || !address}>
           {wait > 0 ? `Request another link in ${wait} s` : "Request verification link"}
         </Button>
         {result === "requested" && <p role="status">If this account needs verification, check your inbox.</p>}

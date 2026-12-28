@@ -1,5 +1,7 @@
 "use client";
 
+// Local change: keep member searches out of URLs and discard invalid invitation filters.
+
 import {
   createBrowserTablePersistenceAdapters,
   parseTableColumnVisibility,
@@ -26,7 +28,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ORGANIZATION_TABLE_PAGE_SIZE } from "@refref/ui/lib/auth/organization-table";
+import { INVITATION_STATUSES, ORGANIZATION_TABLE_PAGE_SIZE } from "@refref/ui/lib/auth/organization-table";
 
 const TABLE_STATE_STORAGE_PREFIX = "better-auth-ui:organization-table";
 
@@ -243,7 +245,10 @@ export function useOrganizationTableState(
         ORGANIZATION_TABLE_PAGE_SIZE_OPTIONS,
         stableAllowedColumnIds,
       );
-      columnFiltersAtom.set(next.columnFilters);
+      columnFiltersAtom.set(next.columnFilters.filter(({ id, value }) =>
+        id === "status" ? INVITATION_STATUSES.some(status => status === value)
+          : id !== "role" || (typeof value === "string" && value !== "all"),
+      ));
       sortingAtom.set(next.sorting);
       paginationAtom.set(next.pagination);
       restoringUrlState.current = false;

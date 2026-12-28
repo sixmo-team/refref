@@ -11,7 +11,10 @@ import {
   normalizeAuthFormServerError,
   validateAdditionalFieldRequired,
   validateAdditionalFieldValue,
+  validateEmailAddress,
+  validateStringLength,
 } from "@better-auth-ui/core";
+import { useAuth } from "@better-auth-ui/react";
 import {
   type AnyFormApi,
   createFormHook,
@@ -50,6 +53,8 @@ const AdditionalField = lazy(() =>
 const { fieldContext, formContext, useFieldContext, useFormContext } =
   createFormHookContexts();
 
+export { useFieldContext };
+
 const DEFAULT_AUTH_FORM_SERVER_ERROR = "Unable to submit this form. Try again.";
 
 export function focusFirstInvalidAuthFormControl(form: HTMLFormElement) {
@@ -62,11 +67,9 @@ export function focusFirstInvalidAuthFormControl(form: HTMLFormElement) {
   });
 }
 
-function AuthFormFieldError() {
+export function AuthFormFieldError() {
   const field = useFieldContext<unknown>();
-  const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
-
-  if (!isInvalid) return null;
+  if (!isAuthFormFieldInvalid(field.state.meta)) return null;
 
   const errors = getFormFieldErrors(field.state.meta.errors);
 
@@ -147,16 +150,12 @@ export async function submitAuthForm(
   form: AnyFormApi,
   serverErrorMessage = DEFAULT_AUTH_FORM_SERVER_ERROR,
 ) {
-  clearAuthFormServerError(form);
-  try {
-    await form.handleSubmit();
-    return form.state.isValid;
-  } catch (error) {
-    if (!form.state.errorMap.onServer) {
-      setAuthFormServerError(form, error, serverErrorMessage);
-    }
-    return false;
-  }
+  const submitted = await runAuthFormAction(
+    form,
+    () => form.handleSubmit(),
+    serverErrorMessage,
+  );
+  return submitted && form.state.isValid;
 }
 
 type AuthFormRootProps = Omit<ComponentProps<"form">, "onSubmit"> & {
@@ -218,36 +217,36 @@ type AuthFormTextFieldProps = Omit<
   "name" | "onBlur" | "onChange" | "value"
 > & {
   description?: ReactNode;
+  fallback?: ReactNode;
   label: ReactNode;
 };
 
 function AuthFormTextField({
   description,
+  fallback,
   id,
   label,
   ...props
 }: AuthFormTextFieldProps) {
   const field = useFieldContext<string>();
-  const form = useFormContext();
   const isInvalid = isAuthFormFieldInvalid(field.state.meta);
   const inputId = id ?? field.name;
 
   return (
     <Field data-invalid={isInvalid}>
       <FieldLabel htmlFor={inputId}>{label}</FieldLabel>
-      <Input
-        {...props}
-        aria-busy={field.state.meta.isValidating || undefined}
-        aria-invalid={isInvalid}
-        id={inputId}
-        name={field.name}
-        onBlur={field.handleBlur}
-        onChange={(event) => {
-          clearAuthFormFieldServerError(form, field.name);
-          field.handleChange(event.target.value);
-        }}
-        value={field.state.value}
-      />
+      {fallback ?? (
+        <Input
+          {...props}
+          aria-busy={field.state.meta.isValidating || undefined}
+          aria-invalid={isInvalid}
+          id={inputId}
+          name={field.name}
+          onBlur={field.handleBlur}
+          onChange={(event) => field.handleChange(event.target.value)}
+          value={field.state.value}
+        />
+      )}
       {description ? <FieldDescription>{description}</FieldDescription> : null}
       <AuthFormFieldError />
     </Field>
@@ -333,6 +332,79 @@ export const {
     AuthFormSubmitButton,
   },
   formContext,
+});
+
+// Local change: use the same TanStack field bindings for credentials, invitations
+// and settings. The parent form owns defaults, resets and submission.
+export const AuthEmailField = withAuthFieldGroup<
+  { email: string },
+  unknown,
+  { disabled: boolean; fallback?: ReactNode; invitation?: boolean }
+>({
+  render: function EmailField({ group, disabled, fallback, invitation }) {
+    const { localization: { auth } } = useAuth();
+    return (
+      <group.AppField
+        name="email"
+        validators={{
+          onChange: ({ value }) =>
+            validateEmailAddress(value, {
+              invalidMessage: auth.invalidEmail,
+              requiredMessage: auth.fieldRequired,
+            }),
+        }}
+      >
+        {(field) => (
+          <field.AuthFormTextField
+            id={invitation ? "invite-member-email" : undefined}
+            label={auth.email}
+            type="email"
+            autoFocus={invitation}
+            autoComplete={invitation ? undefined : "email"}
+            placeholder={invitation ? auth.email : auth.emailPlaceholder}
+            required={!invitation}
+            disabled={disabled}
+            fallback={fallback}
+          />
+        )}
+      </group.AppField>
+    );
+  },
+});
+
+export const ProfileNameField = withAuthFieldGroup<
+  { name: string },
+  unknown,
+  Pick<AuthFormTextFieldProps, "id" | "label" | "autoComplete" | "placeholder" | "disabled" | "fallback">
+>({
+  render: function NameField({ group, id, label, autoComplete, placeholder, disabled, fallback }) {
+    const { localization } = useAuth();
+    return (
+      <group.AppField
+        name="name"
+        validators={{
+          onChange: ({ value }) =>
+            validateStringLength(value, {
+              requiredMessage: localization.auth.fieldRequired,
+              trim: true,
+              maxLength: 100,
+              maxLengthMessage: "Name must be at most 100 characters.",
+            }),
+        }}
+      >
+        {(field) => (
+          <field.AuthFormTextField
+            id={id}
+            label={label}
+            autoComplete={autoComplete}
+            placeholder={placeholder}
+            disabled={disabled}
+            fallback={fallback}
+          />
+        )}
+      </group.AppField>
+    );
+  },
 });
 
 export function isAuthFormFieldInvalid({

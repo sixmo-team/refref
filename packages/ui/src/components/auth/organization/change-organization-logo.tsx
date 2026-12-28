@@ -89,7 +89,8 @@ export function ChangeOrganizationLogo({
     const currentLogo = safeProfileImage(activeOrganization?.logo);
 
     updateOrganization(
-      { data: { logo: "" } },
+      // Local change: Core accepts a raster data URL or null, never an empty URL.
+      { data: { logo: null } },
       {
         onSuccess: async () => {
           if (!currentLogo) {

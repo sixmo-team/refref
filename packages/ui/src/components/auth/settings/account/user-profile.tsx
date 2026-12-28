@@ -7,7 +7,6 @@ import {
   fieldsWithModelValues,
   getAdditionalFieldDefaultValues,
   getAdditionalFieldSubmitValues,
-  validateStringLength,
 } from "@better-auth-ui/core";
 import type { UsernameAuthClient } from "@better-auth-ui/core/plugins/username";
 import { useAuth, useSession, useUpdateUser } from "@better-auth-ui/react";
@@ -15,13 +14,12 @@ import { useEffect, useMemo } from "react";
 import { toast } from "sonner";
 
 import { Card, CardContent, CardFooter } from "@refref/ui/components/ui/card";
-import { Field, FieldLabel } from "@refref/ui/components/ui/field";
 import { Input } from "@refref/ui/components/ui/input";
 import { Skeleton } from "@refref/ui/components/ui/skeleton";
 import { cn } from "@refref/ui/lib/utils";
 import {
   getAuthAdditionalFieldValidators,
-  isAuthFormFieldInvalid,
+  ProfileNameField,
   useAuthForm,
 } from "@refref/ui/components/auth/auth-form";
 import { ChangeAvatar } from "@refref/ui/components/auth/settings/account/change-avatar";
@@ -58,7 +56,8 @@ export function UserProfile({ className }: UserProfileProps) {
     },
     onSubmit: async ({ value }) => {
       await updateUser({
-        ...(profile.name && { name: value.name }),
+        // Local change: match the trimmed profile name accepted by Core.
+        ...(profile.name && { name: value.name.trim() }),
         ...getAdditionalFieldSubmitValues(
           profileFields,
           value.additionalFields,
@@ -101,50 +100,19 @@ export function UserProfile({ className }: UserProfileProps) {
               <ChangeAvatar />
 
               {profile.name && (
-                <form.AppField
-                  name="name"
-                  validators={{
-                    onChange: ({ value }) =>
-                      validateStringLength(value, {
-                        requiredMessage: localization.auth.fieldRequired,
-                        trim: true,
-                      }),
-                  }}
-                >
-                  {(field) => {
-                    const isInvalid = isAuthFormFieldInvalid(field.state.meta);
-
-                    return (
-                      <Field data-invalid={isInvalid}>
-                        <FieldLabel htmlFor="name">
-                          {localization.auth.name}
-                        </FieldLabel>
-
-                        {session ? (
-                          <Input
-                            id="name"
-                            name={field.name}
-                            autoComplete="name"
-                            placeholder={localization.auth.name}
-                            disabled={isPending}
-                            value={field.state.value}
-                            onBlur={field.handleBlur}
-                            onChange={(event) =>
-                              field.handleChange(event.target.value)
-                            }
-                            aria-invalid={isInvalid}
-                          />
-                        ) : (
-                          <Skeleton>
-                            <Input className="invisible" />
-                          </Skeleton>
-                        )}
-
-                        <field.AuthFormFieldError />
-                      </Field>
-                    );
-                  }}
-                </form.AppField>
+                <ProfileNameField
+                  form={form}
+                  fields={{ name: "name" }}
+                  label={localization.auth.name}
+                  autoComplete="name"
+                  placeholder={localization.auth.name}
+                  disabled={isPending}
+                  fallback={session ? undefined : (
+                    <Skeleton>
+                      <Input className="invisible" />
+                    </Skeleton>
+                  )}
+                />
               )}
 
               {profileFields.map((configuredField) => {

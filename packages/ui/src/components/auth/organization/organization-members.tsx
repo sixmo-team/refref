@@ -15,25 +15,11 @@ import {
 } from "@better-auth-ui/react/plugins/organization";
 import { keepPreviousData } from "@tanstack/react-query";
 import type { Member, User } from "better-auth/client";
-import { Filter, Search, X } from "lucide-react";
 import { type ComponentProps, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { Badge } from "@refref/ui/components/ui/badge";
-import { Button, buttonVariants } from "@refref/ui/components/ui/button";
+import { Button } from "@refref/ui/components/ui/button";
 import { Card } from "@refref/ui/components/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@refref/ui/components/ui/dropdown-menu";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@refref/ui/components/ui/input-group";
 import {
   Table,
   TableBody,
@@ -56,7 +42,7 @@ import { OrganizationTableBulkAction } from "@refref/ui/components/auth/organiza
 import { OrganizationTablePagination } from "@refref/ui/components/auth/organization/organization-table-pagination";
 import { OrganizationTableSelectAll } from "@refref/ui/components/auth/organization/organization-table-selection";
 import { useOrganizationTableState } from "@refref/ui/lib/auth/organization-table-state";
-import { OrganizationTableViewOptions } from "@refref/ui/components/auth/organization/organization-table-view-options";
+import { OrganizationTableFilters } from "@refref/ui/components/auth/organization/organization-table-filters";
 
 type MemberRow = Member & { user: Partial<User> };
 
@@ -122,7 +108,6 @@ export function OrganizationMembers({
   const {
     localization: organizationLocalization,
     membershipLimit,
-    roles,
     creatorRole,
     teams,
   } = useAuthPlugin(organizationPlugin);
@@ -280,7 +265,6 @@ export function OrganizationMembers({
   );
 
   const removeMembers = useRemoveMember(authClient);
-  const roleFacetRows = table.getColumn("role")?.getFacetedRowModel().flatRows;
   const selectedMembers = table.getSelectedRowModel().rows;
   const showSelection = canDeleteMembers.data?.success === true;
 
@@ -333,111 +317,14 @@ export function OrganizationMembers({
       </div>
 
       <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* list-members has no search parameter, so a search box would
-              only ever filter the page in front of you. */}
-          {!paged && (
-            <InputGroup className="min-w-0 sm:w-[220px]">
-              <InputGroupInput
-                type="search"
-                value={globalFilter}
-                onChange={(event) => table.setGlobalFilter(event.target.value)}
-                aria-label={organizationLocalization.search}
-                placeholder={organizationLocalization.search}
-                disabled={isPending}
-              />
-
-              <InputGroupAddon>
-                <Search className="text-muted-foreground" />
-              </InputGroupAddon>
-            </InputGroup>
-          )}
-
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              className={cn(buttonVariants({ size: "sm", variant: "outline" }))}
-              disabled={isPending}
-            >
-              <Filter />
-
-              {organizationLocalization.role}
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="start">
-              <DropdownMenuRadioGroup
-                value={roleFilter}
-                onValueChange={(value) =>
-                  table
-                    .getColumn("role")
-                    ?.setFilterValue(value === "all" ? undefined : value)
-                }
-              >
-                <DropdownMenuRadioItem value="all">
-                  {organizationLocalization.all}
-                </DropdownMenuRadioItem>
-
-                {Object.entries(roles).map(([role, label]) => (
-                  <DropdownMenuRadioItem key={role} value={role}>
-                    {label}
-                    {!paged &&
-                      ` (${
-                        roleFacetRows?.filter((row) =>
-                          hasMemberRole(row.original.role, role),
-                        ).length ?? 0
-                      })`}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <div className="ms-auto">
-            <OrganizationTableViewOptions
-              columns={[
-                {
-                  id: "role",
-                  label: organizationLocalization.role,
-                  visible: table.getColumn("role")?.getIsVisible() ?? true,
-                  onVisibleChange: (visible) =>
-                    table.getColumn("role")?.toggleVisibility(visible),
-                },
-                ...(showTeams
-                  ? [
-                      {
-                        id: "teams",
-                        label: organizationLocalization.teams,
-                        visible:
-                          table.getColumn("teams")?.getIsVisible() ?? true,
-                        onVisibleChange: (visible: boolean) =>
-                          table.getColumn("teams")?.toggleVisibility(visible),
-                      },
-                    ]
-                  : []),
-              ]}
-              disabled={isPending}
-              localization={organizationLocalization}
-            />
-          </div>
-        </div>
-
-        {roleFilter !== "all" && (
-          <Badge variant="secondary" className="w-fit gap-1">
-            {organizationLocalization.role}:{" "}
-            <span className="capitalize">
-              {roles?.[roleFilter] ?? roleFilter}
-            </span>
-            <Button
-              aria-label={organizationLocalization.clear}
-              className="size-4 rounded-sm text-muted-foreground"
-              onClick={() => table.getColumn("role")?.setFilterValue(undefined)}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
-              <X className="size-3" />
-            </Button>
-          </Badge>
-        )}
+        {/* Local change: list-members cannot search beyond the loaded page. */}
+        <OrganizationTableFilters
+          table={table}
+          columns={showTeams ? ["role", "teams"] : ["role"]}
+          disabled={isPending}
+          globalFilter={paged ? undefined : globalFilter}
+          roleFilter={roleFilter}
+        />
 
         {selectedMembers.length > 0 && (
           <OrganizationTableBulkAction

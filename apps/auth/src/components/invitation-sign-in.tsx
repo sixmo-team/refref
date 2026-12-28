@@ -32,12 +32,10 @@ export function InvitationSignIn({
   invitedEmail,
   signInError,
   signInMethods,
-  onSignedIn,
 }: {
   invitedEmail: string | undefined;
   signInError: string | undefined;
   signInMethods: AuthAppConfig["signInMethods"];
-  onSignedIn: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<"sign-in" | "sign-up">("sign-in");
   const [email, setEmail] = useState(invitedEmail ?? "");
@@ -91,8 +89,8 @@ export function InvitationSignIn({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (mode === "sign-in") {
-      if (await run(() => authClient.signIn.email({ email, password, callbackURL })))
-        await onSignedIn();
+      // Better Auth reloads this invitation with the new session on success.
+      await run(() => authClient.signIn.email({ email, password, callbackURL }));
       return;
     }
     // A sign-up answers without a session until the email is verified.

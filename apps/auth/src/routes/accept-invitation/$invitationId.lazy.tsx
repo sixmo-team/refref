@@ -19,7 +19,26 @@ function InvitationPage() {
   const { email, error } = Route.useSearch();
   const { config, emailHint } = Route.useRouteContext();
   const { invitationId } = Route.useParams();
+  const [accountSwitch, setAccountSwitch] = useState<"idle" | "pending" | "failed">("idle");
 
+  async function switchAccount() {
+    setAccountSwitch("pending");
+    try {
+      const { error } = await authClient.signOut();
+      if (error) return setAccountSwitch("failed");
+      await router.invalidate();
+      setAccountSwitch("idle");
+    } catch {
+      setAccountSwitch("failed");
+    }
+  }
+
+  if ("unavailable" in state)
+    return (
+      <PageCard title="Could not load the invitation" description="Check your connection and try again.">
+        <Button onClick={() => void router.invalidate()}>Try again</Button>
+      </PageCard>
+    );
   // The loader reads the invitation again with the new session.
   if (!state.signedIn)
     return (
@@ -28,7 +47,6 @@ function InvitationPage() {
         invitedEmail={prefilledEmail(emailHint ?? email)}
         signInError={error}
         signInMethods={config.signInMethods}
-        onSignedIn={() => router.invalidate()}
       />
     );
 
@@ -37,9 +55,8 @@ function InvitationPage() {
       <Button
         key="sign-out"
         variant={state.notRecipient ? "default" : "outline"}
-        onClick={() =>
-          void authClient.signOut().then(() => router.invalidate())
-        }
+        disabled={accountSwitch === "pending"}
+        onClick={() => void switchAccount()}
       >
         Use another account
       </Button>
@@ -62,6 +79,7 @@ function InvitationPage() {
             ? "This invitation is for another email address."
             : "This invitation was already accepted, has expired, or was cancelled. Ask the person who invited you for a new one."}
           {" "}You are signed in as {state.email}.
+          {accountSwitch === "failed" && " Could not switch accounts. Check your connection and try again."}
         </span>}
       >
         {/* For another email, signing in again is the way forward. */}
@@ -102,15 +120,16 @@ function InvitationAcceptance({
   async function accept() {
     setPending(true);
     setError(undefined);
-    const { error } = await authClient.organization.acceptInvitation({
-      invitationId: invitation.id,
-    });
-    if (error) {
+    try {
+      const { error } = await authClient.organization.acceptInvitation({
+        invitationId: invitation.id,
+      });
+      if (!error) return window.location.assign(appURL);
       setError(pageErrorMessage(error));
-      setPending(false);
-      return;
+    } catch {
+      setError("Could not reach RefRef. Check your connection and try again.");
     }
-    window.location.assign(appURL);
+    setPending(false);
   }
 
   return (

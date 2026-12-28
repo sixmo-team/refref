@@ -241,3 +241,30 @@ it.each([
     expect(verifiedCallback(target, authApp, config)).toBeUndefined();
   }
 });
+
+it("preserves the program and strips unrecognized hints without recent URL APIs", () => {
+  const size = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, "size")!;
+  const parse = Object.getOwnPropertyDescriptor(URL, "parse")!;
+  const canParse = Object.getOwnPropertyDescriptor(URL, "canParse")!;
+  try {
+    Reflect.deleteProperty(URLSearchParams.prototype, "size");
+    Reflect.deleteProperty(URL, "parse");
+    Reflect.deleteProperty(URL, "canParse");
+    const program = `${app}/participant-portal/join/program-123`;
+    const search = `?${new URLSearchParams({ redirectTo: program })}`;
+    const callback = callbackPath(program);
+    expect(authAppHref("/callback", search, config, authApp)).toBe(callback);
+    expect(verifiedCallback(callback, authApp, config)).toBe(authApp + callback);
+    expect(verifiedCallback(callback + "&redirectTo=other", authApp, config)).toBeUndefined();
+    expect(verifiedCallback("/accept-invitation/id?email=partner%40example.org", authApp, config))
+      .toBe(authApp + "/accept-invitation/id");
+    const form = (searchStr: string) => formReturn({ pathname: "/sign-in", searchStr, hash: "" }, config, authApp);
+    expect(form(search)).toMatchObject({ checked: program, replace: undefined });
+    expect(form(search + "&email=hint")).toMatchObject({ replace: `/sign-in${search}` });
+    expect(form(search + "&redirectTo=second")).toMatchObject({ replace: "/sign-in" });
+  } finally {
+    Object.defineProperty(URLSearchParams.prototype, "size", size);
+    Object.defineProperty(URL, "parse", parse);
+    Object.defineProperty(URL, "canParse", canParse);
+  }
+});

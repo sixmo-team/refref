@@ -7,7 +7,6 @@ import {
   fieldsWithModelValues,
   getAdditionalFieldDefaultValues,
   getAdditionalFieldSubmitValues,
-  validateStringLength,
 } from "@better-auth-ui/core";
 import type { OrganizationAuthClient } from "@better-auth-ui/core/plugins/organization";
 import { useAuth, useAuthPlugin } from "@better-auth-ui/react";
@@ -21,13 +20,12 @@ import { toast } from "sonner";
 
 import { Card, CardContent } from "@refref/ui/components/ui/card";
 import { Field, FieldLabel } from "@refref/ui/components/ui/field";
-import { Input } from "@refref/ui/components/ui/input";
 import { Skeleton } from "@refref/ui/components/ui/skeleton";
 import { organizationPlugin } from "@refref/ui/lib/auth/organization-plugin";
 import { cn } from "@refref/ui/lib/utils";
 import {
   getAuthAdditionalFieldValidators,
-  isAuthFormFieldInvalid,
+  ProfileNameField,
   useAuthForm,
 } from "@refref/ui/components/auth/auth-form";
 import { ChangeOrganizationLogo } from "@refref/ui/components/auth/organization/change-organization-logo";
@@ -78,7 +76,8 @@ export function OrganizationProfile({
             additionalFields,
             value.additionalFields,
           ),
-          name: value.name,
+          // Local change: match the trimmed Workspace name accepted by Core.
+          name: value.name.trim(),
           ...(!hideSlug && { slug: value.slug }),
         },
       });
@@ -122,51 +121,20 @@ export function OrganizationProfile({
             <form.AuthFormRoot className="flex flex-col gap-4">
               <ChangeOrganizationLogo />
 
-              <form.AppField
-                name="name"
-                validators={{
-                  onChange: ({ value }) =>
-                    validateStringLength(value, {
-                      requiredMessage: localization.auth.fieldRequired,
-                      trim: true,
-                    }),
-                }}
-              >
-                {(field) => {
-                  const isInvalid = isAuthFormFieldInvalid(field.state.meta);
+              <ProfileNameField
+                form={form}
+                fields={{ name: "name" }}
+                id={nameInputId}
+                label={organizationLocalization.name}
+                autoComplete="organization"
+                placeholder={organizationLocalization.namePlaceholder}
+                disabled={formDisabled}
+                fallback={activeOrganization ? undefined : (
+                  <Skeleton className="h-8 w-full rounded-md" />
+                )}
+              />
 
-                  return (
-                    <Field data-invalid={isInvalid}>
-                      <FieldLabel htmlFor={nameInputId}>
-                        {organizationLocalization.name}
-                      </FieldLabel>
-
-                      {activeOrganization ? (
-                        <Input
-                          id={nameInputId}
-                          name={field.name}
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(event) =>
-                            field.handleChange(event.target.value)
-                          }
-                          autoComplete="organization"
-                          placeholder={organizationLocalization.namePlaceholder}
-                          disabled={formDisabled}
-                          aria-invalid={isInvalid}
-                        />
-                      ) : (
-                        <Skeleton className="h-8 w-full rounded-md" />
-                      )}
-
-                      <field.AuthFormFieldError />
-                    </Field>
-                  );
-                }}
-              </form.AppField>
-
-              {!hideSlug &&
-                (activeOrganization ? (
+              {!hideSlug && (activeOrganization ? (
                   <form.AppField name="slug">
                     {(field) => (
                       <SlugField

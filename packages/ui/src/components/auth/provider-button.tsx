@@ -7,7 +7,6 @@ import {
   getAuthCallbackURL,
   type AuthSocialProvider,
   type AuthView,
-  authMutationKeys,
   getProviderId,
   getProviderName,
   type OAuthPopupAuthClient,
@@ -20,7 +19,7 @@ import {
   useSignInOAuthPopup,
   useSignInSocial,
 } from "@better-auth-ui/react";
-import { useIsMutating } from "@tanstack/react-query";
+import { useSignInPending } from "@refref/ui/hooks/use-sign-in-pending";
 import type { ComponentProps } from "react";
 
 import { Button } from "@refref/ui/components/ui/button";
@@ -76,13 +75,8 @@ export function ProviderButton({
   const providerId = getProviderId(provider);
   const providerIcon = renderProviderIcon(provider);
 
-  const signInMutating = useIsMutating({
-    mutationKey: authMutationKeys.signIn.all,
-  });
-  const signUpMutating = useIsMutating({
-    mutationKey: authMutationKeys.signUp.all,
-  });
-  const isPending = signInMutating + signUpMutating > 0;
+  // Local change: share the pending scope with the password forms.
+  const isPending = useSignInPending();
 
   const handleSignIn = () => {
     if (socialSignInMode === "popup") {

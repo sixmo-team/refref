@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
+import { createRequire } from "node:module";
+
+const { require: load } = createRequire(new URL("../apps/core/package.json", import.meta.url))("tsx/cjs/api");
+const {
   callbackPath, checkedCallback, checkedResetReturn, consoleDestination, resetReturn,
-} from "../packages/types/src/auth-callback.ts";
+} = load("../packages/types/src/auth-callback.ts", import.meta.url);
 
 const app = "https://app.example.test";
 const auth = "https://auth.example.test";

@@ -17,7 +17,7 @@ import { FieldDescription } from "@refref/ui/components/ui/field";
 import { cn } from "@refref/ui/lib/utils";
 import { OpenEmailButton } from "@refref/ui/components/auth/open-email-button";
 import { storedEmail } from "@refref/ui/components/auth/email-hint";
-import { useIsHydrated } from "@refref/ui/lib/auth/use-is-hydrated";
+import { useMounted } from "@refref/ui/hooks/use-mounted";
 
 /** `sessionStorage` key the forgot-password form stores the submitted email under. */
 export const RESET_LINK_SENT_STORAGE_KEY = "better-auth-ui.reset-link-sent";
@@ -43,7 +43,7 @@ export function ResetLinkSent({ cardHeader, className }: ResetLinkSentProps) {
   const { basePaths, localization, redirectTo, viewPaths, Link } = useAuth();
 
   // Local change: keep the generic confirmation when storage is denied.
-  const email = useIsHydrated() ? storedEmail(RESET_LINK_SENT_STORAGE_KEY) : undefined;
+  const email = useMounted() ? storedEmail(RESET_LINK_SENT_STORAGE_KEY) : undefined;
 
   return (
     <Card className={cn("w-full max-w-sm", className)}>

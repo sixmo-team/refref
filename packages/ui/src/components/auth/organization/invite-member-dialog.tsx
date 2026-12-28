@@ -6,9 +6,9 @@
 import {
   getAdditionalFieldDefaultValues,
   getAdditionalFieldSubmitValues,
-  validateEmailAddress,
 } from "@better-auth-ui/core";
 import {
+  hasMemberRole,
   mergeOrganizationRoleLabels,
   type OrganizationAuthClient,
   type OrganizationRolesAuthClient,
@@ -16,15 +16,16 @@ import {
 } from "@better-auth-ui/core/plugins/organization";
 import { useAuth, useAuthPlugin } from "@better-auth-ui/react";
 import {
+  useActiveMemberRole,
   useActiveOrganization,
   useHasPermission,
   useInviteMember,
-  useListOrganizationInvitations,
   useListRoles,
   useListTeams,
 } from "@better-auth-ui/react/plugins/organization";
 import { ChevronDown, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
+import { useInvitationList } from "@refref/ui/hooks/use-invitation-list";
 import { toast } from "sonner";
 import { buttonVariants } from "@refref/ui/components/ui/button";
 import {
@@ -43,7 +44,6 @@ import {
   DropdownMenuTrigger,
 } from "@refref/ui/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@refref/ui/components/ui/field";
-import { Input } from "@refref/ui/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -55,6 +55,7 @@ import {
 import { organizationPlugin } from "@refref/ui/lib/auth/organization-plugin";
 import { cn } from "@refref/ui/lib/utils";
 import {
+  AuthEmailField,
   getAuthAdditionalFieldValidators,
   isAuthFormFieldInvalid,
   useAuthForm,
@@ -79,6 +80,7 @@ export function InviteMemberDialog({
   const { authClient, localization } = useAuth<OrganizationAuthClient>();
   const {
     allowMultipleRoles,
+    creatorRole,
     modelFields: { invitation: invitationFields },
     dynamicAccessControl,
     invitationLimit,
@@ -91,7 +93,8 @@ export function InviteMemberDialog({
     query: { organizationId: activeOrganization?.id },
     enabled: teamsEnabled,
   });
-  const invitations = useListOrganizationInvitations(authClient);
+  // Local change: count only invitations Better Auth still considers active.
+  const { pendingCount } = useInvitationList(authClient, open && invitationLimit !== undefined);
   const canInvite = useHasPermission(authClient, {
     organizationId: activeOrganization?.id,
     permissions: { invitation: ["create"] },
@@ -106,10 +109,14 @@ export function InviteMemberDialog({
       dynamicAccessControl?.enabled === true &&
       canReadRoles.data?.success === true,
   });
-  const assignableRoles = useMemo(
-    () => mergeOrganizationRoleLabels(roles, dynamicRoles.data),
-    [dynamicRoles.data, roles],
-  );
+  // Local change: as in the member editor, only an owner can grant ownership.
+  const { data: activeMemberRole } = useActiveMemberRole(authClient);
+  const isOwner = hasMemberRole(activeMemberRole?.role, creatorRole);
+  const assignableRoles = useMemo(() => {
+    const labels = mergeOrganizationRoleLabels(roles, dynamicRoles.data);
+    if (!isOwner) delete labels[creatorRole];
+    return labels;
+  }, [creatorRole, dynamicRoles.data, isOwner, roles]);
   const roleItems = Object.entries(assignableRoles).map(([value, label]) => ({
     label,
     value,
@@ -130,10 +137,7 @@ export function InviteMemberDialog({
     },
   );
 
-  const atInvitationLimit =
-    invitationLimit !== undefined &&
-    (invitations.data?.filter((invitation) => invitation.status === "pending" &&
-      new Date(invitation.expiresAt).getTime() > Date.now()).length ?? 0) >= invitationLimit;
+  const atInvitationLimit = invitationLimit !== undefined && pendingCount >= invitationLimit;
 
   const form = useAuthForm({
     defaultValues: {
@@ -228,43 +232,12 @@ export function InviteMemberDialog({
             </DialogHeader>
 
             <div className="flex flex-col gap-4">
-              <form.AppField
-                name="email"
-                validators={{
-                  onChange: ({ value }) =>
-                    validateEmailAddress(value, {
-                      invalidMessage: localization.auth.invalidEmail,
-                      requiredMessage: localization.auth.fieldRequired,
-                    }),
-                }}
-              >
-                {(field) => {
-                  const isInvalid = isAuthFormFieldInvalid(field.state.meta);
-
-                  return (
-                    <Field data-invalid={isInvalid}>
-                      <FieldLabel htmlFor="invite-member-email">
-                        {localization.auth.email}
-                      </FieldLabel>
-                      <Input
-                        id="invite-member-email"
-                        name={field.name}
-                        type="email"
-                        autoFocus
-                        placeholder={localization.auth.email}
-                        disabled={isInviting}
-                        value={field.state.value}
-                        onBlur={field.handleBlur}
-                        onChange={(event) =>
-                          field.handleChange(event.target.value)
-                        }
-                        aria-invalid={isInvalid}
-                      />
-                      <field.AuthFormFieldError />
-                    </Field>
-                  );
-                }}
-              </form.AppField>
+              <AuthEmailField
+                form={form}
+                fields={{ email: "email" }}
+                disabled={isInviting}
+                invitation
+              />
 
               <form.AppField
                 name="roles"

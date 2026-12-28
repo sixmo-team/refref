@@ -4,14 +4,11 @@
 // has a `Local change:` comment; keep them after a registry update.
 
 import {
-  authMutationKeys,
   getAdditionalFieldDefaultValues,
   getAdditionalFieldSubmitValues,
   getAuthCallbackURL,
   getAuthLinkURL,
   isPasswordCompromisedError,
-  validateEmailAddress,
-  validateMatchingValue,
   validateStringLength,
 } from "@better-auth-ui/core";
 import {
@@ -20,8 +17,7 @@ import {
   useFetchOptions,
   useSignUpEmail,
 } from "@better-auth-ui/react";
-import { useIsMutating } from "@tanstack/react-query";
-import { Eye, EyeOff } from "lucide-react";
+import { useSignInPending } from "@refref/ui/hooks/use-sign-in-pending";
 import { useMemo, useState, type ReactNode } from "react";
 import {
   Card,
@@ -30,31 +26,20 @@ import {
   CardTitle,
 } from "@refref/ui/components/ui/card";
 import {
-  Field,
   FieldDescription,
-  FieldError,
   FieldGroup,
-  FieldLabel,
-  FieldSeparator,
 } from "@refref/ui/components/ui/field";
-import { Input } from "@refref/ui/components/ui/input";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@refref/ui/components/ui/input-group";
 import { cn } from "@refref/ui/lib/utils";
 import { authAppReturnPath } from "@refref/types";
 import {
+  AuthEmailField,
   getAuthAdditionalFieldValidators,
-  isAuthFormFieldInvalid,
   useAuthForm,
 } from "@refref/ui/components/auth/auth-form";
-import { PasswordStrengthMeter } from "@refref/ui/components/auth/password-strength-meter";
-import { saveEmailHint, VERIFY_EMAIL_STORAGE_KEY } from "@refref/ui/components/auth/email-hint";
+import { NewPasswordFields } from "@refref/ui/components/auth/password-fields";
+import { saveEmailHint, VerificationLink, VERIFY_EMAIL_STORAGE_KEY } from "@refref/ui/components/auth/email-hint";
 import {
-  ProviderButtons,
+  AuthMethods,
   type SocialLayout,
 } from "@refref/ui/components/auth/provider-buttons";
 
@@ -106,7 +91,6 @@ export function SignUp({
     localization,
     plugins,
     redirectTo,
-    socialProviders,
     viewPaths,
     navigate,
     Link,
@@ -144,21 +128,12 @@ export function SignUp({
     },
   });
 
-  const signInMutating = useIsMutating({
-    mutationKey: authMutationKeys.signIn.all,
-  });
-  const signUpMutating = useIsMutating({
-    mutationKey: authMutationKeys.signUp.all,
-  });
-  const isPending = signInMutating + signUpMutating > 0;
+  // Local change: shared pending scope, fields and provider layout with sign-in.
+  const isPending = useSignInPending();
 
   const Captcha = plugins.find(
     (plugin) => plugin.captchaComponent,
   )?.captchaComponent;
-
-  const [isPasswordVisible, setIsPasswordVisible] = useState(false);
-  const [isConfirmPasswordVisible, setIsConfirmPasswordVisible] =
-    useState(false);
 
   const [isCompromised, setIsCompromised] = useState(false);
   const signUpFields = useMemo(
@@ -197,8 +172,29 @@ export function SignUp({
     },
   });
 
-  const showSeparator =
-    emailAndPassword?.enabled && socialProviders && socialProviders.length > 0;
+  function renderAdditionalFields(position: "above" | "below") {
+    return signUpFields.map((configuredField) => {
+      if ((configuredField.signUp === "above") !== (position === "above")) return null;
+      return (
+        <form.AppField
+          key={configuredField.name}
+          name={`additionalFields.${configuredField.name}`}
+          validators={getAuthAdditionalFieldValidators(
+            configuredField,
+            localization.auth.fieldRequired,
+          )}
+        >
+          {(field) => (
+            <field.AuthFormAdditionalField
+              field={configuredField}
+              isPending={isPending}
+              optionalLabel={localization.auth.optional}
+            />
+          )}
+        </form.AppField>
+      );
+    });
+  }
 
   return (
     <Card className={cn("w-full max-w-sm", className)}>
@@ -212,21 +208,11 @@ export function SignUp({
       )}
 
       <CardContent>
-        <div className="flex flex-col gap-6">
-          {socialPosition === "top" && (
-            <>
-              {socialProviders && socialProviders.length > 0 && (
-                <ProviderButtons socialLayout={socialLayout} view="signUp" />
-              )}
-
-              {showSeparator && (
-                <FieldSeparator className="*:data-[slot=field-separator-content]:bg-card text-xs flex items-center">
-                  {localization.auth.or}
-                </FieldSeparator>
-              )}
-            </>
-          )}
-
+        <AuthMethods
+          view="signUp"
+          socialLayout={socialLayout}
+          socialPosition={socialPosition}
+        >
           {emailAndPassword?.enabled && (
             <form.AppForm>
               <form.AuthFormRoot>
@@ -242,310 +228,30 @@ export function SignUp({
                           }),
                       }}
                     >
-                      {(field) => {
-                        const isInvalid = isAuthFormFieldInvalid(
-                          field.state.meta,
-                        );
-
-                        return (
-                          <Field data-invalid={isInvalid}>
-                            <FieldLabel htmlFor="name">
-                              {localization.auth.name}
-                            </FieldLabel>
-
-                            <Input
-                              id="name"
-                              name={field.name}
-                              type="text"
-                              autoComplete="name"
-                              placeholder={localization.auth.namePlaceholder}
-                              required
-                              disabled={isPending}
-                              value={field.state.value}
-                              onBlur={field.handleBlur}
-                              onChange={(event) =>
-                                field.handleChange(event.target.value)
-                              }
-                              aria-invalid={isInvalid}
-                            />
-
-                            <field.AuthFormFieldError />
-                          </Field>
-                        );
-                      }}
+                      {(field) => (
+                        <field.AuthFormTextField
+                          label={localization.auth.name}
+                          type="text"
+                          autoComplete="name"
+                          placeholder={localization.auth.namePlaceholder}
+                          required
+                          disabled={isPending}
+                        />
+                      )}
                     </form.AppField>
                   )}
 
-                  <form.AppField
-                    name="email"
-                    validators={{
-                      onChange: ({ value }) =>
-                        validateEmailAddress(value, {
-                          invalidMessage: localization.auth.invalidEmail,
-                          requiredMessage: localization.auth.fieldRequired,
-                        }),
-                    }}
-                  >
-                    {(field) => {
-                      const isInvalid = isAuthFormFieldInvalid(
-                        field.state.meta,
-                      );
-
-                      return (
-                        <Field data-invalid={isInvalid}>
-                          <FieldLabel htmlFor="email">
-                            {localization.auth.email}
-                          </FieldLabel>
-
-                          <Input
-                            id="email"
-                            name={field.name}
-                            type="email"
-                            autoComplete="email"
-                            placeholder={localization.auth.emailPlaceholder}
-                            required
-                            disabled={isPending}
-                            value={field.state.value}
-                            onBlur={field.handleBlur}
-                            onChange={(event) =>
-                              field.handleChange(event.target.value)
-                            }
-                            aria-invalid={isInvalid}
-                          />
-
-                          <field.AuthFormFieldError />
-                        </Field>
-                      );
-                    }}
-                  </form.AppField>
-
-                  {signUpFields.map(
-                    (configuredField) =>
-                      configuredField.signUp === "above" && (
-                        <form.AppField
-                          key={configuredField.name}
-                          name={`additionalFields.${configuredField.name}`}
-                          validators={getAuthAdditionalFieldValidators(
-                            configuredField,
-                            localization.auth.fieldRequired,
-                          )}
-                        >
-                          {(field) => (
-                            <field.AuthFormAdditionalField
-                              field={configuredField}
-                              isPending={isPending}
-                              optionalLabel={localization.auth.optional}
-                            />
-                          )}
-                        </form.AppField>
-                      ),
-                  )}
-
-                  <form.AppField
-                    name="password"
-                    validators={{
-                      onChange: ({ value }) =>
-                        validateStringLength(value, {
-                          maxLength: emailAndPassword?.maxPasswordLength,
-                          maxLengthMessage: localization.auth.tooLong.replace(
-                            "{{max}}",
-                            String(emailAndPassword?.maxPasswordLength),
-                          ),
-                          minLength: emailAndPassword?.minPasswordLength,
-                          minLengthMessage: localization.auth.tooShort.replace(
-                            "{{min}}",
-                            String(emailAndPassword?.minPasswordLength),
-                          ),
-                          requiredMessage: localization.auth.fieldRequired,
-                        }),
-                    }}
-                  >
-                    {(field) => {
-                      const isInvalid =
-                        isAuthFormFieldInvalid(field.state.meta) ||
-                        isCompromised;
-
-                      return (
-                        <Field data-invalid={isInvalid}>
-                          <FieldLabel htmlFor="password">
-                            {localization.auth.password}
-                          </FieldLabel>
-
-                          <InputGroup>
-                            <InputGroupInput
-                              id="password"
-                              name={field.name}
-                              type={isPasswordVisible ? "text" : "password"}
-                              autoComplete="new-password"
-                              value={field.state.value}
-                              onBlur={field.handleBlur}
-                              onChange={(e) => {
-                                field.handleChange(e.target.value);
-                                setIsCompromised(false);
-                              }}
-                              placeholder={
-                                localization.auth.passwordPlaceholder
-                              }
-                              required
-                              minLength={emailAndPassword?.minPasswordLength}
-                              maxLength={emailAndPassword?.maxPasswordLength}
-                              disabled={isPending}
-                              aria-invalid={isInvalid}
-                            />
-
-                            <InputGroupAddon align="inline-end">
-                              <InputGroupButton
-                                size="icon-xs"
-                                aria-label={
-                                  isPasswordVisible
-                                    ? localization.auth.hidePassword
-                                    : localization.auth.showPassword
-                                }
-                                title={
-                                  isPasswordVisible
-                                    ? localization.auth.hidePassword
-                                    : localization.auth.showPassword
-                                }
-                                onClick={() => {
-                                  setIsPasswordVisible((visible) => !visible);
-                                }}
-                              >
-                                {isPasswordVisible ? <EyeOff /> : <Eye />}
-                              </InputGroupButton>
-                            </InputGroupAddon>
-                          </InputGroup>
-
-                          {isCompromised ? (
-                            <FieldError>
-                              {localization.auth.passwordCompromised}
-                            </FieldError>
-                          ) : (
-                            <field.AuthFormFieldError />
-                          )}
-
-                          <PasswordStrengthMeter password={field.state.value} />
-                        </Field>
-                      );
-                    }}
-                  </form.AppField>
-
-                  {emailAndPassword?.confirmPassword && (
-                    <form.AppField
-                      name="confirmPassword"
-                      validators={{
-                        onChangeListenTo: ["password"],
-                        onChange: ({ fieldApi, value }) =>
-                          validateStringLength(value, {
-                            maxLength: emailAndPassword?.maxPasswordLength,
-                            maxLengthMessage: localization.auth.tooLong.replace(
-                              "{{max}}",
-                              String(emailAndPassword?.maxPasswordLength),
-                            ),
-                            minLength: emailAndPassword?.minPasswordLength,
-                            minLengthMessage:
-                              localization.auth.tooShort.replace(
-                                "{{min}}",
-                                String(emailAndPassword?.minPasswordLength),
-                              ),
-                            requiredMessage: localization.auth.fieldRequired,
-                          }) ??
-                          validateMatchingValue(
-                            value,
-                            fieldApi.form.getFieldValue("password"),
-                            localization.auth.passwordsDoNotMatch,
-                          ),
-                      }}
-                    >
-                      {(field) => {
-                        const isInvalid = isAuthFormFieldInvalid(
-                          field.state.meta,
-                        );
-
-                        return (
-                          <Field data-invalid={isInvalid}>
-                            <FieldLabel htmlFor="confirmPassword">
-                              {localization.auth.confirmPassword}
-                            </FieldLabel>
-
-                            <InputGroup>
-                              <InputGroupInput
-                                id="confirmPassword"
-                                name={field.name}
-                                type={
-                                  isConfirmPasswordVisible ? "text" : "password"
-                                }
-                                autoComplete="new-password"
-                                value={field.state.value}
-                                onBlur={field.handleBlur}
-                                onChange={(e) =>
-                                  field.handleChange(e.target.value)
-                                }
-                                placeholder={
-                                  localization.auth.confirmPasswordPlaceholder
-                                }
-                                required
-                                minLength={emailAndPassword?.minPasswordLength}
-                                maxLength={emailAndPassword?.maxPasswordLength}
-                                disabled={isPending}
-                                aria-invalid={isInvalid}
-                              />
-
-                              <InputGroupAddon align="inline-end">
-                                <InputGroupButton
-                                  size="icon-xs"
-                                  aria-label={
-                                    isConfirmPasswordVisible
-                                      ? localization.auth.hidePassword
-                                      : localization.auth.showPassword
-                                  }
-                                  title={
-                                    isConfirmPasswordVisible
-                                      ? localization.auth.hidePassword
-                                      : localization.auth.showPassword
-                                  }
-                                  onClick={() =>
-                                    setIsConfirmPasswordVisible(
-                                      (visible) => !visible,
-                                    )
-                                  }
-                                >
-                                  {isConfirmPasswordVisible ? (
-                                    <EyeOff />
-                                  ) : (
-                                    <Eye />
-                                  )}
-                                </InputGroupButton>
-                              </InputGroupAddon>
-                            </InputGroup>
-
-                            <field.AuthFormFieldError />
-                          </Field>
-                        );
-                      }}
-                    </form.AppField>
-                  )}
-
-                  {signUpFields.map(
-                    (configuredField) =>
-                      configuredField.signUp !== "above" && (
-                        <form.AppField
-                          key={configuredField.name}
-                          name={`additionalFields.${configuredField.name}`}
-                          validators={getAuthAdditionalFieldValidators(
-                            configuredField,
-                            localization.auth.fieldRequired,
-                          )}
-                        >
-                          {(field) => (
-                            <field.AuthFormAdditionalField
-                              field={configuredField}
-                              isPending={isPending}
-                              optionalLabel={localization.auth.optional}
-                            />
-                          )}
-                        </form.AppField>
-                      ),
-                  )}
+                  <AuthEmailField form={form} fields={{ email: "email" }} disabled={isPending} />
+                  {renderAdditionalFields("above")}
+                  <NewPasswordFields
+                    form={form}
+                    fields={{ password: "password", confirmPassword: "confirmPassword" }}
+                    placeholder={localization.auth.passwordPlaceholder}
+                    disabled={isPending}
+                    compromised={isCompromised}
+                    onEdit={() => setIsCompromised(false)}
+                  />
+                  {renderAdditionalFields("below")}
 
                   {Captcha && (
                     <div className="flex justify-center">{Captcha}</div>
@@ -570,23 +276,12 @@ export function SignUp({
             </form.AppForm>
           )}
 
-          {socialPosition === "bottom" && (
-            <>
-              {showSeparator && (
-                <FieldSeparator className="*:data-[slot=field-separator-content]:bg-card text-xs flex items-center">
-                  {localization.auth.or}
-                </FieldSeparator>
-              )}
-
-              {socialProviders && socialProviders.length > 0 && (
-                <ProviderButtons socialLayout={socialLayout} view="signUp" />
-              )}
-            </>
-          )}
-        </div>
+        </AuthMethods>
 
         {emailAndPassword?.enabled && (
           <div className="flex flex-col gap-3 items-center w-full mt-4">
+            {/* Local change: an unverified person need not register again. */}
+            {emailAndPassword.requireEmailVerification && <VerificationLink form={form} />}
             <FieldDescription className="text-center">
               {localization.auth.alreadyHaveAnAccount}{" "}
               <Link

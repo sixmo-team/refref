@@ -15,12 +15,15 @@ export const Route = createFileRoute("/accept-invitation/$invitationId")({
     error: typeof search.error === "string" ? search.error : undefined,
   }),
   loader: async ({ params }) => {
-    const { data: session } = await authClient.getSession();
+    const { data: session, error: sessionError } = await authClient.getSession();
+    if (sessionError) return { unavailable: true } as const;
     if (!session) return { signedIn: false } as const;
     const { data: invitation, error } =
       await authClient.organization.getInvitation({
         query: { id: params.invitationId },
       });
+    if (error && (error.status === 429 || error.status >= 500))
+      return { unavailable: true } as const;
     return {
       signedIn: true,
       email: session.user.email,

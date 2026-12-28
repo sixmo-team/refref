@@ -1,5 +1,5 @@
 import {
-  authAppReturnPath, callbackPath, checkedCallback, consoleDestination, type ReturnOrigins,
+  authAppReturnPath, callbackPath, checkedCallback, consoleDestination, parseUrl, type ReturnOrigins,
 } from "@refref/types";
 
 export function safeRedirectTo(value: string | undefined, config: ReturnOrigins, authOrigin: string): string {
@@ -13,7 +13,7 @@ export function verifiedCallback(value: string | undefined, authOrigin: string, 
 
 /** Only pass a checked destination. Never copy a form hint, OAuth error or reset token. */
 export function authAppHref(to: string, search: string, config: ReturnOrigins, authOrigin: string): string {
-  const url = URL.parse(to, authOrigin);
+  const url = parseUrl(to, authOrigin);
   if (!url || url.origin !== authOrigin) return callbackPath(consoleDestination(to, config, authOrigin));
   if (url.pathname.startsWith("/accept-invitation/") || (url.pathname === "/callback" && url.search)) {
     const checked = checkedCallback(to, config, authOrigin);
@@ -46,9 +46,10 @@ export function formReturn(
   const keep = new URLSearchParams();
   if (redirectTo) keep.set("redirectTo", redirectTo);
   if (reauth) keep.set("reauthenticate", "true");
-  const clean = !location.hash && keep.size === query.size &&
-    [...keep].every(([key, value]) => query.get(key) === value);
-  const replace = clean ? undefined : keep.size ? `${path}?${keep}` : path;
+  const entries = [...keep];
+  const clean = !location.hash && entries.length === [...query.keys()].length &&
+    entries.every(([key, value]) => query.get(key) === value);
+  const replace = clean ? undefined : entries.length ? `${path}?${keep}` : path;
   return { checked, redirectTo, replace };
 }
 /** Consume an old query hint or new mail fragment once, before the router starts. */

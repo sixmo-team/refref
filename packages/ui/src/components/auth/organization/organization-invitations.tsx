@@ -3,34 +3,17 @@
 import {
   hasMemberRole,
   type OrganizationAuthClient,
-  type OrganizationLocalization,
 } from "@better-auth-ui/core/plugins/organization";
 import { useAuth, useAuthPlugin } from "@better-auth-ui/react";
 import {
   useCancelInvitation,
   useHasPermission,
-  useListOrganizationInvitations,
 } from "@better-auth-ui/react/plugins/organization";
-import type { Invitation } from "better-auth/client";
-import { Filter, Search, X } from "lucide-react";
+import { useInvitationList, type ListedInvitation } from "@refref/ui/hooks/use-invitation-list";
 import { type ComponentProps, useState } from "react";
 import { toast } from "sonner";
 
-import { Badge } from "@refref/ui/components/ui/badge";
-import { Button, buttonVariants } from "@refref/ui/components/ui/button";
 import { Card } from "@refref/ui/components/ui/card";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@refref/ui/components/ui/dropdown-menu";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@refref/ui/components/ui/input-group";
 import {
   Table,
   TableBody,
@@ -55,9 +38,10 @@ import { OrganizationTableBulkAction } from "@refref/ui/components/auth/organiza
 import { OrganizationTablePagination } from "@refref/ui/components/auth/organization/organization-table-pagination";
 import { OrganizationTableSelectAll } from "@refref/ui/components/auth/organization/organization-table-selection";
 import { useOrganizationTableState } from "@refref/ui/lib/auth/organization-table-state";
-import { OrganizationTableViewOptions } from "@refref/ui/components/auth/organization/organization-table-view-options";
+import { OrganizationTableFilters } from "@refref/ui/components/auth/organization/organization-table-filters";
 
-const invitationColumnHelper = createOrganizationColumnHelper<Invitation>();
+// Local change: expiration affects displayed rows, facets and bulk actions together.
+const invitationColumnHelper = createOrganizationColumnHelper<ListedInvitation>();
 const invitationColumns = invitationColumnHelper.columns([
   invitationColumnHelper.accessor("email", {
     enableHiding: false,
@@ -79,7 +63,6 @@ const invitationColumns = invitationColumnHelper.columns([
   }),
 ]);
 const INVITATION_COLUMN_IDS = ["email", "createdAt", "role", "status"] as const;
-const EMPTY_INVITATIONS: Invitation[] = [];
 
 /** Props for the `OrganizationInvitations` component. */
 export type OrganizationInvitationsProps = {
@@ -94,10 +77,8 @@ export function OrganizationInvitations({
   ...props
 }: OrganizationInvitationsProps & ComponentProps<"div">) {
   const { authClient, localization } = useAuth<OrganizationAuthClient>();
-  const { localization: organizationLocalization, roles } =
-    useAuthPlugin(organizationPlugin);
-  const { data: invitations, isPending: invitationsPending } =
-    useListOrganizationInvitations(authClient);
+  const { localization: organizationLocalization } = useAuthPlugin(organizationPlugin);
+  const { invitations, isPending: invitationsPending } = useInvitationList(authClient);
 
   const canInvite = useHasPermission(authClient, {
     permissions: { invitation: ["create"] },
@@ -118,7 +99,7 @@ export function OrganizationInvitations({
     {
       atoms: tableState.atoms,
       columns: invitationColumns,
-      data: invitations ?? EMPTY_INVITATIONS,
+      data: invitations,
       enableRowSelection: (row) =>
         canCancel.data?.success === true && row.original.status === "pending",
       globalFilterFn: "includesString",
@@ -128,13 +109,9 @@ export function OrganizationInvitations({
   );
 
   const cancelInvitations = useCancelInvitation(authClient);
-  const roleFilter = String(table.getColumn("role")?.getFilterValue() ?? "all");
-  const statusFilter = String(
-    table.getColumn("status")?.getFilterValue() ?? "all",
-  );
-  const roleFacetRows = table.getColumn("role")?.getFacetedRowModel().flatRows;
-  const statusCounts = table.getColumn("status")?.getFacetedUniqueValues();
-  const selectedInvitations = table.getSelectedRowModel().rows;
+  const role = table.getColumn("role")?.getFilterValue();
+  const roleFilter = typeof role === "string" ? role : "all";
+  const selectedInvitations = table.getSelectedRowModel().rows.filter(row => row.getCanSelect());
   const showSelection = canCancel.data?.success === true;
   const visibleColumnCount = table.getVisibleLeafColumns().length;
 
@@ -168,171 +145,13 @@ export function OrganizationInvitations({
       </h3>
 
       <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <InputGroup className="min-w-0 sm:w-[220px]">
-            <InputGroupInput
-              type="search"
-              value={globalFilter}
-              onChange={(event) => table.setGlobalFilter(event.target.value)}
-              aria-label={organizationLocalization.search}
-              placeholder={organizationLocalization.search}
-              disabled={isPending}
-            />
-
-            <InputGroupAddon>
-              <Search className="text-muted-foreground" />
-            </InputGroupAddon>
-          </InputGroup>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              className={cn(buttonVariants({ size: "sm", variant: "outline" }))}
-              disabled={isPending}
-            >
-              <Filter />
-
-              {organizationLocalization.role}
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="start">
-              <DropdownMenuRadioGroup
-                value={roleFilter}
-                onValueChange={(value) =>
-                  table
-                    .getColumn("role")
-                    ?.setFilterValue(value === "all" ? undefined : value)
-                }
-              >
-                <DropdownMenuRadioItem value="all">
-                  {organizationLocalization.all}
-                </DropdownMenuRadioItem>
-
-                {Object.entries(roles).map(([key, label]) => (
-                  <DropdownMenuRadioItem key={key} value={key}>
-                    {label} (
-                    {roleFacetRows?.filter((row) =>
-                      hasMemberRole(row.original.role, key),
-                    ).length ?? 0}
-                    )
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              className={cn(buttonVariants({ size: "sm", variant: "outline" }))}
-              disabled={isPending}
-            >
-              <Filter />
-
-              {organizationLocalization.status}
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="start">
-              <DropdownMenuRadioGroup
-                value={statusFilter}
-                onValueChange={(value) =>
-                  table
-                    .getColumn("status")
-                    ?.setFilterValue(value === "all" ? undefined : value)
-                }
-              >
-                <DropdownMenuRadioItem value="all">
-                  {organizationLocalization.all}
-                </DropdownMenuRadioItem>
-
-                {(["pending", "accepted", "rejected", "canceled"] as const).map(
-                  (status) => (
-                    <DropdownMenuRadioItem key={status} value={status}>
-                      {organizationLocalization[
-                        status as keyof OrganizationLocalization
-                      ] ?? status}{" "}
-                      ({statusCounts?.get(status) ?? 0})
-                    </DropdownMenuRadioItem>
-                  ),
-                )}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <div className="ms-auto">
-            <OrganizationTableViewOptions
-              columns={[
-                {
-                  id: "createdAt",
-                  label: organizationLocalization.invitedAt,
-                  visible: table.getColumn("createdAt")?.getIsVisible() ?? true,
-                  onVisibleChange: (visible) =>
-                    table.getColumn("createdAt")?.toggleVisibility(visible),
-                },
-                {
-                  id: "role",
-                  label: organizationLocalization.role,
-                  visible: table.getColumn("role")?.getIsVisible() ?? true,
-                  onVisibleChange: (visible) =>
-                    table.getColumn("role")?.toggleVisibility(visible),
-                },
-                {
-                  id: "status",
-                  label: organizationLocalization.status,
-                  visible: table.getColumn("status")?.getIsVisible() ?? true,
-                  onVisibleChange: (visible) =>
-                    table.getColumn("status")?.toggleVisibility(visible),
-                },
-              ]}
-              disabled={isPending}
-              localization={organizationLocalization}
-            />
-          </div>
-        </div>
-
-        {(roleFilter !== "all" || statusFilter !== "all") && (
-          <div className="flex flex-wrap gap-2">
-            {roleFilter !== "all" && (
-              <Badge variant="secondary" className="gap-1">
-                {organizationLocalization.role}:{" "}
-                <span className="capitalize">
-                  {roles?.[roleFilter] ?? roleFilter}
-                </span>
-                <Button
-                  aria-label={organizationLocalization.clear}
-                  className="size-4 rounded-sm text-muted-foreground"
-                  onClick={() =>
-                    table.getColumn("role")?.setFilterValue(undefined)
-                  }
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <X className="size-3" />
-                </Button>
-              </Badge>
-            )}
-
-            {statusFilter !== "all" && (
-              <Badge variant="secondary" className="gap-1">
-                {organizationLocalization.status}:{" "}
-                {organizationLocalization[
-                  statusFilter as keyof OrganizationLocalization
-                ] ?? statusFilter}
-                <Button
-                  aria-label={organizationLocalization.clear}
-                  className="size-4 rounded-sm text-muted-foreground"
-                  onClick={() =>
-                    table.getColumn("status")?.setFilterValue(undefined)
-                  }
-                  size="icon-xs"
-                  type="button"
-                  variant="ghost"
-                >
-                  <X className="size-3" />
-                </Button>
-              </Badge>
-            )}
-          </div>
-        )}
+        <OrganizationTableFilters
+          table={table}
+          columns={["createdAt", "role", "status"]}
+          disabled={isPending}
+          globalFilter={globalFilter}
+          roleFilter={roleFilter}
+        />
 
         {selectedInvitations.length > 0 && (
           <OrganizationTableBulkAction

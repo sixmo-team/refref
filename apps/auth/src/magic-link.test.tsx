@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { RouterProvider } from "@tanstack/react-router";
 import type { AuthAppConfig } from "@refref/types";
@@ -56,7 +56,7 @@ beforeAll(() => {
 });
 
 afterEach(async () => {
-  await act(() => root.unmount());
+  await act(async () => root.unmount());
   container.remove();
   closeHistory();
   posts.length = 0;
@@ -70,14 +70,14 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(path: string, signInMethods: AuthAppConfig["signInMethods"]) {
+async function open(path: string, signInMethods: AuthAppConfig["signInMethods"], strict = false) {
   window.history.replaceState(null, "", path);
   const router = createAuthRouter({ appURL: app, trustedOrigins: [app], signInMethods });
   closeHistory = () => router.history.destroy();
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   await router.load();
-  await act(async () => root.render(<RouterProvider router={router} />));
+  await act(async () => root.render(strict ? <StrictMode><RouterProvider router={router} /></StrictMode> : <RouterProvider router={router} />));
   return router;
 }
 
@@ -86,7 +86,7 @@ const magic = () => buttons().find((button) => /email me a sign-in link/i.test(b
 const emailField = () => container.querySelector<HTMLInputElement>('input[type="email"]')!;
 
 async function typeInput(input: HTMLInputElement, value: string) {
-  await act(() => {
+  await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -201,6 +201,63 @@ it("does not offer password verification in a passwordless build", async () => {
   expect(container.querySelector('a[href^="/sign-in"]')).not.toBeNull();
 });
 
+it("programReturn: a successful password response starts just one navigation through the checked callback", async () => {
+  const router = await open(`/sign-in?redirectTo=${encodeURIComponent(join)}`, passwordOnly);
+  await typeEmail(email);
+  const callback = `${location.origin}/callback?redirectTo=${btoa(join).replace(/=+$/, "")}`;
+  const destinations: string[] = [];
+  const record = (url: string | URL) => { destinations.push(String(url)); };
+  // jsdom cannot leave the document. Observe both browser and SPA navigations
+  // while the first document request is still in flight.
+  const current = window.location;
+  vi.spyOn(window, "location", "get").mockReturnValue({
+    ...current, get href() { return current.href; }, set href(url) { record(url); },
+    assign: record, replace: record,
+  });
+  router.subscribe("onBeforeNavigate", ({ toLocation }) => record(toLocation.href));
+  network.mockImplementationOnce(async (input, init) => {
+    const body: unknown = await new Request(input, init).json();
+    expect(body).toMatchObject({ callbackURL: callback });
+    return Response.json({ redirect: true, url: callback, user: { id: "verified", email } });
+  });
+  await submitPassword();
+  expect(destinations).toEqual([callback]);
+});
+
+it("offers recovery instead of hanging when the verification request loses its connection", async () => {
+  network.mockRejectedValueOnce(new TypeError("private transport diagnostic"));
+  await open("/verify-email?token=synthetic-token", passwordOnly);
+  expect(buttons().some(button => button.textContent === "Try again")).toBe(true);
+  expect(container.textContent).not.toMatch(/synthetic-token|private transport diagnostic/);
+});
+
+it("allows an invited person to retry Accept after a lost connection", async () => {
+  network.mockResolvedValueOnce(Response.json({ user: { email } }))
+    .mockResolvedValueOnce(Response.json({
+      id: "inv_1", role: "member", organizationName: "Team", inviterEmail: "owner@example.test",
+    }));
+  await open(invite, passwordOnly);
+  const accept = buttons().find(button => button.textContent === "Accept")!;
+  network.mockRejectedValueOnce(new TypeError("private transport diagnostic"));
+  await act(async () => accept.click());
+  expect(accept.disabled).toBe(false);
+  expect(container.textContent).toMatch(/try again/i);
+  expect(container.textContent).not.toContain("private transport diagnostic");
+});
+
+it("keeps the wrong account visible and offers another attempt if sign-out fails", async () => {
+  network.mockResolvedValueOnce(Response.json({ user: { email } }))
+    .mockResolvedValueOnce(Response.json({ code: "YOU_ARE_NOT_THE_RECIPIENT_OF_THE_INVITATION" }, { status: 403 }));
+  await open(invite, passwordOnly);
+  const switchAccount = buttons().find(button => button.textContent === "Use another account")!;
+  network.mockRejectedValueOnce(new TypeError("private transport diagnostic"));
+  await act(async () => switchAccount.click());
+  expect(switchAccount.disabled).toBe(false);
+  expect(container.textContent).toContain(email);
+  expect(container.textContent).toMatch(/try again/i);
+  expect(container.textContent).not.toContain("private transport diagnostic");
+});
+
 it("allows verification resend without storage or a trusted return, but never turns it into a login", async () => {
   denyStorage();
   await open("/check-email?redirectTo=%2F%2Fforeign.test", { ...magicOnly, password: true });
@@ -278,7 +335,7 @@ it.each([true, false])("cleanReset: forgot password reaches the confirmation (st
   await submit();
   await vi.waitFor(() => expect(location.pathname).toBe("/reset-link-sent"));
   await vi.waitFor(() => expect(container.textContent).toContain("If an account uses"));
-  expect(container.textContent?.includes(email)).toBe(!blocked);
+  expect(container.textContent.includes(email)).toBe(!blocked);
   expect(posts[0]!.url.pathname).toBe("/api/auth/request-password-reset");
   expect(posts[0]!.body).toEqual({
     email, redirectTo: `${location.origin}/reset-password?redirectTo=${encodeURIComponent(join)}`,
@@ -319,7 +376,7 @@ it.each(["cancel", "success", "invalid", "missing"])("cleanReset: Back cannot re
 it("passwordless sign-up keeps the prefill in memory on its one redirect, not in the URL or links", async () => {
   await open(`/sign-up?${new URLSearchParams({ redirectTo: join, email })}`, magicOnly);
   await vi.waitFor(() => expect(location.pathname).toBe("/sign-in"));
-  await vi.waitFor(() => expect(emailField()?.value).toBe(email));
+  await vi.waitFor(() => expect(emailField().value).toBe(email));
   expect([...new URLSearchParams(location.search)]).toEqual([["redirectTo", join]]);
   for (const link of container.querySelectorAll("a")) expect(link.href).not.toContain("ada");
   expect(posts).toEqual([]);
@@ -342,4 +399,66 @@ it.each(["?", "#"])("does not reuse a %semail invitation hint for another invita
     expect(emailField().readOnly).toBe(false);
     expect(location.href).not.toContain("ada");
   }
+});
+
+it("cleanResend: sign-up can request a link without registering, and reports a service failure", async () => {
+  await open(`/sign-up?redirectTo=${encodeURIComponent(invite)}`, passwordOnly);
+  await typeEmail(corrected);
+  await follow("/check-email");
+  await vi.waitFor(() => expect(emailField().id).toBe("verification-email"));
+  expect(emailField().value).toBe(corrected);
+  responseStatus = 503;
+  await submit();
+  expect(posts.map(({ body }) => body)).toEqual([{ email: corrected, callbackURL: location.origin + invite }]);
+  expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/try again/i);
+  expect(container.textContent).not.toContain("Unknown address");
+});
+
+it("cleanResend: an expired verification preserves the invitation, not the spent token", async () => {
+  const callbackURL = location.origin + invite;
+  network.mockResolvedValueOnce(Response.json({ code: "TOKEN_EXPIRED" }, { status: 401 }));
+  await open(`/verify-email?${new URLSearchParams({ token: "spent", callbackURL })}`, passwordOnly);
+  await follow("/sign-in");
+  await vi.waitFor(() => expect(emailField().id).toBe("email"));
+  expect(location.href).not.toContain("spent");
+  await follow("/check-email");
+  await vi.waitFor(() => expect(emailField().id).toBe("verification-email"));
+  await typeEmail(corrected);
+  await submit();
+  expect(posts[0]!.body).toEqual({ email: corrected, callbackURL });
+});
+
+it.each(["session", "invitation"])("retries a temporary %s failure without treating the invitation as expired", async stage => {
+  const session = () => Response.json({ user: { email } });
+  if (stage === "invitation") network.mockResolvedValueOnce(session());
+  network.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await open(invite, passwordOnly);
+  expect(container.textContent).not.toMatch(/expired/i);
+  network.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json({
+    id: "inv_1", role: "member", organizationName: "Team", inviterEmail: "owner@example.test",
+  }));
+  await act(async () => buttons().find(button => button.textContent === "Try again")!.click());
+  await vi.waitFor(() => expect(buttons().some(button => button.textContent === "Accept")).toBe(true));
+  expect(posts).toEqual([]);
+});
+
+it("keeps the sign-out page open for a retry until Core confirms", async () => {
+  network.mockClear().mockRejectedValueOnce(new TypeError("private transport diagnostic"));
+  await open("/sign-out", passwordOnly, true);
+  await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/sign out/i));
+  expect(location.pathname).toBe("/sign-out");
+  const attempts = () => network.mock.calls.filter(([url]) =>
+    new URL(url instanceof Request ? url.url : url, location.origin).pathname === "/api/auth/sign-out");
+  expect(attempts()).toHaveLength(1);
+  expect(container.textContent).not.toContain("private transport diagnostic");
+  const retry = () => act(async () => buttons().find(button => button.textContent === "Try again")!.click());
+  network.mockResolvedValueOnce(Response.json({ success: false }));
+  await retry();
+  await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/sign out/i));
+  expect(location.pathname).toBe("/sign-out");
+  expect(attempts()).toHaveLength(2);
+  network.mockResolvedValueOnce(Response.json({ success: true }));
+  await retry();
+  await vi.waitFor(() => expect(location.pathname).toBe("/sign-in"));
+  expect(attempts()).toHaveLength(3);
 });

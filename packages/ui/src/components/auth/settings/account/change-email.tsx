@@ -3,18 +3,16 @@
 // Local change: RefRef edits this Better Auth UI registry file. Each edit
 // has a `Local change:` comment; keep them after a registry update.
 
-import { validateEmailAddress } from "@better-auth-ui/core";
 import { useAuth, useChangeEmail, useSession } from "@better-auth-ui/react";
 import { useEffect } from "react";
 import { toast } from "sonner";
 
 import { Card, CardContent, CardFooter } from "@refref/ui/components/ui/card";
-import { Field, FieldLabel } from "@refref/ui/components/ui/field";
 import { Input } from "@refref/ui/components/ui/input";
 import { Skeleton } from "@refref/ui/components/ui/skeleton";
 import { cn } from "@refref/ui/lib/utils";
 import {
-  isAuthFormFieldInvalid,
+  AuthEmailField,
   useAuthForm,
 } from "@refref/ui/components/auth/auth-form";
 
@@ -67,49 +65,17 @@ export function ChangeEmail({ className }: ChangeEmailProps) {
         <form.AuthFormRoot>
           <Card className={cn(className)}>
             <CardContent className="flex flex-col gap-6">
-              <form.AppField
-                name="email"
-                validators={{
-                  onChange: ({ value }) =>
-                    validateEmailAddress(value, {
-                      invalidMessage: localization.auth.invalidEmail,
-                      requiredMessage: localization.auth.fieldRequired,
-                    }),
-                }}
-              >
-                {(field) => {
-                  const isInvalid = isAuthFormFieldInvalid(field.state.meta);
-                  return (
-                    <Field data-invalid={isInvalid}>
-                      <FieldLabel htmlFor="email">
-                        {localization.auth.email}
-                      </FieldLabel>
-                      {session ? (
-                        <Input
-                          id="email"
-                          name={field.name}
-                          type="email"
-                          autoComplete="email"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(event) =>
-                            field.handleChange(event.target.value)
-                          }
-                          placeholder={localization.auth.emailPlaceholder}
-                          disabled={isPending}
-                          required
-                          aria-invalid={isInvalid}
-                        />
-                      ) : (
-                        <Skeleton>
-                          <Input className="invisible" />
-                        </Skeleton>
-                      )}
-                      <field.AuthFormFieldError />
-                    </Field>
-                  );
-                }}
-              </form.AppField>
+              {/* Local change: share the credential field but wait for the account. */}
+              <AuthEmailField
+                form={form}
+                fields={{ email: "email" }}
+                disabled={isPending}
+                fallback={session ? undefined : (
+                  <Skeleton>
+                    <Input className="invisible" />
+                  </Skeleton>
+                )}
+              />
             </CardContent>
 
             <CardFooter>

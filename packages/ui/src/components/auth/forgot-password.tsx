@@ -5,7 +5,7 @@
 
 import type { ReactNode } from "react";
 
-import { getViewURL, validateEmailAddress } from "@better-auth-ui/core";
+import { getViewURL } from "@better-auth-ui/core";
 import {
   useAuth,
   useFetchOptions,
@@ -19,17 +19,11 @@ import {
   CardTitle,
 } from "@refref/ui/components/ui/card";
 import {
-  Field,
   FieldDescription,
   FieldGroup,
-  FieldLabel,
 } from "@refref/ui/components/ui/field";
-import { Input } from "@refref/ui/components/ui/input";
 import { cn } from "@refref/ui/lib/utils";
-import {
-  isAuthFormFieldInvalid,
-  useAuthForm,
-} from "@refref/ui/components/auth/auth-form";
+import { AuthEmailField, useAuthForm } from "@refref/ui/components/auth/auth-form";
 import { RESET_LINK_SENT_STORAGE_KEY } from "@refref/ui/components/auth/reset-link-sent";
 import { saveEmailHint } from "@refref/ui/components/auth/email-hint";
 
@@ -108,43 +102,8 @@ export function ForgotPassword({ cardHeader, className, resetRedirect }: ForgotP
         <form.AppForm>
           <form.AuthFormRoot>
             <FieldGroup>
-              <form.AppField
-                name="email"
-                validators={{
-                  onChange: ({ value }) =>
-                    validateEmailAddress(value, {
-                      invalidMessage: localization.auth.invalidEmail,
-                      requiredMessage: localization.auth.fieldRequired,
-                    }),
-                }}
-              >
-                {(field) => {
-                  const isInvalid = isAuthFormFieldInvalid(field.state.meta);
-                  return (
-                    <Field data-invalid={isInvalid}>
-                      <FieldLabel htmlFor="email">
-                        {localization.auth.email}
-                      </FieldLabel>
-                      <Input
-                        id="email"
-                        name={field.name}
-                        type="email"
-                        autoComplete="email"
-                        placeholder={localization.auth.emailPlaceholder}
-                        required
-                        disabled={isPending}
-                        value={field.state.value}
-                        onBlur={field.handleBlur}
-                        onChange={(event) =>
-                          field.handleChange(event.target.value)
-                        }
-                        aria-invalid={isInvalid}
-                      />
-                      <field.AuthFormFieldError />
-                    </Field>
-                  );
-                }}
-              </form.AppField>
+              {/* Local change: share the sign-in email validator and native constraints. */}
+              <AuthEmailField form={form} fields={{ email: "email" }} disabled={isPending} />
 
               {Captcha && <div className="flex justify-center">{Captcha}</div>}
 

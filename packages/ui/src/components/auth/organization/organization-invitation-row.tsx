@@ -11,7 +11,7 @@ import {
   useHasPermission,
   useInviteMember,
 } from "@better-auth-ui/react/plugins/organization";
-import type { Invitation } from "better-auth/client";
+import { invitationStatusLabel, type ListedInvitation } from "@refref/ui/hooks/use-invitation-list";
 import { Send, X } from "lucide-react";
 import { toast } from "sonner";
 
@@ -28,8 +28,8 @@ import {
 } from "@refref/ui/components/auth/organization/organization-table-selection";
 
 export type OrganizationInvitationRowProps = {
-  invitation: Invitation;
-  selectableRow?: OrganizationSelectableRow<Invitation>;
+  invitation: ListedInvitation;
+  selectableRow?: OrganizationSelectableRow<ListedInvitation>;
   showCreatedAt?: boolean;
   showEmail?: boolean;
   showRole?: boolean;
@@ -83,16 +83,14 @@ export function OrganizationInvitationRow({
 
   const roleLabel = memberRoleLabels(invitation.role, roles).join(", ");
 
-  const statusLabel =
-    organizationLocalization[
-      invitation.status as keyof typeof organizationLocalization
-    ] ?? invitation.status;
+  // Local change: use the same live status as the table and invitation limit.
+  const { status } = invitation;
 
   if (cancelPermissionPending || invitePermissionPending) {
     return <OrganizationInvitationRowSkeleton />;
   }
 
-  const isPending = invitation.status === "pending";
+  const isPending = status === "pending";
 
   return (
     <TableRow
@@ -111,6 +109,9 @@ export function OrganizationInvitationRow({
         <TableCell>
           <div className="flex flex-col gap-1">
             <span className="font-medium text-sm">{invitation.email}</span>
+            <span className="text-muted-foreground text-xs">
+              Invited by {invitation.invitedBy || invitation.inviterId}
+            </span>
             {invitationFields.map((field) => {
               const value = formatAdditionalFieldValue(
                 (invitation as unknown as Record<string, unknown>)[field.name],
@@ -134,6 +135,14 @@ export function OrganizationInvitationRow({
             dateStyle: "short",
             timeStyle: "short",
           })}
+          {(isPending || status === "expired") && (
+            <div>
+              {isPending ? "Expires" : "Expired"}{" "}
+              <time dateTime={invitation.expiresAt.toISOString()}>
+                {invitation.expiresAt.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })}
+              </time>
+            </div>
+          )}
         </TableCell>
       )}
 
@@ -143,9 +152,9 @@ export function OrganizationInvitationRow({
         <TableCell className="text-sm">
           <Badge
             variant="secondary"
-            className={cn(statusBadgeClasses[invitation.status])}
+            className={cn(statusBadgeClasses[status])}
           >
-            {String(statusLabel)}
+            {invitationStatusLabel(status, organizationLocalization)}
           </Badge>
         </TableCell>
       )}
@@ -158,7 +167,9 @@ export function OrganizationInvitationRow({
               variant="outline"
               className="size-8"
               disabled={resendPending}
-              onClick={() =>
+              onClick={() => {
+                // A background tab may deliver the expiration timer after the click.
+                if (invitation.expiresAt.getTime() <= Date.now()) return;
                 resendInvitation({
                   ...Object.fromEntries(
                     invitationFields.flatMap((field) => {
@@ -174,8 +185,8 @@ export function OrganizationInvitationRow({
                     typeof resendInvitation
                   >[0]["role"],
                   resend: true,
-                })
-              }
+                });
+              }}
               aria-label={organizationLocalization.resendInvitation}
             >
               {resendPending ? <Spinner /> : <Send />}

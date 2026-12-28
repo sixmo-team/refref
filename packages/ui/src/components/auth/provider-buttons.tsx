@@ -2,7 +2,8 @@
 
 import { type AuthView, getProviderId } from "@better-auth-ui/core";
 import { useAuth } from "@better-auth-ui/react";
-import { useMemo } from "react";
+import type { ReactNode } from "react";
+import { FieldSeparator } from "@refref/ui/components/ui/field";
 
 import { cn } from "@refref/ui/lib/utils";
 import { ProviderButton } from "@refref/ui/components/auth/provider-button";
@@ -13,6 +14,41 @@ export type ProviderButtonsProps = {
 };
 
 export type SocialLayout = "auto" | "horizontal" | "vertical" | "grid";
+
+// Local change: a magic link is a separate sign-in method even without passwords.
+export function AuthMethods({
+  children,
+  view,
+  socialLayout,
+  socialPosition,
+  hasMagicLink,
+}: ProviderButtonsProps & {
+  children: ReactNode;
+  socialPosition: "top" | "bottom";
+  hasMagicLink?: boolean;
+}) {
+  const { socialProviders, emailAndPassword, localization } = useAuth();
+  const providers = !!socialProviders?.length && (
+    <ProviderButtons socialLayout={socialLayout} view={view} />
+  );
+  const separator = providers && (emailAndPassword.enabled || hasMagicLink) && (
+    <FieldSeparator
+      className={cn(
+        "*:data-[slot=field-separator-content]:bg-card text-xs flex items-center",
+        socialPosition === "top" && view === "signIn" && "m-0",
+      )}
+    >
+      {localization.auth.or}
+    </FieldSeparator>
+  );
+  return (
+    <div className="flex flex-col gap-6">
+      {socialPosition === "top" && <>{providers}{separator}</>}
+      {children}
+      {socialPosition === "bottom" && <>{separator}{providers}</>}
+    </div>
+  );
+}
 
 /**
  * Render sign-in buttons for configured social providers. Each button owns its own sign-in mutation
@@ -26,17 +62,9 @@ export function ProviderButtons({
 }: ProviderButtonsProps) {
   const { socialProviders } = useAuth();
 
-  const resolvedSocialLayout = useMemo(() => {
-    if (socialLayout === "auto") {
-      if (socialProviders?.length && socialProviders.length >= 4) {
-        return "horizontal";
-      }
-
-      return "vertical";
-    }
-
-    return socialLayout;
-  }, [socialLayout, socialProviders?.length]);
+  const resolvedSocialLayout = socialLayout === "auto"
+    ? (socialProviders?.length ?? 0) >= 4 ? "horizontal" : "vertical"
+    : socialLayout;
 
   return (
     <div
