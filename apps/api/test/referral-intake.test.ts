@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
 import { Effect } from "effect";
 import { authConfigFromEnv } from "@refref/auth";
-import { schema, type DBType } from "@refref/coredb";
+import { createDb, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import { coredbPlugin, errorServerOptions, errorsPlugin } from "@refref/utils";
 import betterAuthPlugin from "../src/plugins/better-auth.js";
@@ -69,7 +67,7 @@ const catalogServices = vi.hoisted((): Record<string, string> => ({
 vi.mock("@refref/referral", async (importOriginal) => {
   const original = await importOriginal<typeof import("@refref/referral")>();
   return {
-    webhookTransportFromEnv: original.webhookTransportFromEnv,
+    webhookEnvSchema: original.webhookEnvSchema,
     environmentMismatch: original.environmentMismatch,
     catalogOperations: original.catalogOperations.filter(
       (operation) => operation.name in catalogServices,
@@ -114,13 +112,11 @@ const body = {
 
 describe("canonical referral intake boundary", () => {
   let app: FastifyInstance;
-  let client: ReturnType<typeof postgres>;
   let db: DBType;
 
   beforeEach(async () => {
     vi.resetAllMocks();
-    client = postgres("postgresql://mock:mock@localhost:5432/mock");
-    db = drizzle(client, { schema });
+    db = createDb("postgresql://mock:mock@localhost:5432/mock");
     verifyApiKey.mockResolvedValue({
       valid: true,
       key: {
@@ -156,7 +152,7 @@ describe("canonical referral intake boundary", () => {
 
   afterEach(async () => {
     await app.close();
-    await client.end();
+    await db.$client.end();
   });
 
   it.each(routes)(

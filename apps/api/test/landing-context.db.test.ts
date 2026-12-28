@@ -119,11 +119,15 @@ it("short links and same-slug vanity links preserve only each merchant's ordered
         await db.insert(p.code).values({ id: code, projectId, programId, participantId, code });
         await db.insert(p.link).values({ id: code, projectId, codeId: code, productSlug, slug: "shared-vanity", destination });
       }
+      const oldProduct = "A".repeat(128), vanity = "b".repeat(128);
+      await db.insert(p.link).values({ id: "long-slug", projectId: p1.projectId, codeId: "summercode",
+        productSlug: oldProduct, slug: vanity, destination: stores[0][2] });
       const get = (path: string) => refer.inject({ url: "/r/" + path + "?to=https://else.test&refcode=shadow", headers: { host } });
       const before = await db.$count(schema.touch);
       for (const [path, expected] of [
         ["SUMMERCODE", "https://shop.example/offer?campaign=summer&tag=one&tag=two&refcode=summercode#checkout"],
         ["p1/SHARED-VANITY", "https://shop.example/offer?campaign=summer&tag=one&tag=two&refcode=summercode#checkout"],
+        [`${oldProduct}/${vanity.toUpperCase()}`, "https://shop.example/offer?campaign=summer&tag=one&tag=two&refcode=summercode#checkout"],
         ["p2/SHARED-VANITY", "https://other.example/join?campaign=winter&refcode=wintercode#signup"],
         ["WiNtErCoDe", "https://other.example/join?campaign=winter&refcode=wintercode#signup"],
       ] as const) {
@@ -187,16 +191,15 @@ it("real API and Refer logs omit private queries and rejected signup fields but 
         [refer, "/missing/a/b?email=private-nested", 404]] as const) {
         const start = lines.length;
         expect((await server.inject({ url, headers: { host } })).statusCode).toBe(status);
-        expect(lines.slice(start).map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({
-          res: expect.objectContaining({ statusCode: status }),
-        }));
+        const res: unknown = expect.objectContaining({ statusCode: status });
+        expect(lines.slice(start).map((line): unknown => JSON.parse(line))).toContainEqual(expect.objectContaining({ res }));
       }
       const invalid = await api.inject({ method: "POST", url: "/tracking/v1/track/signup", headers: { host, "x-api-key": key },
         payload: { productId: projectId, timestamp: "2024-01-01T00:00:00Z",
           payload: { userId: "private-user", email: "private-email@example.test", name: "private-name\u0000" } } });
       expect(invalid.statusCode).toBe(400);
       expect(await db.$count(schema.participant, eq(schema.participant.externalId, "private-user"))).toBe(0);
-      expect(lines.map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({ err: { type: "ReferralError", code: "invalid" } }));
+      expect(lines.map((line): unknown => JSON.parse(line))).toContainEqual(expect.objectContaining({ err: { type: "ReferralError", code: "invalid" } }));
       expect(lines.join("")).not.toMatch(/private-|token=|email=|insert into|params:|stack/i);
       expect(lines.join("").includes(key)).toBe(false);
     } finally { await Promise.all([api.close(), refer.close()]); }

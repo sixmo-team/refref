@@ -5,10 +5,6 @@ import { partnerKeyAccess, type PartnerAction, type PartnerKey } from "@refref/t
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 declare module "fastify" {
-  interface FastifyContextConfig {
-    // Only the dual-contract purchase route admits a second grant, on F.
-    frozenPurchaseHost?: string;
-  }
   interface FastifyRequest {
     partnerKey?: PartnerKey;
   }
@@ -39,9 +35,9 @@ export function partnerKeyGuard(auth: Auth, action: PartnerAction) {
       const access = partnerKeyAccess(result.key);
       if (!access)
         return reply.code(403).send({ error: "Forbidden", message: "API key does not have permissions for this organization" });
-      const frozenHost = request.routeOptions.config.frozenPurchaseHost;
-      if (!access.grant.actions.includes(action) &&
-          !(frozenHost && request.headers.host === frozenHost && access.grant.actions.includes("purchase")))
+      // Only F's dual-contract purchase endpoint can admit the dedicated purchase grant.
+      const frozen = request.trackingProfile === "partner" && request.routeOptions.config.classicAccess === "purchase";
+      if (!access.grant.actions.includes(action) && !(frozen && access.grant.actions.includes("purchase")))
         return reply.code(403).send({ error: "Forbidden", message: "Dedicated referral key cannot access this operation" });
       const count = await consumeRequestLimit(request.db, `partner:key:${access.id}`, 60_000);
       if (count.current > 120) return limited(reply, Math.max(1, Math.ceil(count.ttl / 1000)));

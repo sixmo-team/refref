@@ -15991,7 +15991,7 @@ components:
                     "helpText": { "type": "string", "maxLength": 1000 },
                     "termsUrl": { "type": "string", "maxLength": 500 },
                     "showBadge": { "type": "boolean" },
-                    "showRefereeNames": { "default": true, "type": "boolean" },
+                    "showRefereeNames": { "type": "boolean" },
                     "referralLink": { "type": "string" },
                     "referralCode": { "type": "string" },
                   },
@@ -16282,8 +16282,7 @@ components:
                             "helpText": { "type": "string", "maxLength": 1000 },
                             "termsUrl": { "type": "string", "maxLength": 500 },
                             "showBadge": { "type": "boolean" },
-                            "showRefereeNames":
-                              { "default": true, "type": "boolean" },
+                            "showRefereeNames": { "type": "boolean" },
                             "referralLink": { "type": "string" },
                             "referralCode": { "type": "string" },
                           },

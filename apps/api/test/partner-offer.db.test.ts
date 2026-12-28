@@ -57,7 +57,9 @@ it("lostResponse: strict money, one complete ACK, and no new intake once disable
   const { reservationId } = reserved.json<{ reservationId: string }>();
   const bill = f.bind(reservationId, "1005");
   expect((await post("bind", { ...bill, agreedMinor: 1005 })).statusCode).toBe(400);
+  expect((await post("bind", { ...bill, invoiceId: f.request.checkoutId })).statusCode).toBe(409);
   expect((await post("bind", bill)).statusCode).toBe(200);
+  expect((await post("settle", f.settle(reservationId, "1005", f.request.checkoutId))).statusCode).toBe(409);
   expect((await post("settle", f.settle(reservationId, "1004"))).statusCode).toBe(409);
   const input = f.settle(reservationId, "1005");
   const original = await post("settle", input);

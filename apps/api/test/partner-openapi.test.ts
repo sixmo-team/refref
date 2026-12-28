@@ -10,7 +10,6 @@ import { makeDb } from "./utils/fixtures.js";
 
 // Observe the complete application, including encapsulated plugins, as in the
 // native contract test. No handler or authorization hook is replaced.
-vi.unmock("@refref/coredb");
 const registered = vi.hoisted(() => new Set<string>());
 vi.mock("fastify", async (original) => {
   const fastify = await original<typeof FastifyModule>();

@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
 import { legacyWidgetClaimsSchema, legacyWidgetRequestSchema, type LegacyClaims } from "@refref/api-contracts/v1";
 import { consumeRequestLimit, schema } from "@refref/coredb";
-import { Database } from "@refref/coredb/effect";
 import { initializeLegacyWidget } from "@refref/referral";
 import { shareUrl } from "@refref/types";
 import { eq } from "drizzle-orm";
-import { Effect } from "effect";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { decodeJwt, errors, jwtVerify } from "jose";
 import type { ApiEnv } from "../../env.js";
-import { classicPaths, classicProfile } from "./profile.js";
+import { classicPaths } from "./profile.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -76,19 +74,13 @@ async function authenticate(request: FastifyRequest, reply: FastifyReply) {
 
 export function registerPartnerWidget(app: FastifyInstance, env: ApiEnv) {
   if (!env.PARTNER_ORIGIN) return;
-  const partner = new URL(env.PARTNER_ORIGIN);
+  const partnerBase = `${env.PARTNER_ORIGIN}/r`;
 
   app.decorateRequest("legacyWidgetUser", undefined);
   app.post(classicPaths.widget, {
     bodyLimit: 256 * 1024,
+    config: { classicAccess: "classic" },
     onRequest: [
-      async (request, reply) => {
-        reply.header("cache-control", "private, no-store");
-        if (!classicProfile(request.headers.host, env)) {
-          reply.callNotFound();
-          return reply;
-        }
-      },
       authenticate,
       async (request, reply) => {
         if (request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
@@ -105,22 +97,20 @@ export function registerPartnerWidget(app: FastifyInstance, env: ApiEnv) {
     const { workspaceId, claims } = request.legacyWidgetUser!;
     const body = legacyWidgetRequestSchema.safeParse(request.body);
     if (!body.success) return refuse(reply, 400);
-    const profile = classicProfile(request.headers.host, env)!;
-    const base = profile === "direct" ? env.CLASSIC_REFER_ORIGIN! : `${partner.origin}/r`;
-    return Effect.runPromise(initializeLegacyWidget(workspaceId, claims, body.data, profile).pipe(
-      Effect.provideService(Database, request.db),
-      Effect.match({
-        onSuccess: ({ config, code }) => ({ ...config, referralLink: shareUrl(base, code) }),
-        onFailure: failure => {
-          switch (failure.code) {
-            case "invalid": return refuse(reply, 400);
-            case "not_found": return refuse(reply, 404);
-            case "forbidden":
-            case "conflict": return refuse(reply, 403);
-            default: throw failure;
-          }
-        },
-      }),
-    ));
+    const profile = request.trackingProfile;
+    const base = profile === "direct" ? env.CLASSIC_REFER_ORIGIN : partnerBase;
+    if (!profile || !base) throw new Error("Missing tracking profile");
+    const result = await request.runService(initializeLegacyWidget(workspaceId, claims, body.data, profile));
+    if (result._tag === "Success") {
+      const { config, code } = result.success;
+      return { ...config, referralLink: shareUrl(base, code) };
+    }
+    switch (result.failure.code) {
+      case "invalid": return refuse(reply, 400);
+      case "not_found": return refuse(reply, 404);
+      case "forbidden":
+      case "conflict": return refuse(reply, 403);
+      default: throw result.failure;
+    }
   });
 }

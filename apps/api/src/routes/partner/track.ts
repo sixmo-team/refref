@@ -1,17 +1,10 @@
-import type { PurchaseAck } from "@refref/api-contracts/v1";
-import { Database } from "@refref/coredb/effect";
-import { acceptClassic, recordMinorPurchase, type ReferralError } from "@refref/referral";
-import { Effect } from "effect";
+import { acceptClassic, recordMinorPurchase } from "@refref/referral";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { eligibilityConflict, refused } from "./errors.js";
 
-export function refused(reply: FastifyReply, statusCode: number, code: string, message: string, direct = false) {
-  if (direct && code === "INVALID_REQUEST") message = "Invalid request body.";
-  return reply.code(statusCode).send(direct ? { success: false, message } : { success: false, code, statusCode, message });
-}
-
-export function track(kind: "signup" | "purchase", partner: string) {
+export function track(kind: "signup" | "purchase") {
   return async (request: FastifyRequest, reply: FastifyReply) => {
-    const direct = request.headers.host !== partner;
+    const direct = request.trackingProfile === "direct";
     const key = request.partnerKey!;
     const body = request.body;
     if (!body || typeof body !== "object" || !("payload" in body) || !body.payload || typeof body.payload !== "object")
@@ -26,35 +19,27 @@ export function track(kind: "signup" | "purchase", partner: string) {
     if (minor ? direct || !key.grant.actions.includes("purchase") : !key.grant.actions.includes("classic"))
       return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
 
-    const operation: Effect.Effect<Pick<PurchaseAck, "success" | "message" | "eventId">, ReferralError, Database> = minor
-      ? recordMinorPurchase(key, body)
-      : acceptClassic(key, direct ? "direct" : "partner", kind, body);
-    return Effect.runPromise(operation.pipe(
-      Effect.provideService(Database, request.db),
-      Effect.match({
-        onSuccess: ack => ack,
-        onFailure: failure => {
-          if ("reason" in failure) {
-            if (failure.reason === "self") return refused(reply, 409, "REFERRAL_SELF_REFERRAL", failure.message);
-            if (failure.reason === "claimed") return refused(reply, 409, "REFERRAL_NOT_FIRST_PAYMENT", failure.message);
-          }
-          switch (failure.code) {
-            case "invalid":
-              request.log.info({ err: { type: "ReferralError", code: failure.code } }, "Partner request refused");
-              return refused(reply, 400, "INVALID_REQUEST", "Invalid request body", direct);
-            case "unavailable": return refused(reply, 503, "REFERRAL_UNAVAILABLE", "Referral service unavailable", direct);
-            case "forbidden":
-            case "environment_mismatch": return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
-            case "not_found":
-              if (!minor && "programId" in body)
-                return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
-              return refused(reply, 404, "NOT_FOUND", "Resource not found", direct);
-            case "conflict":
-            case "facts_conflict": return refused(reply, 409, "PURCHASE_CONFLICT", "Conflicting purchase facts", direct);
-            default: throw failure;
-          }
-        },
-      }),
-    ));
+    const result = minor
+      ? await request.runService(recordMinorPurchase(key, body))
+      : await request.runService(acceptClassic(key, direct ? "direct" : "partner", kind, body));
+    if (result._tag === "Success") return result.success;
+    const { failure } = result;
+    const conflict = eligibilityConflict(reply, failure);
+    if (conflict) return conflict;
+    switch (failure.code) {
+      case "invalid":
+        request.log.info({ err: { type: "ReferralError", code: failure.code } }, "Partner request refused");
+        return refused(reply, 400, "INVALID_REQUEST", "Invalid request body", direct);
+      case "unavailable": return refused(reply, 503, "REFERRAL_UNAVAILABLE", "Referral service unavailable", direct);
+      case "forbidden":
+      case "environment_mismatch": return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
+      case "not_found":
+        if (!minor && "programId" in body)
+          return refused(reply, 403, "FORBIDDEN", "API key cannot access this operation", direct);
+        return refused(reply, 404, "NOT_FOUND", "Resource not found", direct);
+      case "conflict":
+      case "facts_conflict": return refused(reply, 409, "PURCHASE_CONFLICT", "Conflicting purchase facts", direct);
+      default: throw failure;
+    }
   };
 }

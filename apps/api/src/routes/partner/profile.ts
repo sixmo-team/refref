@@ -3,17 +3,25 @@ import type { ApiEnv } from "../../env.js";
 
 export type ClassicProfile = "direct" | "partner";
 
-/** Only the gateway's fixed upstream authority selects a profile. */
-export function classicProfile(host: string | undefined, env: ApiEnv): ClassicProfile | undefined {
-  if (!host || !env.PARTNER_ORIGIN) return undefined;
-  // originSchema already canonicalizes each HTTP(S) origin (no path or
-  // trailing slash). Compare the entire authority, including its port.
-  const partner = env.PARTNER_ORIGIN;
-  if (host === partner.slice(partner.indexOf("://") + 3)) return "partner";
-  const direct = env.CLASSIC_API_ORIGIN;
-  if (direct && env.CLASSIC_REFER_ORIGIN && host === direct.slice(direct.indexOf("://") + 3))
-    return "direct";
-  return undefined;
+declare module "fastify" {
+  interface FastifyRequest {
+    trackingProfile: ClassicProfile | null;
+  }
+  interface FastifyContextConfig {
+    // All other tracking endpoints are partner-only.
+    classicAccess?: "classic" | "purchase";
+  }
+}
+
+/** Only the gateway's fixed Host selects a profile, never Origin or forwarding headers. */
+export function profileForHost(env: ApiEnv) {
+  const partner = env.PARTNER_ORIGIN && new URL(env.PARTNER_ORIGIN).host;
+  const direct = env.CLASSIC_API_ORIGIN && env.CLASSIC_REFER_ORIGIN && new URL(env.CLASSIC_API_ORIGIN).host;
+  return (host: string | undefined): ClassicProfile | null => {
+    if (!host || !partner) return null;
+    if (host === partner) return "partner";
+    return host === direct ? "direct" : null;
+  };
 }
 
 // Fastify registers these under /tracking/v1. Neither external document
