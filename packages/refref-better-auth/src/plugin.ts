@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { identifyParticipantSchema } from "@refref/api-contracts/v1";
 import type {
   AuthContext,
@@ -6,6 +7,7 @@ import type {
   User,
 } from "better-auth";
 import { createAuthEndpoint, createAuthMiddleware } from "better-auth/api";
+import { parseCookies } from "better-call";
 import { getDomain } from "tldts";
 import { z } from "zod";
 import type { RefRefPluginOptions, SignupTrackingData } from "./types";
@@ -39,8 +41,14 @@ const organizationSchema = z.object({
   members: z.array(z.object({ userId: z.string().min(1) })),
 });
 
-const cookieHandle = (context: GenericEndpointContext) =>
-  handleSchema.safeParse(context.getCookie(handleCookie)).data;
+function cookieHandle(context: GenericEndpointContext) {
+  // Before hooks can create a user before Better Call binds the endpoint.
+  // Use its same first-value cookie semantics on the raw request context.
+  const value = typeof context.getCookie === "function"
+    ? context.getCookie(handleCookie)
+    : parseCookies((context.headers ?? context.request?.headers)?.get("cookie") ?? "").get(handleCookie);
+  return handleSchema.safeParse(value).data;
+}
 /** A user of the Better Auth anonymous plugin. Its creation is not an
  * account creation, so it identifies nothing and signs up
  * nothing; the account that it later links to is the creation. */
@@ -97,21 +105,10 @@ function challengeOf(
   const code = colon < 0 ? row.value : row.value.slice(0, colon);
   return `email-otp\n${row.identifier}\n${code}`;
 }
-const encoder = new TextEncoder();
 /** The reference key of a challenge: its HMAC with the Better Auth secret,
  * so the key shows no token, code, or email. */
-async function referenceKey(secret: string, challenge: string) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await crypto.subtle.sign("HMAC", key, encoder.encode(challenge));
-  return Array.from(new Uint8Array(mac), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+function referenceKey(secret: string, challenge: string) {
+  return createHmac("sha256", secret).update(challenge).digest("hex");
 }
 /** The requests in which the creator of an account verifies its email: the
  * consumption of the verification link or of the verification code. Another
@@ -142,7 +139,8 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
   if (
     !options.apiKey ||
     !options.apiUrl ||
-    !options.projectId?.trim() ||
+    !options.projectId ||
+    !options.projectId.trim() ||
     typeof options.resolveSignup !== "function"
   )
     throw new Error(
@@ -152,10 +150,6 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
   const { projectId } = options;
   const person = options.milestone === "group-created" ? undefined : options;
   const group = options.milestone === "group-created" ? options : undefined;
-  // The reference key of the challenge that a request consumed.
-  const consumed = new WeakMap<GenericEndpointContext, string>();
-  // The requests that verify the email of a user.
-  const verifying = new WeakSet<GenericEndpointContext>();
 
   const report = async (
     auth: AuthContext,
@@ -220,14 +214,14 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
     user: User,
     request: Request | undefined,
     handle: string | undefined,
-    key?: () => Promise<string | undefined>,
+    key?: string | (() => Promise<string>),
   ) =>
     run(auth, async () => {
       const fact = await resolver.resolveSignup({
         user: signupUser(user),
         request,
       });
-      const reference = await key?.();
+      const reference = typeof key === "function" ? await key() : key;
       const failed =
         reference &&
         (await send(auth, {
@@ -246,6 +240,9 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
   return {
     id: "refref-analytics",
     init(auth) {
+      // Hook state belongs to this Better Auth instance and endpoint request.
+      const consumed = new WeakMap<GenericEndpointContext, string>();
+      const verifying = new WeakSet<GenericEndpointContext>();
       // The plugin sees a consumed challenge only through the delete hook of
       // a verification row in the database.
       const references =
@@ -290,14 +287,13 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
                     });
                     return;
                   }
-                  const key = context ? consumed.get(context) : undefined;
                   await signUpPerson(
                     auth,
                     person,
                     user,
                     context?.request,
                     handle,
-                    () => Promise.resolve(key),
+                    context ? consumed.get(context) : undefined,
                   );
                 },
               },
@@ -364,7 +360,7 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
                     )
                   )
                     return;
-                  const key = await referenceKey(auth.secret, challenge);
+                  const key = referenceKey(auth.secret, challenge);
                   await run(auth, async () => {
                     await send(auth, {
                       operation: "identify",
@@ -376,20 +372,17 @@ export const refrefAnalytics = (options: RefRefPluginOptions) => {
               delete: {
                 // The cleanup of a request also deletes expired rows; the
                 // consumed challenge is its first live row.
-                async after(verification, context) {
-                  if (!references || !context || consumed.has(context)) return;
-                  if (verification.expiresAt < new Date()) return;
-                  const challenge = challengeOf(
-                    context,
-                    verification,
-                    "consume",
-                    codes,
-                  );
-                  if (challenge)
-                    consumed.set(
-                      context,
-                      await referenceKey(auth.secret, challenge),
-                    );
+                after(verification, context) {
+                  if (
+                    references &&
+                    context &&
+                    !consumed.has(context) &&
+                    verification.expiresAt >= new Date()
+                  ) {
+                    const challenge = challengeOf(context, verification, "consume", codes);
+                    if (challenge) consumed.set(context, referenceKey(auth.secret, challenge));
+                  }
+                  return Promise.resolve();
                 },
               },
             },

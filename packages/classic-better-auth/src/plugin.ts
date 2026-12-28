@@ -25,6 +25,7 @@ export function refrefAnalytics(options: RefRefPluginOptions): BetterAuthPlugin 
                       userId: user.id,
                       email: user.email,
                       name: user.name,
+                      // Middleware can create users before Better Call binds getCookie.
                       refcode: context ? extractRefcodeFromContext(context, cookieName) : undefined,
                     };
                     const event = { timestamp: new Date().toISOString(), productId, programId };

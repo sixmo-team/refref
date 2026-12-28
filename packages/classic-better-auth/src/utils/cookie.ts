@@ -1,11 +1,13 @@
 import { parseCookies } from "better-call";
 
+const defaultCookieName = "refref-refcode";
+
 type CookieHeaders = Headers | Record<string, string>;
 type CookieRequest = Request | { headers?: CookieHeaders };
 
 export function extractRefcodeFromRequest(
   request: CookieRequest | CookieHeaders,
-  cookieName = "refref-refcode",
+  cookieName = defaultCookieName,
 ): string | undefined {
   // A raw header map may itself contain a header named "headers".
   const headers = "headers" in request && typeof request.headers !== "string"

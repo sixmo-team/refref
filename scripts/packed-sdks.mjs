@@ -25,13 +25,13 @@ export async function packedSDKs(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.ok(!dir.startsWith(`${root}/`), "TMPDIR must be outside the checkout");
   await writeFile(join(dir, "package.json"), JSON.stringify({ private: true }));
-  await linkPackage(classicDir, dir, "better-auth");
-  for (const peer of ["@types/node", "bun-types"]) await linkPackage(classicDir, dir, peer);
+  const optionalPeers = ["@types/node", "bun-types"];
+  for (const peer of ["better-auth", ...optionalPeers]) await linkPackage(classicDir, dir, peer);
+  const packedFiles = new Set();
   for (const [name, cwd] of [[classicName, classicDir], [nativeName, nativeDir]]) {
     const pkg = await manifest(cwd);
     assert.equal(pkg.name, name);
     if (name === classicName) assert.notEqual(pkg.version, "0.1.0");
-    const before = new Set(await readdir(dir));
     execFileSync("pnpm", ["pack", "--pack-destination", dir], {
       cwd,
       env: {
@@ -42,15 +42,16 @@ export async function packedSDKs(t) {
       },
       stdio: "inherit",
     });
-    const archives = (await readdir(dir)).filter((file) => !before.has(file) && file.endsWith(".tgz"));
+    const archives = (await readdir(dir)).filter(file => file.endsWith(".tgz") && !packedFiles.has(file));
     assert.equal(archives.length, 1);
+    packedFiles.add(archives[0]);
     const pkgDir = join(dir, "node_modules", name);
     await mkdir(pkgDir, { recursive: true });
     execFileSync("tar", ["-xzf", join(dir, archives[0]), "--strip-components=1", "-C", pkgDir]);
     const packed = await manifest(pkgDir);
     assert.equal(packed.name, name);
     assert.equal(packed.peerDependencies["better-auth"], "^1.7.32");
-    for (const peer of ["@types/node", "bun-types"]) {
+    for (const peer of optionalPeers) {
       assert.ok(packed.peerDependencies[peer] && packed.peerDependenciesMeta[peer].optional);
     }
     for (const dep of Object.keys(packed.dependencies)) {

@@ -1,4 +1,5 @@
 import { env } from "node:process";
+import { setTimeout as wait } from "node:timers/promises";
 import { isBuiltInEventType, referralIdentifierSchema, sdkApiBase } from "@refref/types";
 import {
   eventIntakeMember,
@@ -60,7 +61,7 @@ export class RefRefAPIClient {
   readonly #apiKey: string;
   readonly #apiUrl: string;
   constructor(apiKey: string, apiUrl: string) {
-    if (!apiKey?.trim()) throw new TypeError("RefRef API key is required");
+    if (!apiKey || !apiKey.trim()) throw new TypeError("RefRef API key is required");
     this.#apiKey = apiKey;
     this.#apiUrl = sdkApiBase(apiUrl, env.NODE_ENV === "development" || env.NODE_ENV === "test");
   }
@@ -117,7 +118,7 @@ export class RefRefAPIClient {
       } catch (error) {
         const delay = retryDelaysMs[attempt];
         if (delay === undefined || !transient(error)) throw error;
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await wait(delay);
       }
     }
   }
@@ -143,11 +144,19 @@ export class RefRefAPIClient {
   }
   /** `POST /v1/identify`. */
   async identify(body: IdentifyInput) {
-    return this.post(
-      "/v1/identify",
-      identifyMember(body).parse(body),
-      identifyResponseSchema,
-    );
+    const request = identifyMember(body).parse(body);
+    // The three operations share a route. A different receipt, or a reference
+    // still waiting for its participant, must not release a pending signup.
+    return this.post("/v1/identify", request, identifyResponseSchema.refine((receipt) => {
+      if ("handle" in request && (!("handle" in receipt) ||
+          receipt.handle !== request.handle ||
+          !referralIdentifierSchema.safeParse(receipt.identificationId).success)) return false;
+      if ("participant" in request && (!("participantId" in receipt) ||
+          !referralIdentifierSchema.safeParse(receipt.participantId).success)) return false;
+      return !("reference" in request) || ("reference" in receipt &&
+        receipt.reference.key === request.reference.key &&
+        ("handle" in request || receipt.reference.resolvedAt !== null));
+    }));
   }
   /** Sends a call of the plugin again, for example one that `onError` kept. */
   deliver(delivery: RefRefDelivery) {

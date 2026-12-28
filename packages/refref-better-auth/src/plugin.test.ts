@@ -1,4 +1,5 @@
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { createAuthMiddleware } from "better-auth/api";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import {
   admin,
@@ -80,6 +81,7 @@ function setup(
     verifyEmail?: boolean;
     reuseCodes?: boolean;
     baseURL?: string;
+    hooks?: BetterAuthOptions["hooks"];
   } = {},
 ) {
   const links: string[] = [];
@@ -99,6 +101,7 @@ function setup(
   });
   const auth = betterAuth({
     baseURL: config.baseURL ?? "http://localhost:3000",
+    hooks: config.hooks,
     secret: "refref-better-auth-test-secret-0123456789",
     database: memoryAdapter({
       user: [],
@@ -185,6 +188,23 @@ describe("configuration", () => {
 });
 
 describe("account-created milestone", () => {
+  it("identifies the same first handle when middleware creates the account", async () => {
+    const calls = stubFetch();
+    const { auth } = setup({}, {
+      hooks: {
+        before: createAuthMiddleware(async ctx => {
+          if (ctx.path === "/ok") await ctx.context.internalAdapter.createUser({
+            name: "Ada", email: "middleware@example.test", emailVerified: true,
+          }, { method: "email-password" });
+        }),
+      },
+    });
+    await auth.api.ok({ headers: browser("hdl_second", ["refref_handle=hdl_%66irst"]) });
+    expect(calls).toMatchObject([{
+      path: "/v1/track/events",
+      body: { type: "signup", identify: { handle: "hdl_first" } },
+    }]);
+  });
   it("sends one signup that identifies the browser's handle at email sign-up", async () => {
     const calls = stubFetch();
     const { auth } = setup();
@@ -689,12 +709,18 @@ describe("failures", () => {
     );
   });
 
-  it("holds the signup when the reference does not resolve, and reports both calls in order", async () => {
-    const calls = stubFetch((call) =>
-      call.path === "/v1/identify" && !call.body.handle
-        ? json({}, 503)
-        : accept(call),
-    );
+  it.each(["unavailable", "wrong key", "unresolved"])("holds the signup and reports both calls in order when reference resolution is %s", async (failure) => {
+    const calls = stubFetch((call) => {
+      if (call.path !== "/v1/identify" || call.body.handle) return accept(call);
+      if (failure === "unavailable") return json({}, 503);
+      const { key } = call.body.reference as { key: string };
+      return json({
+        success: true, participantId: "prt_1",
+        reference: failure === "wrong key"
+          ? { key: "another", expiresAt: at, resolvedAt: at }
+          : { key, expiresAt: at, resolvedAt: null },
+      });
+    });
     const onError = vi.fn<NonNullable<RefRefPluginOptions["onError"]>>();
     const { auth, links } = setup({ onError });
     await auth.api.signInMagicLink({

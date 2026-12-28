@@ -117,6 +117,19 @@ describe("canonical API client", () => {
     expect(sentBody(fetcher)).toEqual(body);
   });
 
+  it.each([
+    { handle: "hdl_other", participantId: "prt" },
+    { handle: "hdl_1", participantId: " " },
+    { handle: "hdl_1", identificationId: "", participantId: "prt" },
+    { handle: "hdl_1", reference: { key: "digest", expiresAt: fact.occurredAt, resolvedAt: null } },
+  ])("rejects an unrelated or incomplete handle receipt without retry: %o", async (receipt) => {
+    const fetcher = stub(json({ success: true, identificationId: "idn", identifiedAt: fact.occurredAt, ...receipt }));
+    await expect(client().identify({
+      projectId: "project", participant: fact.participant, handle: "hdl_1",
+    })).rejects.toMatchObject({ name: "RefRefAPIError", status: 200 });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("refuses an invalid body before it sends it", async () => {
     const fetcher = stub();
     await expect(

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { betterAuth } from "better-auth";
+import { createAuthMiddleware } from "better-auth/api";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { refrefAnalytics } from "./plugin";
@@ -117,4 +118,24 @@ it("rejects missing plugin key or product before tracking", () => {
 
 it("fails locally for a missing API destination, even with a custom callback", () => {
   expect(() => refrefAnalytics({ ...options, apiUrl: "", customSignupTrack: async () => {} })).toThrow();
+});
+
+it("tracks a user created by middleware exactly once with the decoded referral cookie", async () => {
+  const events: SignupTrackingData[] = [];
+  const auth = betterAuth({
+    baseURL,
+    secret: randomUUID(),
+    database: memoryAdapter({ user: [], session: [], account: [], verification: [] }),
+    telemetry: { enabled: false },
+    plugins: [refrefAnalytics({ ...options, customSignupTrack: async event => { events.push(event); } })],
+    hooks: {
+      before: createAuthMiddleware(async ctx => {
+        if (ctx.path === "/ok") await ctx.context.internalAdapter.createUser({
+          name: "Fixture", email: "middleware@example.test", emailVerified: true,
+        }, { method: "email-password" });
+      }),
+    },
+  });
+  await auth.api.ok({ headers });
+  expect(events).toEqual([expect.objectContaining({ email: "middleware@example.test", refcode: "FROM/LINK" })]);
 });

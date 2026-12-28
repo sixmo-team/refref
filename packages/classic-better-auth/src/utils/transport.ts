@@ -12,24 +12,17 @@ async function readJson(response: Response): Promise<unknown> {
     await response.body?.cancel();
     throw new Error("Response too large");
   }
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Missing response body");
+  if (!response.body) throw new Error("Missing response body");
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let bytes = 0;
   let text = "";
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > limit) throw new Error("Response too large");
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    return JSON.parse(text + decoder.decode());
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
+  // ReadableStream's iterator cancels on early exit and releases its lock.
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > limit) throw new Error("Response too large");
+    text += decoder.decode(chunk, { stream: true });
   }
+  return JSON.parse(text + decoder.decode());
 }
 
 /** A classic POST has no general idempotency guarantee. Never follow or
