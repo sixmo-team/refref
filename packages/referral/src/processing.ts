@@ -1,5 +1,5 @@
 import { schema } from "@refref/coredb";
-import { and, asc, eq, inArray, isNull, lt, lte, min } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, lte, min, ne, notExists, or } from "drizzle-orm";
 import { Effect } from "effect";
 import { z } from "zod";
 import {
@@ -20,7 +20,6 @@ import {
 import {
   binaryCompare,
   operation,
-  retryAt,
   transaction,
   type Principal,
   type Transaction,
@@ -48,23 +47,40 @@ const pendingFact = (projectId: string) =>
  * Needs the `eventDecision` left join. Every Event gets a decision, of every
  * type.
  */
-const undecidedEvent = (projectId: string) =>
+const undecidedEvent = (tx: Transaction, projectId: string) =>
   and(
     eq(schema.event.projectId, projectId),
     eq(schema.event.processingState, "pending"),
     isNull(schema.conversionAttribution.id),
+    // Apply this both at discovery and under the party lock. An unrelated
+    // fact must not requeue every unresolved renewal ahead of due rewards.
+    or(
+      ne(schema.event.processingReason, "subscription_origin_unresolved"),
+      notExists(
+        tx.select({ id: schema.purchase.id }).from(schema.purchase)
+          .innerJoin(schema.subscription, and(
+            eq(schema.subscription.projectId, schema.purchase.projectId),
+            eq(schema.subscription.id, schema.purchase.subscriptionId),
+          ))
+          .where(and(
+            eq(schema.purchase.projectId, schema.event.projectId),
+            eq(schema.purchase.eventId, schema.event.id),
+            eq(schema.subscription.originState, "unresolved"),
+          )),
+      ),
+    ),
   );
 
-/** A future fact waits until it occurs; other waits back off. */
+/** Only future facts wait here. A renewal without an origin is still
+ * due for loyalty; the reward pass schedules its backoff. */
 function nextAttempt(
   result: AttributionResult | undefined,
   row: Fact | Event,
   now: Date,
 ) {
-  if (result?.state !== "pending") return now;
-  return result.reason === "fact_in_future"
+  return result?.state === "pending" && result.reason === "fact_in_future"
     ? row.occurredAt
-    : retryAt(now, row.attemptCount);
+    : now;
 }
 
 async function processFact(
@@ -252,9 +268,9 @@ async function holdLaterItems(
 
 /**
  * One pass over a due participant under its party lock: every
- * pending SubscriptionFact and every pending Event without a decision of which
- * it is the participant, in `(receivedAt, occurredAt, id)` order, whatever its
- * `nextAttemptAt`. Each fact is decided as it arrived: with
+ * pending SubscriptionFact and undecided Event eligible for attribution,
+ * in `(receivedAt, occurredAt, id)` order. A failed item holds the pass until
+ * its retry is due. Each fact is decided as it arrived: with
  * the identifications received by then, and with the referral only when its
  * binding fact arrived at or before it, also for a future fact that waited
  * (`resolveBinding`). Each item runs in its own savepoint. A failed item
@@ -287,7 +303,7 @@ async function processParticipant(
       .leftJoin(schema.conversionAttribution, eventDecision)
       .where(
         and(
-          undecidedEvent(projectId),
+          undecidedEvent(tx, projectId),
           eq(schema.event.participantId, participantId),
         ),
       )
@@ -316,7 +332,8 @@ async function processParticipant(
   await lockCandidateCodeOwners(tx, party);
   for (const [index, item] of items.entries()) {
     const { row, table, work } = item;
-    if (await runLockedItem(tx, projectId, table, row, counts, work)) continue;
+    const retryWaiting = row.processingReason === "processing_error" && row.nextAttemptAt > cutoff;
+    if (!retryWaiting && await runLockedItem(tx, projectId, table, row, counts, work)) continue;
     await holdLaterItems(tx, projectId, item, items.slice(index + 1));
     return;
   }
@@ -358,7 +375,7 @@ export const processAttributionBatch = (principal: Principal, input: unknown) =>
               .leftJoin(schema.conversionAttribution, eventDecision)
               .where(
                 and(
-                  undecidedEvent(body.projectId),
+                  undecidedEvent(tx, body.projectId),
                   lte(schema.event.nextAttemptAt, cutoff),
                 ),
               ),

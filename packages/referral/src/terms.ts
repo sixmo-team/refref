@@ -162,6 +162,27 @@ async function insertTerms(
   };
 }
 
+// Hold the program through the rule write so End cannot pass the check.
+async function editableProgram(
+  tx: Transaction,
+  projectId: string,
+  programId: string,
+) {
+  const [program] = await tx
+    .select({ kind: schema.program.kind, status: schema.program.status })
+    .from(schema.program)
+    .where(
+      and(
+        eq(schema.program.projectId, projectId),
+        eq(schema.program.id, programId),
+      ),
+    )
+    .for("share");
+  if (!program) fail("not_found", "Program not found.");
+  refuseEndedProgram(program);
+  return program;
+}
+
 export async function createBenefitRuleInTransaction(
   tx: Transaction,
   principal: Principal,
@@ -174,21 +195,7 @@ export async function createBenefitRuleInTransaction(
     .from(schema.project)
     .where(eq(schema.project.id, body.projectId))
     .for("update");
-  const [program] = await tx
-    .select({
-      id: schema.program.id,
-      kind: schema.program.kind,
-      status: schema.program.status,
-    })
-    .from(schema.program)
-    .where(
-      and(
-        eq(schema.program.projectId, body.projectId),
-        eq(schema.program.id, body.programId),
-      ),
-    );
-  if (!program) fail("not_found", "Program not found.");
-  refuseEndedProgram(program);
+  const program = await editableProgram(tx, body.projectId, body.programId);
   // What the Program is about decides its roles.
   validateBenefitRuleRole(program.kind, body.beneficiaryRole);
   const publishedAt = await serverNow(tx);
@@ -221,10 +228,9 @@ const publishTermsSchema = consoleContracts[
   "benefitRules.publishTerms"
 ].request.safeExtend({ projectId: referralIdentifierSchema });
 
-async function publishRewardTermsInTransaction(
+async function editableRule(
   tx: Transaction,
-  principal: Principal,
-  body: ReturnType<typeof publishTermsSchema.parse>,
+  body: { projectId: string; ruleId: string },
 ) {
   const [rule] = await tx
     .select()
@@ -237,16 +243,16 @@ async function publishRewardTermsInTransaction(
     )
     .for("update");
   if (!rule) fail("not_found", "Benefit rule not found.");
-  const [program] = await tx
-    .select({ status: schema.program.status })
-    .from(schema.program)
-    .where(
-      and(
-        eq(schema.program.projectId, body.projectId),
-        eq(schema.program.id, rule.programId),
-      ),
-    );
-  if (program) refuseEndedProgram(program);
+  await editableProgram(tx, body.projectId, rule.programId);
+  return rule;
+}
+
+async function publishRewardTermsInTransaction(
+  tx: Transaction,
+  principal: Principal,
+  body: ReturnType<typeof publishTermsSchema.parse>,
+) {
+  const rule = await editableRule(tx, body);
   const [latest] = await tx
     .select({
       version: schema.rewardTermsVersion.version,
@@ -291,6 +297,7 @@ export function renameBenefitRule(principal: Principal, input: unknown) {
     principal,
     input,
     async (tx, body) => {
+      await editableRule(tx, body);
       const [rule] = await tx
         .update(schema.benefitRule)
         .set({ name: body.name, updatedAt: sql`now()` })

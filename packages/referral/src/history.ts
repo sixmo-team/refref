@@ -1,5 +1,5 @@
 import { schema } from "@refref/coredb";
-import { and, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, exists, gt, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { nativePurchaseScope } from "./partner/scope.js";
 import {
   historicalTerms,
@@ -106,10 +106,24 @@ export async function resolvePaidAnchor(
         ),
       ),
     );
+  const enrollment = schema.programEnrollment;
   const allPurchases = await tx
     .select({
       purchase: schema.purchase,
       decision: schema.conversionAttribution,
+      // Reconcile the full manifest, but only a payment during membership
+      // can consume the subject's allowance (the same interval as rulesFor).
+      ...(subject && {
+        enrolled: exists(
+          tx.select({ id: enrollment.id }).from(enrollment).where(and(
+            eq(enrollment.projectId, rule.projectId),
+            eq(enrollment.programId, rule.programId),
+            eq(enrollment.participantId, participantId),
+            lte(enrollment.startsAt, schema.purchase.paidAt),
+            or(isNull(enrollment.endsAt), gt(enrollment.endsAt, schema.purchase.paidAt)),
+          )),
+        ),
+      }),
     })
     .from(schema.purchase)
     .leftJoin(
@@ -186,9 +200,12 @@ export async function resolvePaidAnchor(
   );
   let anchor: (typeof purchases)[number] | undefined;
   let anchorTerms: Terms | undefined;
+  // Only an otherwise qualifying purchase before the first eligible one
+  // can change the anchor when its subscription origin resolves.
   for (const candidate of purchases) {
-    // A subject rule anchors on any purchase; a referral rule on an attributed
-    // one of its Program, and any unresolved candidate could precede it.
+    if (subject && !candidate.enrolled) continue;
+    const terms = historicalTerms(versions, candidate.purchase.paidAt);
+    if (qualify(terms, candidate.purchase).reason) continue;
     if (!subject) {
       if (!candidate.decision)
         return { pending: "historical_attribution_pending" };
@@ -198,14 +215,9 @@ export async function resolvePaidAnchor(
       )
         continue;
     }
-    const terms = historicalTerms(versions, candidate.purchase.paidAt);
-    // A Referral is unique per referee; every attributed decision's composite
-    // FK points to that immutable source, including Subscription origins.
-    if (qualify(terms, candidate.purchase).reason) continue;
-    if (!anchor) {
-      anchor = candidate;
-      anchorTerms = terms;
-    }
+    anchor = candidate;
+    anchorTerms = terms;
+    break;
   }
   if (!anchor || !anchorTerms) return { pending: "paid_anchor_unresolved" };
   const [finalized] = await tx

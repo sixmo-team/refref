@@ -793,7 +793,7 @@ describe("Workspace and Project isolation of shared services", () => {
         // A worker pass over every Project's due deliveries; it takes the
         // database, not a principal (custom-rewards.integration.test.ts).
         value !== referral.processWebhookBatch &&
-        value !== referral.webhookTransportFromEnv &&
+        value !== referral.webhookEnvSchema &&
         // knownFailure maps an error and reads nothing; runTransaction runs
         // the work of its caller, which scopes it.
         value !== referral.knownFailure &&

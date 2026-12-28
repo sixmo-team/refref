@@ -1,5 +1,5 @@
 import { consoleContracts } from "@refref/api-contracts/apps/v1";
-import { schema } from "@refref/coredb";
+import { hasPostgresCode, schema } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
 import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
@@ -11,7 +11,6 @@ import {
   type Principal,
   type Transaction,
 } from "./service.js";
-import { hasPostgresCode } from "./transaction-retry.js";
 
 /*
  * The Console reads and edits of vanity links. A link names one referral

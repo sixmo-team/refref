@@ -1990,9 +1990,7 @@ describe("canonical attribution processing", () => {
     });
     await stopped(1);
 
-    // New input wakes the later signup while the failed signup is in its
-    // backoff. At this cutoff only the later signup is due; the pass retries
-    // the failed signup first and stops again.
+    // New input cannot bypass the failed signup or force a premature retry.
     await db
       .update(schema.event)
       .set({ nextAttemptAt: at(0) })
@@ -2004,7 +2002,9 @@ describe("canonical attribution processing", () => {
           now: at(1),
         }),
       ),
-    ).toEqual({ finalized: 0, pending: 0, failures: [failure] });
+    ).toEqual({ finalized: 0, pending: 0, failures: [] });
+    await stopped(1);
+    expect(await accepted(batch(f))).toEqual({ finalized: 0, pending: 0, failures: [failure] });
     await stopped(2);
 
     // Without the cause, all three finalize in arrival order.

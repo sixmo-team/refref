@@ -1,6 +1,6 @@
 import { schema } from "@refref/coredb";
 import { programRoles } from "@refref/types";
-import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, lte, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { z } from "zod";
 import { applyPurchaseAdjustments } from "./adjustments.js";
@@ -124,7 +124,7 @@ async function evaluateRule(
   versions: Terms[],
   referrerEnrolled: boolean,
   purchase?: Purchase,
-): Promise<PaidHistoryWait | null> {
+): Promise<PaidHistoryWait | { id: string } | null> {
   const [existing] = await tx
     .select({ id: schema.rewardEvaluation.id })
     .from(schema.rewardEvaluation)
@@ -333,7 +333,7 @@ async function evaluateRule(
       programId: rule.programId,
       benefitKind: terms.benefitKind,
     });
-    await recordRewardEvent(tx, rule.projectId, reward.id, "reward.earned");
+    return reward;
   }
   return null;
 }
@@ -511,8 +511,8 @@ async function rulesFor(
  * run once its decision exists. A referrer earns only while it
  * holds an open enrollment in the Program of the decision when RefRef
  * evaluates the Event, not when the Event occurred. An Event
- * without its decision keeps the state of the attribution pass, which owns
- * its wait; every Event gets a decision.
+ * without its decision keeps its attribution reason. Back off unresolved
+ * renewals only after the subject rules have had their turn.
  */
 async function evaluateEvent(
   tx: Transaction,
@@ -538,6 +538,7 @@ async function evaluateEvent(
     return "pending";
   }
   let pending: PaidHistoryWait | null = null;
+  const earned: string[] = [];
   // The code-owner lock of `processRewardEvent` keeps the enrollments of the
   // referrer until the commit.
   const referrerEnrolled =
@@ -561,7 +562,7 @@ async function evaluateEvent(
         ),
       )
       .orderBy(desc(schema.rewardTermsVersion.effectiveAt));
-    const reason = await evaluateRule(
+    const result = await evaluateRule(
       tx,
       event,
       rule,
@@ -570,10 +571,35 @@ async function evaluateEvent(
       referrerEnrolled,
       purchase,
     );
-    pending ??= reason;
+    if (typeof result === "string") pending ??= result;
+    else if (result) earned.push(result.id);
   }
   if (purchase) await applyPurchaseAdjustments(tx, purchase);
-  if (awaitsDecision) return "pending";
+  // A refund may have arrived first. Snapshot only newly earned Rewards,
+  // with the same net amount the ledger exposes on commit.
+  for (const id of earned)
+    await recordRewardEvent(tx, projectId, id, "reward.earned");
+  if (awaitsDecision) {
+    if (event.processingReason === "subscription_origin_unresolved" && purchase?.subscriptionId) {
+      // Commencement may already have woken the renewal since attribution.
+      // Do not postpone the decision in that case.
+      const sub = schema.subscription;
+      await tx.update(schema.event)
+        .set({
+          attemptCount: event.attemptCount + 1,
+          nextAttemptAt: retryAt(now, event.attemptCount),
+        })
+        .where(and(
+          eq(schema.event.id, event.id),
+          exists(tx.select({ id: sub.id }).from(sub).where(and(
+            eq(sub.projectId, projectId),
+            eq(sub.id, purchase.subscriptionId),
+            eq(sub.originState, "unresolved"),
+          ))),
+        ));
+    }
+    return "pending";
+  }
   await tx
     .update(schema.event)
     .set({

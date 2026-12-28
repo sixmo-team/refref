@@ -192,7 +192,7 @@ describe("catalog operations", () => {
       call("createProgram", f.key(), {
         ...program(f.projectA),
         enrollAtSignup: true,
-        widgetConfig: { title: "Invite friends" },
+        widgetConfig: { title: "Invite friends", showRefereeNames: false },
         rules: [rule],
       }),
     );
@@ -211,7 +211,7 @@ describe("catalog operations", () => {
     expect(state.program.config).toMatchObject({
       enrollAtSignup: true,
       brandConfig: {},
-      widgetConfig: { title: "Refer and earn" },
+      widgetConfig: { title: "Refer and earn", showRefereeNames: false },
     });
     expect(state.rules).toHaveLength(1);
     // An invalid rule refuses the whole creation.

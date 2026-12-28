@@ -1055,6 +1055,38 @@ describe("webhooks", () => {
     return { requests, transport };
   };
 
+  it("keeps a resend scheduled when the previous first attempt answers late", async () => {
+    const f = await fixture();
+    await accepted(createWebhookEndpoint(f.principal, {
+      projectId: f.projectId, url: "https://grants.example.com/refref",
+      eventTypes: ["reward.earned"], fulfillmentMode: "explicit",
+    }, { allowPrivateTargets: false, allowedOrigins }));
+    await storageRule(f);
+    await upload(f, "ana", "1");
+    const project = eq(schema.webhookDelivery.projectId, f.projectId);
+    const [delivery] = await db.select().from(schema.webhookDelivery).where(project);
+    const input = { projectId: f.projectId, deliveryId: delivery!.id };
+    const { transport } = recorder();
+    await processWebhookBatch(db, {
+      ...transport,
+      send: async () => {
+        await accepted(resendWebhookDelivery(f.principal, input));
+        await processWebhookBatch(db, recorder(503).transport);
+        return 204;
+      },
+    });
+    expect(await db.select().from(schema.webhookDelivery).where(project)).toMatchObject([
+      { state: "pending", attemptCount: 1, lastStatusCode: 503 },
+    ]);
+    const attempts = await accepted(listWebhookAttempts(f.principal, input));
+    expect(attempts.map(row => row.statusCode).sort()).toEqual([204, 503]);
+    await db.update(schema.webhookDelivery).set({ nextAttemptAt: new Date(0) }).where(project);
+    await processWebhookBatch(db, transport);
+    expect(await db.select().from(schema.webhookDelivery).where(project)).toMatchObject([
+      { state: "succeeded", attemptCount: 2 },
+    ]);
+  });
+
   it("signs each delivery and fulfills a Reward on a 2xx by default", async () => {
     const f = await fixture();
     const endpoint = await accepted(

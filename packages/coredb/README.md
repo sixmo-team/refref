@@ -6,9 +6,9 @@ The PostgreSQL schema of RefRef, as a Drizzle schema with its migrations, and th
 
 | Export     | Contents                                                                                                              |
 | ---------- | --------------------------------------------------------------------------------------------------------------------- |
-| `.`        | `createDb(databaseUrl)`, the `schema` namespace, and the request-limit counter (`consumeRequestLimit`).               |
+| `.`        | `createDb(databaseUrl)` opens a caller-owned pool; `createDb(client)` uses an existing one. Also `schema`, `consumeRequestLimit`, `postgresCode` and `hasPostgresCode`. |
 | `./schema` | Every table of `src/schema.ts`.                                                                                       |
-| `./effect` | `Database` and `databaseLayer(databaseUrl)`: a scoped Effect layer that owns the client and closes it with its scope. |
+| `./effect` | `Database`, `databaseRunner(db)` for an existing pool and `databaseLayer(databaseUrl)` for a scoped one. |
 
 ## Schema and migrations
 

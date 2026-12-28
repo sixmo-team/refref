@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { schema, type DBType } from "@refref/coredb";
+import { postgresCode, schema, type DBType } from "@refref/coredb";
 import { Database } from "@refref/coredb/effect";
 import type { ProjectEnvironment, SystemPrincipal } from "@refref/types";
 import { apiErrorDetails, type ApiErrorDetail } from "@refref/api-contracts";
@@ -122,22 +122,20 @@ export function sameFacts(actual: string, expected: string) {
  */
 export function knownFailure(error: unknown): ReferralError {
   if (error instanceof ReferralError) return error;
-  let cause = error;
-  while (cause instanceof Error) {
-    if ("code" in cause) {
-      if (["23505", "23P01"].includes(String(cause.code)))
-        return new ReferralError({
-          code: "conflict",
-          message:
-            "The identity or operation already exists with conflicting facts.",
-        });
-      if (["23503", "23514", "22000"].includes(String(cause.code)))
-        return new ReferralError({
-          code: "invalid",
-          message: "The record violates an ownership or data constraint.",
-        });
-    }
-    cause = cause.cause;
+  switch (postgresCode(error, ["23505", "23P01", "23503", "23514", "22000"])) {
+    case "23505":
+    case "23P01":
+      return new ReferralError({
+        code: "conflict",
+        message: "The identity or operation already exists with conflicting facts.",
+      });
+    case "23503":
+    case "23514":
+    case "22000":
+      return new ReferralError({
+        code: "invalid",
+        message: "The record violates an ownership or data constraint.",
+      });
   }
   // Unknown database errors are defects, not misleading caller validation
   // errors.
@@ -217,10 +215,11 @@ export function credentialOperation<S extends z.ZodType, A>(
   contract: S,
   input: unknown,
   work: (tx: Transaction, body: z.output<S>) => Promise<A>,
+  options?: Parameters<DBType["transaction"]>[1],
 ) {
   return Effect.flatMap(
     Effect.try({ try: () => parse(contract, input), catch: knownFailure }),
-    (body) => databaseTransaction((tx) => work(tx, body)),
+    (body) => databaseTransaction((tx) => work(tx, body), options),
   );
 }
 

@@ -2061,3 +2061,140 @@ it("replays a purchase through pause and at an exact end boundary without paying
   expect(await rewards(f)).toEqual(original);
   expect(await evaluations(f)).toMatchObject([{ eventId: first.eventId }]);
 });
+
+it("anchors despite an unresolved zero invoice before and an unresolved sale after the first qualifying payment", async () => {
+  const f = await fixture();
+  await rule(f);
+  const earlier = await paid(f, "zero", date("2024-01-09"), {
+    amount: "0", unresolvedSubscription: true,
+  });
+  const first = await paid(f, "first", date("2024-01-10"));
+  const later = await paid(f, "later", date("2024-01-11"), {
+    unresolvedSubscription: true,
+  });
+  await history(f, [earlier, first, later], date("2024-01-11"));
+  await drain(f);
+  expect(await allowances(f)).toMatchObject([
+    { anchorEventId: first.eventId, onceClaimEventId: first.eventId },
+  ]);
+  expect(await rewards(f)).toMatchObject([{ amountMinor: 100n }]);
+  expect(await evaluations(f)).toMatchObject([{ eventId: first.eventId }]);
+});
+
+it("pays loyalty in worker order while a renewal waits, then pays only the referral on commencement", async () => {
+  const f = await fixture();
+  const referrer = await rule(f);
+  const subject = await rule(f, {
+    programId: await loyaltyProgram(f), beneficiaryRole: "subject", benefitKind: "credit",
+  });
+  const first = await paid(f, "renewal", date("2024-01-10"), {
+    subscription: "contract", processAttribution: false,
+  });
+  const batch = { projectId: f.projectId };
+  // The actual worker uses the database clock, not the future test cutoff.
+  const pass = async () => {
+    await processed(db, processAttributionBatch(f.principal, batch));
+    await processed(db, processRewardBatch(f.principal, batch));
+  };
+  await pass();
+  expect(await rewards(f)).toEqual([]);
+  await history(f, [first], date("2024-01-10"));
+  await pass();
+  const waiting = (await events(f)).find((event) => event.id === first.eventId);
+  expect(waiting).toMatchObject({
+    processingState: "pending", processingReason: "subscription_origin_unresolved",
+  });
+  expect(await rewards(f)).toMatchObject([
+    { ruleId: subject, beneficiaryParticipantId: f.participantId },
+  ]);
+
+  await accepted(intakeSubscriptionFact(f.principal, {
+    ...batch, participant: referee, externalSubscriptionId: "contract",
+    kind: "subscription.started", commencementPhase: "active",
+    occurredAt: date("2024-01-05").toISOString(),
+  }));
+  await pass();
+  await pass();
+  expect((await rewards(f)).map((r) => r.ruleId).sort()).toEqual([referrer, subject].sort());
+  expect((await events(f)).find((e) => e.id === first.eventId)?.processingState).toBe("complete");
+});
+
+it("keeps a backlogged renewal behind the next loyalty candidate when a pause arrives", async () => {
+  const f = await fixture();
+  const subject = await rule(f, {
+    programId: await loyaltyProgram(f), beneficiaryRole: "subject", benefitKind: "credit",
+  });
+  await drain(f); // The signup must not occupy the only slot in the first batch.
+  const contract = { subscription: "contract", processAttribution: false };
+  const zero = await paid(f, "zero", date("2024-01-09"), { ...contract, amount: "0" });
+  const sale = await paid(f, "positive", date("2024-01-10"), contract);
+  await history(f, [zero, sale], date("2024-01-10"));
+  const batch = { projectId: f.projectId, limit: 1 };
+  const pass = async () => {
+    await processed(db, processAttributionBatch(f.principal, batch));
+    await processed(db, processRewardBatch(f.principal, batch));
+  };
+  await pass();
+  expect(await rewards(f)).toEqual([]);
+  const before = (await events(f)).find(e => e.id === zero.eventId)!;
+  expect(before.attemptCount).toBe(2);
+  await accepted(intakeSubscriptionFact(f.principal, {
+    projectId: f.projectId, participant: referee, externalSubscriptionId: "contract",
+    sourceFactId: "pause", kind: "subscription.paused", occurredAt: date("2024-01-11").toISOString(),
+  }));
+  await pass();
+  expect((await events(f)).find(e => e.id === zero.eventId)).toMatchObject({
+    nextAttemptAt: before.nextAttemptAt, attemptCount: before.attemptCount,
+  });
+  expect(await rewards(f)).toMatchObject([{ ruleId: subject }]);
+  expect(await evaluations(f)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ eventId: zero.eventId, outcome: "no_reward", reason: "nonpositive_revenue" }),
+    expect.objectContaining({ eventId: sale.eventId, outcome: "earned" }),
+  ]));
+});
+
+it("reconciles all payments but anchors a once loyalty award only inside enrollment", async () => {
+  const f = await fixture();
+  const programId = await loyaltyProgram(f, []);
+  await rule(f, { programId, beneficiaryRole: "subject" });
+  const before = await paid(f, "before", date("2024-01-09"));
+  const startsAt = date("2024-01-10");
+  await db.insert(schema.programEnrollment).values({
+    projectId: f.projectId, participantId: f.participantId, programId, startsAt,
+  });
+  const first = await paid(f, "inside", startsAt);
+  const incomplete = await history(f, [first], startsAt);
+  await drain(f);
+  expect((await events(f)).find((e) => e.id === first.eventId)?.processingReason)
+    .toBe("paid_history_requires_reconciliation");
+  await history(f, [before, first], startsAt, { supersedesEvidenceId: incomplete.evidenceId });
+  await drain(f);
+  expect(await allowances(f)).toMatchObject([
+    { anchorEventId: first.eventId, onceClaimEventId: first.eventId },
+  ]);
+  expect(await rewards(f)).toMatchObject([{ beneficiaryParticipantId: f.participantId }]);
+});
+
+it("publishes the adjusted credit in reward.earned when a refund already exists", async () => {
+  const f = await fixture();
+  await rule(f, { benefitKind: "credit" });
+  const first = await paid(f, "refunded", date("2024-01-10"));
+  await accepted(intakePurchaseAdjustment(f.principal, {
+    projectId: f.projectId, externalOperationId: "refund:credit",
+    resourceType: "invoice", externalResourceId: first.externalResourceId,
+    kind: "refund", occurredAt: date("2024-01-11").toISOString(),
+    currency: "USD", eligibleBaseDeltaMinor: "-4000", reason: "Partial refund", evidence: {},
+  }));
+  await processed(db, processAdjustmentBatch(f.principal, { projectId: f.projectId }));
+  await history(f, [first], date("2024-01-10"));
+  await Promise.all([drain(f), drain(f)]);
+  expect(await rewardLedger(db, f.projectId)).toMatchObject([
+    { amountMinor: 100n, netAmountMinor: 60n },
+  ]);
+  const event = schema.webhookEvent;
+  expect(await db.select({ data: event.data }).from(event).where(and(
+    eq(event.projectId, f.projectId), eq(event.type, "reward.earned"),
+  ))).toMatchObject([{
+    data: { reward: { eventId: first.eventId, money: { amountMinor: "100", netAmountMinor: "60" } } },
+  }]);
+});

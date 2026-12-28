@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
-import { schema } from "@refref/coredb";
+import { hasPostgresCode, schema } from "@refref/coredb";
 import {
   defaultWorkspaceName,
   hasReferrers,
@@ -22,7 +22,6 @@ import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ensureParticipants, lockProgramParticipant } from "./participants.js";
 import { checkedDestination, lockLinkProject } from "./link-destinations.js";
-import { hasPostgresCode } from "./transaction-retry.js";
 import {
   fail,
   operation,

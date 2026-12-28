@@ -20,7 +20,8 @@ import {
 } from "../src/program-lifecycle.js";
 import { enrollParticipant } from "../src/programs.js";
 import type { Principal, ReferralError } from "../src/service.js";
-import { createBenefitRule, publishRewardTerms } from "../src/terms.js";
+import { createBenefitRule, publishRewardTerms, renameBenefitRule } from "../src/terms.js";
+import { hold, lockWaiters } from "./helpers.js";
 
 let cluster: Awaited<ReturnType<typeof startPostgres>> | undefined;
 let db: DBType;
@@ -245,6 +246,33 @@ describe("Program lifecycle", () => {
         }),
       ),
     ).toMatchObject({ code: "conflict" });
+  });
+
+  it("rejects rule writes queued behind End and keeps the original label and terms", async () => {
+    const f = await fixture();
+    const program = await draft(f);
+    const { ruleId } = await accepted(rule(f, program.id, "referrer"));
+    await accepted(publishProgram(f.admin, scope(f, program.id)));
+    const target = { projectId: f.projectId, ruleId };
+    const gate = hold(db, (tx) => tx.update(schema.program)
+      .set({ status: "ended", endDate: new Date() })
+      .where(eq(schema.program.id, program.id)));
+    await gate.pid;
+    const writes = Promise.all([
+      run(rule(f, program.id, "referee")),
+      run(publishRewardTerms(f.admin, { ...target, terms: { ...creditTerms, fixedAmountMinor: "2000" } })),
+    ]);
+    try {
+      await expect.poll(() => lockWaiters(db), { timeout: 3000 }).toBe(2);
+    } finally {
+      await gate.release();
+    }
+    for (const result of await writes)
+      expect(result).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(await refused(renameBenefitRule(f.admin, { ...target, name: "Changed" }))).toMatchObject({ code: "conflict" });
+    expect(await db.select({ name: schema.benefitRule.name }).from(schema.benefitRule)
+      .where(eq(schema.benefitRule.programId, program.id))).toEqual([{ name: "referrer reward" }]);
+    expect(await db.$count(schema.rewardTermsVersion, eq(schema.rewardTermsVersion.ruleId, ruleId))).toBe(1);
   });
 
   it("can end a paused Program", async () => {
