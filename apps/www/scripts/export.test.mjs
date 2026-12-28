@@ -38,6 +38,7 @@ for (const origin of ['', 'https://manual.test:4443']) {
 
 test('static search prioritizes exact headings and never returns articles or empty queries', async t=>{
   const root=isolated(t);
+  writeFileSync(root+'/content/docs/platform/index.mdx','---\ntitle: Overview\ndescription: Acquisition & retention\n---\nWelcome.');
   const built=run(root,'build',{SITE_COMMUNITY_URL:'https://discuss.test/join',SITE_REPOSITORY_URL:'https://source.test/project'});
   assert.equal(built.status,0,built.stderr);
   const read=path=>readFileSync(root+'/out/'+path,'utf8');
@@ -48,7 +49,10 @@ test('static search prioritizes exact headings and never returns articles or emp
   assert.equal(searchDocs(index,'   REFEREE ')[0].url,'/docs/platform/glossary#referee');
   assert.equal(searchDocs(index,'restore a backup')[0].url,'/docs/platform/self-hosting#restore-a-backup');
   assert.ok(searchDocs(index,'Merchant workflow').some(x=>x.guide==='Stripe' && x.url==='/docs/platform/stripe#merchant-workflow'));
+  assert.deepEqual(searchDocs(index,'Stripe merchant workflow').map(item=>item.url),['/docs/platform/stripe#merchant-workflow']);
   assert.equal(searchDocs(index,'partner')[0].url,'/docs/platform/glossary#partner');
+  const [overview]=searchDocs(index,'Acquisition & retention');
+  assert.match(read(overview.url+'/index.html'),/<article>[^]*Acquisition &amp; retention[^]*<\/article>/);
   assert.deepEqual(searchDocs(index,'/docs/platform/rewards#manual-fulfillment'),[]);
   assert.match(read('docs/index.html'),/http-equiv="refresh" content="0;url=\/docs\/platform"/i);
   assert.deepEqual(searchDocs(index,''),[]);

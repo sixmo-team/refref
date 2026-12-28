@@ -13,6 +13,7 @@ test('importSnapshot, preserveLastGood: paginate both prefixes, verify bytes and
   const root=isolated(t),file=root+'/manifest.json';
   const article=(title,date,priority)=>Buffer.from(`---
 title: ${title}
+description: Rewards & renewals
 author: Test writer
 image: /blog/test.png
 priority: ${priority}
@@ -33,7 +34,7 @@ ${date?'date: '+date+'\n':''}---
       if (failure==='extra') keys.push('posts/extra.mdx');
       if (failure==='duplicate') keys.push(keys[0]);
       const next=!page && keys.length>1;
-      const token='<NextContinuationToken>two</NextContinuationToken>';
+      const token='<NextContinuationToken>two&amp;part=1</NextContinuationToken>';
       res.end(`<ListBucketResult><IsTruncated>${next}</IsTruncated>${(page?keys.slice(1):keys.slice(0,1)).map(k=>'<Contents><Key>'+k+'</Key><Size>'+(files[k]?.length||1)+'</Size></Contents>').join('')}${next?token.repeat(failure==='tokens'?2:1):''}</ListBucketResult>`);
     }else if(failure==='body')res.writeHead(500).end();
     else if(failure==='redirect')res.writeHead(307,{location:'/leak'}).end();
@@ -78,7 +79,14 @@ ${date?'date: '+date+'\n':''}---
   assert.ok(blog.indexOf('Приоритет')>=0 && blog.indexOf('Приоритет')<blog.indexOf('Новая') && blog.indexOf('Новая')<blog.indexOf('Архив'));
   assert.match(read('blog/2023-10-10-old/index.html'),/2023-10-10/);
   assert.doesNotMatch(read('api/search'),/SnapshotMarker/);
-  assert.ok(calls.some(url=>url.includes('continuation-token=two')));
+  assert.ok(calls.some(url=>new URL(url,endpoint).searchParams.get('continuation-token')==='two&part=1'));
+  const detail=read('blog/top/index.html');
+  for(const html of [blog,detail])
+    assert.match(html,/<article>[^]*<p>Rewards &amp; renewals<\/p>[^]*<\/article>/);
+  assert.match(blog,/<a href="\/blog\/top"><img [^>]+src="\/blog\/test\.png"[^>]*><\/a>/);
+  assert.match(detail,/property="og:type" content="article"/);
+  assert.match(detail,/property="og:description" content="Rewards &amp; renewals"/);
+  assert.match(detail,/name="twitter:image" content="\/blog\/test\.png"/);
   for(failure of ['page','body','redirect','extra','duplicate','tokens'])await assert.rejects(execute());
   assert.ok(!calls.includes('/leak'));
   failure='';

@@ -62,13 +62,17 @@ export function render(env,blogs) {
   function page(url,title,body,description=title,image='/opengraph-image.png'){
     check(!pages.has(url),'Duplicate route');
     const label=escape(title)+' · RefRef';
+    const summary=escape(description);
+    const type=url.startsWith('/blog/')?'article':'website';
     const canonical=origin && url!=='/docs'?`<link rel="canonical" href="${origin+url}"><meta property="og:url" content="${origin+url}">`:'';
     const redirect=url==='/docs'?'<meta http-equiv="refresh" content="0;url=/docs/platform">':'';
     const connect=[...new Set(Object.values(receivers).map(r=>new URL(r).origin))].join(' ');
     pages.set(url,`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ${connect}; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">${redirect}
-<title>${label}</title><meta name="description" content="${escape(description)}"><meta property="og:title" content="${label}"><meta property="og:image" content="${origin+image}">${canonical}
+<title>${label}</title><meta name="description" content="${summary}">${canonical}
+<meta property="og:type" content="${type}"><meta property="og:title" content="${label}"><meta property="og:description" content="${summary}"><meta property="og:image" content="${origin+image}">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${label}"><meta name="twitter:description" content="${summary}"><meta name="twitter:image" content="${origin+image}">
 <link rel="icon" href="/refref-icon.png"><link rel="stylesheet" href="/site.css"><script type="module" src="/site.mjs"></script></head>
 <body><a class="skip" href="#main">Skip to content</a><header><a href="/"><img alt="RefRef" width="132" height="30" src="/refref-logo-dark.png"></a><nav aria-label="Main">${menu}</nav></header>
 <main id="main">${body}</main>${footer}</body></html>`);
@@ -105,17 +109,19 @@ export function render(env,blogs) {
         example+=`<p>${profile}: <a href="${operation.url}">${name}</a></p>`;
       }
     }
-    page(url,title,`<div class="manual"><aside>${search}<nav aria-label="Guide list">${sidebar}</nav></aside><article><h1>${escape(title)}</h1>${toc?`<nav aria-label="On this page">${toc}</nav>`:''}${html}${example}</article></div>`,description);
+    const summary=doc.sections && description?`<p>${escape(description)}</p>`:'';
+    page(url,title,`<div class="manual"><aside>${search}<nav aria-label="Guide list">${sidebar}</nav></aside><article><h1>${escape(title)}</h1>${summary}${toc?`<nav aria-label="On this page">${toc}</nav>`:''}${html}${example}</article></div>`,description);
     if(doc.sections)index.push(...doc.sections);
-    else index.push({url,title,text:description,guide:doc.guide});
+    else index.push({url,title,text:doc.alias?`${doc.alias} ${description}`:description,guide:doc.guide});
   }
   let cards='';
   for(const post of blogs){
     const title=escape(post.title);
     const byline=`<p>${escape(post.author)} · <time datetime="${post.date}">${post.date}</time> UTC</p>`;
-    const cover=post.image?`<img src="${post.image}" alt="">`:'';
-    cards+=`<article><h2><a href="${post.url}">${title}</a></h2>${byline}${cover}</article>`;
-    page(post.url,post.title,`<article><a href="/blog">Back to blog</a><h1>${title}</h1>${byline}${cover}<nav aria-label="On this page">${post.toc}</nav>${post.html}</article>`,post.description,post.image);
+    const summary=post.description?`<p>${escape(post.description)}</p>`:'';
+    const cover=post.image?`<img alt="Cover image for ${title}" src="${post.image}">`:'';
+    cards+=`<article><h2><a href="${post.url}">${title}</a></h2>${byline}${summary}${cover?`<a href="${post.url}">${cover}</a>`:''}</article>`;
+    page(post.url,post.title,`<article><a href="/blog">Back to blog</a><h1>${title}</h1>${byline}${summary}${cover}<nav aria-label="On this page">${post.toc}</nav>${post.html}</article>`,post.description,post.image);
   }
   page('/blog','Blog',`<h1>Blog</h1>${cards||'<p>No articles have been published yet.</p>'}${form('blog_subscription')}`);
   return {pages,index,origin,external,sourceURL};

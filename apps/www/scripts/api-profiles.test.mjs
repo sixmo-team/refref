@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { isolated, run } from './test-utils.mjs';
+import { searchDocs } from '../public/search.mjs';
 
 const digest=data=>createHash('sha256').update(data).digest('hex');
 
@@ -29,6 +30,10 @@ test('apiProfiles: compare paths, methods, security and versions to pinned proje
       const [method,path,scheme]=op.split(' ');
       spec.paths[path]={[method.toLowerCase()]:{security:[{[scheme]:[]}],responses:{'200':{description:'OK'}}}};
     }
+    if(profile==='partner'){
+      spec.components.schemas={SignupReceipt:{type:'object',properties:{eventId:{type:'string'}}}};
+      spec.paths['/v1/track/signup'].post.responses['200'].content={'application/json':{schema:{$ref:'#/components/schemas/SignupReceipt'}}};
+    }
     const data=JSON.stringify(spec);
     writeFileSync(root+'/'+file,data);
     manifest[profile]={server,version:'1.0',operations,sha256:digest(data)};
@@ -49,6 +54,13 @@ test('apiProfiles: compare paths, methods, security and versions to pinned proje
   assert.match(partner,/POST \/tracking\/v1\/track\/signup/);
   assert.match(partner,/X-Api-Key/);
   assert.match(partner,/responses[\s\S]+200[\s\S]+OK/);
+  assert.match(partner,/SignupReceipt[\s\S]+SignupReceipt[\s\S]+eventId/);
+  const index=JSON.parse(readFileSync(root+'/out/api/search','utf8'));
+  const [signup]=searchDocs(index,'POST /tracking/v1/track/signup');
+  assert.deepEqual([signup?.title,signup?.url],['POST /tracking/v1/track/signup','/docs/api/partner/post-v1-track-signup']);
+  assert.deepEqual(searchDocs(index,'POST /v1/track/signup').map(hit=>hit.url),['/docs/api/direct/post-v1-track-signup',signup.url]);
+  for(const name of ['POST /v1/referrals/resolve','POST /tracking/v1/referrals/resolve'])
+    assert.equal(searchDocs(index,name)[0]?.url,'/docs/api/partner/post-v1-referrals-resolve');
   const block=`openapi: 3.1.0
 info:
   version: 1.0

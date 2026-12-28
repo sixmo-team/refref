@@ -134,12 +134,16 @@ export function projection(source,profile,details) {
       if(profile==='direct')check(probe || required.direct.includes(key),'Unexpected direct operation');
       operations.push(key+' '+auth);
       if(details){
-        const sections=new Set([operation]);
+        const sections=new Map([[operation,'']]);
         const blocks=[];
-        for(const section of sections){
+        for(const [section,label] of sections){
           const block=format(section);
-          blocks.push(block);
-          for(const [,ref] of references(block))sections.add(components.get(ref));
+          blocks.push(label+block);
+          // Unlike a YAML block, a JSON component value has no name of its own.
+          for(const [,ref] of references(block)){
+            const component=components.get(ref);
+            if(!sections.has(component))sections.set(component,json?JSON.parse(ref).split('/$defs/')[0]+'\n':'');
+          }
         }
         details.set(key,blocks.join('\n\n'));
       }
@@ -186,8 +190,9 @@ export function apiPages(env) {
       const header=auth==='WidgetJWT'?'Authorization: Bearer (widget token issued by your backend)'
         :auth==='public'?(path==='/v1/capture'?'handoff token in the request body':'public'):'X-Api-Key (server only)';
       const description=`Authentication: ${header}. Version ${version}.`;
-      page.html+=`<p><a data-operation="${escape(op)}" href="${dest}">${name}</a> · ${auth}</p>`;
-      pages.push({url:dest,title:name,description,guide:title,html:`<p>${description}</p><p><code>${method} ${profile==='partner'?'/tracking':''}${path}</code></p><p>${boundary}</p>
+      const endpoint=profile==='partner'?`${method} /tracking${path}`:name;
+      page.html+=`<p><a data-operation="${escape(op)}" href="${dest}">${endpoint}</a> · ${auth}</p>`;
+      pages.push({url:dest,title:endpoint,description,guide:title,alias:endpoint===name?undefined:name,html:`<p>${description}</p><p><code>${endpoint}</code></p><p>${boundary}</p>
         <details><summary>Request, responses and referenced schemas</summary><pre><code>${escape(details.get(name))}</code></pre></details>
         <a href="${url}">${title}</a>`});
     }

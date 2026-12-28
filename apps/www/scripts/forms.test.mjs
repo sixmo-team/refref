@@ -48,6 +48,6 @@ test('forms require consent and a positive JSON receipt; send nothing beyond the
   assert.deepEqual(requests,[['POST','/send',undefined,undefined,request]]);
   for(code of [307,400,503])assert.equal(await deliver(url,request),false);
   code=200;
-  for(body of ['{}','{"accepted":false}','{"accepted":"true"}','{"accepted":true,"error":"not stored"}','not JSON']) assert.equal(await deliver(url,request),false);
-  assert.equal(requests.length,9);
+  for(body of ['{}','{"accepted":false}','{"accepted":"true"}','{"accepted":true,"error":"not stored"}','{"accepted":false,"accepted":true}','not JSON']) assert.equal(await deliver(url,request),false);
+  assert.equal(requests.length,10);
 });

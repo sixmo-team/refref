@@ -38,6 +38,13 @@ async function get(url,limit,signal){
   }
   return Buffer.concat(chunks,length);
 }
+// ListObjectsV2 continuation tokens are opaque XML text, not pre-encoded URL parameters.
+const entities={amp:'&',lt:'<',gt:'>',apos:"'",quot:'"'};
+function continuationToken(text){
+  check(!/&(?!amp;|lt;|gt;|apos;|quot;|#\d+;|#x[\da-fA-F]+;)/.test(text),'Invalid XML escape');
+  return text.replace(/&([^;]+);/g,(_,name)=>entities[name] ??
+    String.fromCodePoint(name.startsWith('#x')?parseInt(name.slice(2),16):Number(name.slice(1))));
+}
 async function compareListing(plan,signal){
   const seen=new Set();
   for(const prefix of plan.prefixes){
@@ -58,7 +65,8 @@ async function compareListing(plan,signal){
       }
       const truncated=/<IsTruncated>(true|false)<\/IsTruncated>/.exec(xml)?.[1];
       check(truncated && xml.split('<IsTruncated>').length===2,'Ambiguous pagination');
-      token=/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
+      const encoded=/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
+      token=encoded && continuationToken(encoded);
       check((xml.match(/<NextContinuationToken\b/g)??[]).length===(truncated==='true'?1:0)
         && (truncated==='true')===Boolean(token) && !tokens.has(token) && tokens.size<=256,'Invalid continuation token');
       tokens.add(token);

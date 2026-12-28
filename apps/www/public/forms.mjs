@@ -16,8 +16,9 @@ export async function deliver(url,payload) {
     const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
       credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:AbortSignal.timeout(5000)});
     if(!response.ok || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type')??''))return false;
-    const receipt=await response.json();
-    return receipt?.accepted===true && Object.keys(receipt).length===1;
+    const body=await response.text();
+    // A one-field boolean receipt has no comma. JSON.parse alone collapses duplicate keys.
+    return !body.includes(',') && JSON.parse(body)?.accepted===true;
   } catch { return false; }
 }
 export function mount(box) {
