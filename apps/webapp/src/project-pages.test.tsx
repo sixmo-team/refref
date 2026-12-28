@@ -134,7 +134,8 @@ const authClient = vi.hoisted(() => {
     apiKey: { delete: vi.fn().mockResolvedValue({}) },
   };
 });
-vi.mock("./lib/auth-client", () => ({ authClient, listWorkspaceInvitations: async () => [] }));
+const listWorkspaceInvitations = vi.hoisted(() => vi.fn<() => Promise<unknown[]>>(async () => []));
+vi.mock("./lib/auth-client", () => ({ authClient, listWorkspaceInvitations }));
 
 import { defaultWidgetConfig, programTemplates } from "@refref/types";
 import { consoleQuery } from "./lib/console";
@@ -455,6 +456,9 @@ async function open(path: string) {
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   await act(async () => root?.render(<App router={router} />));
+  // Route loaders start lazy imports without awaiting them. Settle the chunks
+  // before timing the workspace requests, including when a test runs alone.
+  await act(() => vi.dynamicImportSettled());
   return router;
 }
 
@@ -770,11 +774,12 @@ describe("Programs", () => {
     core[post] = () => shell;
     const detail = `GET ${acmePath}/partner/programs/new-double`;
     core[detail] = () => ({
-      ...shell, name: "Readers", mode: "classic", templateId: "double-sided", serverTracking: false,
+      ...shell, name: "Readers", mode: "classic", templateId: "double-sided", serverTracking: false, rulesEditable: true,
       currency: null, basis: null, period: { startDate: null, endDate: null }, termsFingerprint: "a".repeat(64),
       reviewFingerprint: "b".repeat(64), rules: [], rewardConfig: null, widgetConfig: null, brandConfig: null,
     });
-    core[`${detail}/breakdown`] = () => ({ events: [], rewards: [], recentEvents: [] });
+    core[`${detail}/breakdown`] = () => ({ events: [], recentEvents: [], rewards: ["USD", "EUR"].map(currency =>
+      ({ rewardType: "discount", status: "approved", count: 2, amountMinor: null, currency })) });
     const router = await open("/ws_a/prj_acme/programs");
     await waitFor(() => expect(text()).toContain("Merchant program"));
     expect(find('a[href="/ws_a/prj_acme/partners/program-a"]').textContent).toContain("archived");
@@ -787,6 +792,9 @@ describe("Programs", () => {
     submit(button("Create partner program"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/ws_a/prj_acme/partners/new-double"));
     await waitFor(() => expect(button("Save brand")).toBeTruthy());
+    for (const currency of ["USD", "EUR"]) {
+      await waitFor(() => expect(find("a", `discount · approved · 2 · — ${currency}`).getAttribute("href")).toContain(currency));
+    }
     expect(requests(post).map(r => r.body)).toEqual([{ name: "Readers", templateId: "double-sided" }]);
     expect(text()).not.toMatch(/Archive partner program|Save rewards|Approve saved terms|Add rule|Check access/);
     expect(requests(`${detail}/settings`)).toEqual([]);
@@ -1890,7 +1898,9 @@ describe("Complete project directories", () => {
   it("Два кода: the selected code changes without hiding the other vanity link", async () => {
     let first = true;
     core[`GET ${acmePath}/partner/customers/participant-a`] = () => ({
-      referralCount: 101, eventsCount: 101, recentReferrals: [],
+      referralCount: 101, eventsCount: 101, recentReferrals: [
+        { id: "ref-100", programId, name: null, email: "100@example.test", externalId: "third-100", createdAt: at },
+      ],
       codes: [{ codeId: "first", programId, code: "firstcode", isActive: first },
         { codeId: "second", programId, code: "secondcode", isActive: true }],
       links: [{ codeId: "second", productSlug: "beta", slug: "friend" }],
@@ -1901,6 +1911,9 @@ describe("Complete project directories", () => {
     };
     await open(`${base}/participants/participant-a?tab=partner`);
     await waitFor(() => expect(text()).toContain("101"));
+    expect(text()).toContain("100@example.test");
+    expect(text()).toContain("third-100");
+    expect(find('a[href*="ref-100"]').getAttribute("href")).not.toContain("example.test");
     click(button("Disable firstcode"));
     await waitFor(() => expect(button("Enable firstcode")).toBeTruthy());
     expect(find(`a[href="${config.partnerOrigin}/r/beta/friend"]`).textContent).toContain("friend");
@@ -1912,7 +1925,8 @@ describe("Complete project directories", () => {
     let delivered = false;
     const row = () => delivered ? { ...partnerReward, status: "disbursed", disbursedAt: at } : partnerReward;
     core[`GET ${acmePath}/partner/rewards`] = () => ({ rows: [row(), { ...partnerReward, id: "cash", rewardType: "cash", payoutManaged: true }], total: 2 });
-    core[`GET ${acmePath}/partner/rewards/commission-251`] = row;
+    core[`GET ${acmePath}/partner/rewards/commission-251`] = () => ({ ...row(),
+      metadata: { couponCode: "REF-A0B123", validUntil: concurrent ? "2027-01-21" : "2027-01-21T00:00:00.000Z", minPurchaseAmount: 50 } });
     core[deliver] = () => {
       delivered = true;
       if (concurrent) return json(409, { error: { code: "CONFLICT", message: "Another operator completed delivery" } });
@@ -1921,6 +1935,10 @@ describe("Complete project directories", () => {
     vi.stubGlobal("confirm", () => true);
     await open(`${base}/rewards?directory=partner&detail=commission-251`);
     await waitFor(() => expect(button("Mark disbursed")).toBeTruthy());
+    expect(text()).toContain("REF-A0B123");
+    if (concurrent) expect(text()).toContain("Valid until: 2027-01-21 ·");
+    else expect(text()).toMatch(/Valid until: [^·]*2027[^·]*UTC/);
+    expect(text()).toContain("Minimum purchase: 50");
     expect(find(`a[href="${base}/payouts"]`).textContent).toContain("Payouts");
     const action = button("Mark disbursed");
     act(() => { action.click(); action.click(); });
@@ -1988,7 +2006,7 @@ describe("Complete project directories", () => {
     const reorder = `POST ${acmePath}/partner/rules/reorder`;
     let revision = 2;
     core[`GET ${path}`] = () => ({ programId, name: "Season", mode: "classic", templateId: "single-sided",
-      version: 1, revision, status: "active", serverTracking: false, currency: "USD", basis: null, period: { startDate: null, endDate: null },
+      version: 1, revision, status: "active", serverTracking: false, rulesEditable: true, currency: "USD", basis: null, period: { startDate: null, endDate: null },
       termsFingerprint: "a".repeat(64), reviewFingerprint: "b".repeat(64), rewardConfig: null, widgetConfig: null, brandConfig: null,
       rules: [1, 2].map(priority => ({ id: `rule-${priority}`, origin: "custom", name: `Bonus ${priority}`, description: null,
         type: "welcome_bonus", priority, isActive: true, config: { amountMinor: 1234 } })) });
@@ -2015,7 +2033,7 @@ describe("Complete project directories", () => {
     const patch = `PATCH ${acmePath}/partner/rules/bonus`;
     let revision = 2;
     core[`GET ${acmePath}/partner/programs/program-a`] = () => ({ programId, name: "Classic", mode: "classic", templateId: "single-sided",
-      version: 1, revision, status: "active", serverTracking: false, currency: null, basis: null, period: { startDate: null, endDate: null },
+      version: 1, revision, status: "active", serverTracking: false, rulesEditable: true, currency: null, basis: null, period: { startDate: null, endDate: null },
       termsFingerprint: "a".repeat(64), reviewFingerprint: "b".repeat(64), rewardConfig: null, widgetConfig: null, brandConfig: null,
       rules: [{ id: "bonus", origin: "custom", name: revision === 2 ? "Existing bonus" : "Their change", description: null, type: "welcome_bonus",
         priority: 1, isActive: true, config: { schemaVersion: 1, trigger: { event: "signup" }, participantType: "referee",
@@ -3153,12 +3171,14 @@ describe("Developers", () => {
         "POST /apps/v1/workspaces/ws_a/projects/prj_acme/secrets/rotate",
       ),
     ).toEqual([]);
-    click(find('[role="alertdialog"] button', "Rotate secret"));
+    const rotate = find('[role="alertdialog"] button', "Rotate secret");
+    act(() => { rotate.click(); rotate.click(); });
     await waitFor(() =>
       expect(
         find<HTMLInputElement>('input[readonly][value="secret-b"]').value,
       ).toBe("secret-b"),
     );
+    expect(requests(`POST ${acmePath}/secrets/rotate`)).toHaveLength(1);
     expect(text()).toContain("New client secret");
     click(button("Done"));
     await waitFor(() => expect(text()).not.toContain("New client secret"));
@@ -3254,8 +3274,10 @@ describe("Developers", () => {
     await chooseKeyOption("expiry", "Never");
     await waitFor(() => expect(createButton().disabled).toBe(false));
     authClient.$fetch.mockResolvedValueOnce({ key: "classic-only-once" });
-    click(createButton());
+    const issue = createButton();
+    act(() => { issue.click(); issue.click(); });
     await waitFor(() => expect(text()).toContain("Save your API key"));
+    expect(authClient.$fetch.mock.calls.filter(([, options]) => "method" in options && options.method === "POST")).toHaveLength(1);
     expect(authClient.$fetch).toHaveBeenCalledWith("/refref/api-keys", {
       method: "POST", throw: true, body: {
         organizationId: "ws_a", configId: "sandbox", name: "Merchant", preset: "partner",
@@ -3376,7 +3398,7 @@ describe("Developers", () => {
     }));
     const visible = () => [...document.querySelectorAll("input")].some(el => el.value === "one-use-value");
     expect(visible()).toBe(status === 503);
-    expect(queryClient.getMutationCache().getAll().some(m => JSON.stringify(m.state)?.includes("one-use-value"))).toBe(false);
+    expect(queryClient.getMutationCache().getAll().some(m => JSON.stringify(m.state).includes("one-use-value"))).toBe(false);
     if (status === 503) {
       click(button("Done"));
       await waitFor(() => expect(visible()).toBe(false));
@@ -3398,8 +3420,9 @@ describe("Developers", () => {
     expect(text()).not.toContain("Load more API keys");
     click(find<HTMLButtonElement>('button[aria-label="Revoke Older service"]'));
     await waitFor(() => expect(text()).toContain("Revoke Older service?"));
-    click(button("Revoke key"));
-    await waitFor(() => expect(authClient.apiKey.delete).toHaveBeenCalledWith({
+    const revoke = button("Revoke key");
+    act(() => { revoke.click(); revoke.click(); });
+    await waitFor(() => expect(authClient.apiKey.delete).toHaveBeenCalledExactlyOnceWith({
       keyId: "key-b", configId: "sandbox", fetchOptions: { throw: true },
     }));
   });
@@ -3519,6 +3542,61 @@ describe("Workspace in the URL", () => {
     );
     expect(requests("GET /apps/v1/workspaces/ws_b/team")).toEqual([{ query: { limit: "1" }, body: undefined }]);
     expect(requests("GET /apps/v1/workspaces/ws_a/team")).toEqual([]);
+  });
+
+  it("shows who invited each person and limits resend, cancel and selection to live invitations", async () => {
+    const past = new Date("2000-01-02T00:00:00Z");
+    const future = new Date("2100-01-02T00:00:00Z");
+    listWorkspaceInvitations.mockResolvedValueOnce(["live", "expired", "canceled"].map(id => ({
+      id, organizationId: "ws_a", role: "member", email: `${id}@example.test`,
+      invitedBy: "Ada", inviterId: "user-a", createdAt: new Date("2000-01-01T00:00:00Z"),
+      status: id === "canceled" ? "canceled" : "pending", expiresAt: id === "live" ? future : past,
+    })));
+    await open("/ws_a/settings/members");
+    const row = (id: string) => find("span", `${id}@example.test`).closest("tr")!;
+    await waitFor(() => expect(row("live").textContent).toContain("Invited by Ada"));
+    expect(row("live").querySelector("time")?.dateTime).toBe(future.toISOString());
+    expect(row("live").querySelector('[aria-label="Resend invitation"]')).not.toBeNull();
+    expect(row("live").querySelector('[aria-label="Cancel invitation"]')).not.toBeNull();
+    for (const status of ["Expired", "Canceled"]) {
+      const history = row(status.toLowerCase());
+      expect(history.textContent).toContain(status);
+      expect(history.querySelector('[aria-label="Resend invitation"],[aria-label="Cancel invitation"]')).toBeNull();
+      expect(history.querySelector('[role="checkbox"]')?.getAttribute("aria-disabled")).toBe("true");
+    }
+  });
+
+  it("expires an invitation in the open table without refetching or leaving a resend action", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      listWorkspaceInvitations.mockResolvedValueOnce([{
+        id: "soon", role: "member", organizationId: "ws_a", email: "soon@example.test", inviterId: "user-a",
+        invitedBy: "Ada", createdAt: new Date(), status: "pending", expiresAt: new Date(Date.now() + 60_000),
+      }]);
+      await open("/ws_a/settings/members");
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      const row = () => find("span", "soon@example.test").closest("tr")!;
+      expect(row().querySelector('[aria-label="Resend invitation"]')).not.toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(row().textContent).toContain("Expired");
+      expect(row().querySelector('[aria-label="Resend invitation"],[aria-label="Cancel invitation"]')).toBeNull();
+      expect(row().querySelector('[role="checkbox"]')?.getAttribute("aria-disabled")).toBe("true");
+      expect(listWorkspaceInvitations).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["owner", "admin"])("offers only roles the %s can grant when inviting", async role => {
+    member.role = role;
+    await open("/ws_a/settings/members");
+    await waitFor(() => expect(button("Invite member").disabled).toBe(false));
+    click(button("Invite member"));
+    await waitFor(() => expect(find("#invite-member-role").textContent).toContain("Member"));
+    click(find("#invite-member-role"));
+    await waitFor(() => expect(find('[role="option"]', "Admin")).toBeTruthy());
+    const options = [...document.querySelectorAll('[role="option"]')].map(option => option.textContent);
+    expect(options.includes("Owner")).toBe(role === "owner");
   });
 
   it("reports a refused continuation without exposing the partial directory", async () => {
@@ -3960,4 +4038,110 @@ it("mountedFilters: Backspace removes a hidden column criterion, retaining the r
   } finally {
     blocked.mockRestore();
   }
+});
+
+it("merchantIdentity: global search distinguishes namesakes by email without putting it in the URL", async () => {
+  core[`POST ${acmePath}/partner/search`] = () => ({
+    participants: ["one", "two"].map(id => ({ id, kind: "individual", externalId: `ext-${id}`, name: "Sam", email: `${id}@example.test` })),
+    programs: [],
+  });
+  const router = await open("/ws_a/prj_acme/programs");
+  await waitFor(() => expect(text()).toContain("Spring referrals"));
+  click(find("[data-search-trigger]"));
+  await waitFor(() => expect(find("input[cmdk-input]")).toBeTruthy());
+  enter(find<HTMLInputElement>("input[cmdk-input]"), "Sam");
+  await waitFor(() => expect(find('[cmdk-item][data-value="participant:two"]').textContent).toContain("two@example.test"));
+  expect(find('[cmdk-item][data-value="participant:one"]').textContent).toContain("one@example.test");
+  expect(router.state.location.href).not.toContain("example.test");
+});
+
+it("merchantIdentity: select another partner report by name and see both the leader's name and email", async () => {
+  const path = `GET ${acmePath}/partner/performance`;
+  core[`GET ${acmePath}`] = () => ({ ...project, counterpartId: "prj_acme_sandbox", partnerPrograms: true });
+  core[`GET ${acmePath}/partner/catalog`] = () => [
+    { id: "program-a", name: "Campaign A", templateId: "single-sided", mode: "frozen", status: "active", referrals: 1 },
+    { id: "program-b", name: "Campaign B", templateId: "double-sided", mode: "offer", status: "archived", referrals: 1 },
+  ];
+  core[path] = (_, url) => {
+    const id = url.searchParams.get("programId");
+    return { participants: 2, referrals: 1, participantTrend: 0, referralTrend: 0, series: [],
+      top: [{ id, name: "Sam", email: `${id}@example.test`, referralCount: 1 }] };
+  };
+  const router = await open("/ws_a/prj_acme/analytics?source=partner&partnerProgramId=program-a");
+  await waitFor(() => expect(field("reportProgram").textContent).toContain("Campaign B"));
+  expect(field("reportProgram").value).toBe("program-a");
+  enter(field("reportProgram"), "program-b");
+  await waitFor(() => expect(text()).toContain("program-b@example.test"));
+  expect(text()).toContain("Sam");
+  expect(text()).not.toContain("program-a@example.test");
+  expect(router.state.location.search).toMatchObject({ source: "partner", partnerProgramId: "program-b" });
+  expect(requests(path).at(-1)?.query).toEqual({ programId: "program-b", days: "30" });
+  expect(requests(periodPath)).toEqual([]);
+});
+
+it("merchantIdentity: preserve the recorded order code and recipient identifiers from activity through reward", async () => {
+  const person = { participantId: "participant-a", participantName: "Sam", participantEmail: "sam@example.test",
+    participantExternalId: "ext-sam", programId: "program-a", programName: "Beta", eventType: "purchase" };
+  const event = { ...record("paid-1"), ...person, referralId: null, definitionId: "purchase", eventName: "Purchase",
+    status: "processed", mode: "frozen", transport: "api", source: "api", profile: "partner", outcome: "processed",
+    schemaVersion: 2, orderId: "order-1", orderAmount: null, orderAmountMinor: "3500", currency: "USD", occurredAt: at,
+    codeValue: "SNAPSHOT42" };
+  const reward = { ...record("cash-1"), ...person, eventId: event.id, ruleId: "cash", ruleName: "Cash reward",
+    rewardType: "cash", status: "approved", payoutManaged: true, legacyDelivery: false, disbursedAt: null,
+    amountMinor: "350", adjustedMinor: "0", netMinor: "350", currency: "USD" };
+  core[`POST ${acmePath}/partner/activity`] = () => ({ rows: [event], total: 1, definitions: [] });
+  core[`GET ${acmePath}/partner/activity/paid-1`] = () => ({ ...event, history: [], rewardIds: [reward.id] });
+  core[`GET ${acmePath}/partner/rewards`] = () => ({ rows: [reward], total: 1 });
+  core[`GET ${acmePath}/partner/rewards/cash-1`] = () => reward;
+  await open("/ws_a/prj_acme/developers?tab=events&directory=partner");
+  await waitFor(() => expect(find("tbody").textContent).toContain("SNAPSHOT42"));
+  expect(find("tbody").textContent).toContain("sam@example.test");
+  click(button("Purchase"));
+  await waitFor(() => expect(find("a", "cash-1")).toBeTruthy());
+  expect(text()?.match(/SNAPSHOT42/g)).toHaveLength(2);
+  click(find("a", "cash-1"));
+  await waitFor(() => expect(find("tbody").textContent).toContain("Cash reward"));
+  expect(find("tbody").textContent).toContain("sam@example.test");
+  expect(find("tbody").textContent).toContain("ext-sam");
+});
+
+it("discards an unknown invitation status on restore without hiding live invitations", async () => {
+  const url = location.href;
+  try {
+    history.replaceState(null, "", "?organizationInvitations.filter.status=unknown&other=keep");
+    listWorkspaceInvitations.mockResolvedValueOnce([{
+      id: "live", organizationId: "ws_a", role: "member", email: "live@example.test", inviterId: "user-a",
+      createdAt: new Date(), status: "pending", expiresAt: new Date("2100-01-02T00:00:00Z"),
+    }]);
+    await open("/ws_a/settings/members");
+    await waitFor(() => expect(find("span", "live@example.test")).toBeTruthy());
+    expect(location.search).toBe("?other=keep");
+  } finally {
+    history.replaceState(null, "", url);
+  }
+});
+
+it("can toggle the imported Double's template rule even when its cash form is reconstructed", async () => {
+  const programId = "program-a", id = "cash";
+  const toggle = `POST ${acmePath}/partner/rules/${id}/toggle`;
+  let active = true;
+  core[`GET ${acmePath}/partner/programs/${programId}`] = () => ({
+    programId, name: "Imported", mode: "classic", templateId: "double-sided", version: 1, revision: active ? 2 : 3,
+    status: "active", serverTracking: false, rulesEditable: true, currency: "USD", basis: null, period: { startDate: null, endDate: null },
+    termsFingerprint: "a".repeat(64), reviewFingerprint: "b".repeat(64), widgetConfig: null, brandConfig: null,
+    rewardConfig: active ? { referrer: { type: "cash", currency: "USD", valueType: "fixed", value: 5 } } : null,
+    rules: [{ id, origin: active ? "template" : "custom", name: "Cash", description: null, type: "referrer_purchase_reward",
+      priority: 1, isActive: active, config: { schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer",
+        reward: { type: "cash", amount: 5, unit: "fixed", currency: "USD" } } }],
+  });
+  core[toggle] = () => {
+    active = false;
+    return { programId, id, revision: 3, version: 2, isActive: false };
+  };
+  vi.stubGlobal("confirm", () => true);
+  await open("/ws_a/prj_acme/partners/program-a");
+  await waitFor(() => expect(button("Disable").disabled).toBe(false));
+  click(button("Disable"));
+  await waitFor(() => expect(button("Enable")).toBeTruthy());
+  expect(requests(toggle).map(r => r.body)).toEqual([{ programId, revision: 2 }]);
 });

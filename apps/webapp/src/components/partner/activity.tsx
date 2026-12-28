@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import type { ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { Button } from "@refref/ui/components/ui/button";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
+import { formText } from "@refref/ui/lib/utils";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
 import { formatPartnerAmount, formatPartnerDate, tr } from "../../lib/partner-language";
 import { EventDetail } from "../developers/event-log";
@@ -46,6 +47,7 @@ function CoreActivity(props: DirectoryProps) {
 function Order({ row }: { row: Activity }) {
   const { orderAmount, orderAmountMinor, currency } = row;
   return <div>{row.orderId ?? "—"}
+    {row.codeValue && <div>{tr("Код", "Code")}: <code>{row.codeValue}</code></div>}
     {orderAmount != null && <div>{orderAmount} {currency}</div>}
     {orderAmountMinor != null && <div>{currency && /^[A-Z]{3}$/.test(currency)
       ? `${formatPartnerAmount(orderAmountMinor, currency)} ${currency}` : `${orderAmountMinor} minor ${currency ?? ""}`}</div>}
@@ -75,10 +77,12 @@ function PartnerActivity(props: DirectoryProps) {
   }
   function participant(row: Activity) {
     return row.participantId ? <Link className={linkStyle} to="/$workspaceId/$projectId/participants/$id" params={{ workspaceId, projectId, id: row.participantId }}>
-      {row.participantName ?? row.participantEmail ?? row.participantExternalId ?? row.participantId}</Link> : tr("Не указан", "Not supplied");
+      {row.participantName || row.participantEmail || row.participantExternalId || row.participantId}
+      {row.participantName && (row.participantEmail || row.participantExternalId) && <> · {row.participantEmail || row.participantExternalId}</>}
+    </Link> : tr("Не указан", "Not supplied");
   }
-  function referral(row: Activity) {
-    return row.referralId && <button className={linkStyle} onClick={() => props.change({ directory: "partner", filters: { referralId: row.referralId! } })}>{row.referralId}</button>;
+  function referral({ referralId }: Activity) {
+    return referralId && <button className={linkStyle} onClick={() => props.change({ directory: "partner", filters: { referralId } })}>{referralId}</button>;
   }
   return <>
     {admin && !rows.error && !!rows.data?.definitions.length && <ManualEvent {...props} definitions={rows.data.definitions} />}
@@ -144,8 +148,8 @@ function ManualEvent(props: DirectoryProps & { definitions: string[] }) {
       const form = event.currentTarget;
       const data = new FormData(form);
       const value = (key: string) => {
-        const raw = String(data.get(key) ?? "");
-        return (key.endsWith("Id") || key === "eventType" ? raw : raw.trim()) || undefined;
+        const raw = formText(data, key);
+        return (key.endsWith("Id") ? raw : raw.trim()) || undefined;
       };
       const raw = value("customData");
       let customData: Record<string, unknown> | undefined;
@@ -159,7 +163,7 @@ function ManualEvent(props: DirectoryProps & { definitions: string[] }) {
       setError("");
       const amount = value("orderAmount");
       void action.run("partner.eventCreate", {
-        eventType: value("eventType")!, programId: value("programId"), participantId: value("participantId"), referralId: value("referralId"),
+        eventType: formText(data, "eventType"), programId: value("programId"), participantId: value("participantId"), referralId: value("referralId"),
         metadata: { schemaVersion: 1, source: value("source") === "api" ? "api" : "auto", reason: value("metadataReason"),
           orderId: value("orderId"), orderAmount: amount ? Number(amount) : undefined,
           productIds: value("productIds")?.split(",").map(item => item.trim()).filter(Boolean), customData },

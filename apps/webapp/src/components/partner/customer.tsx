@@ -4,6 +4,7 @@ import { Button } from "@refref/ui/components/ui/button";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { config } from "../../lib/config";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
+import { groupById } from "../../lib/customer-rows";
 import { formatPartnerDate, tr } from "../../lib/partner-language";
 import { DirectoryAccess, DirectoryNav, DirectoryTable, linkStyle, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
 
@@ -50,12 +51,7 @@ export function PartnerCustomer({ projectId, id, userId }: { projectId: string; 
   const query = useConsoleQuery("partner.customer", { id }, projectId, { expectedUserId: userId });
   if (!query.data || query.error) return <ReadState query={query} />;
   const { referralCount, eventsCount, recentReferrals, codes, links } = query.data;
-  const byCode = new Map<string, typeof links>();
-  for (const link of links) {
-    const group = byCode.get(link.codeId);
-    if (group) group.push(link);
-    else byCode.set(link.codeId, [link]);
-  }
+  const byCode = groupById(links, link => link.codeId);
   return <section className="space-y-4 text-sm [overflow-wrap:anywhere]">
     <h2 className="text-base font-semibold">{tr("Партнёрская история", "Partner history")}</h2>
     <p>{tr("Приглашения", "Outgoing referrals")}: {referralCount} · {tr("События", "Events")}: {eventsCount}</p>
@@ -63,7 +59,9 @@ export function PartnerCustomer({ projectId, id, userId }: { projectId: string; 
       <h3 className="font-medium">{tr("Последние приглашения", "Recent referrals")}</h3>
       <ul className="divide-y">{recentReferrals.map(row => <li key={row.id} className="flex flex-wrap justify-between gap-2 py-2">
         <Link className={linkStyle} to="/$workspaceId/$projectId/developers" params={{ workspaceId, projectId }}
-          search={{ tab: "events", directory: "partner", filters: { referralId: row.id } }}>{row.name || row.id}</Link>
+          search={{ tab: "events", directory: "partner", filters: { referralId: row.id } }}>{row.name || row.email || row.id}</Link>
+        {row.name && row.email && <span>{row.email}</span>}
+        <span>{tr("Внешний ID", "External ID")}: {row.externalId}</span>
         {formatPartnerDate(row.createdAt)}
       </li>)}</ul>
     </div>}

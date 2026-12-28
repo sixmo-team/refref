@@ -5,11 +5,11 @@ import { Button } from "@refref/ui/components/ui/button";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { formatMinor } from "@refref/ui/lib/format";
 import { projectHref, useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
-import { formatPartnerDate, tr } from "../../lib/partner-language";
+import { formatPartnerDate, partnerMoney, tr } from "../../lib/partner-language";
 import { nonCashLabel, type RewardRow } from "../../lib/reward-rows";
 import { VoidRewards } from "../rewards/reward-actions";
 import { Calculation } from "../rewards/reward-calculation";
-import { DirectoryAccess, DirectoryNav, DirectoryTable, linkStyle, partnerMoney, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
+import { DirectoryAccess, DirectoryNav, DirectoryTable, linkStyle, ReadState, useDirectory, usePartnerAction, type DirectoryProps } from "./directory";
 
 export function RewardsDirectory(props: DirectoryProps) {
   return <section className="flex-1 space-y-4 overflow-auto p-5 text-sm [overflow-wrap:anywhere]">
@@ -83,7 +83,10 @@ function PartnerRewards(props: DirectoryProps) {
   const payouts = admin && <Link className={linkStyle} to={projectHref(workspaceId, projectId, "payouts")}>{tr("Выплаты", "Payouts")}</Link>;
   function recipient(item: Commission) {
     return <Link className={linkStyle} to="/$workspaceId/$projectId/participants/$id" params={{ workspaceId, projectId, id: item.participantId }}
-      search={{ tab: "partner" }}>{item.participantName ?? item.participantEmail ?? item.participantExternalId ?? item.participantId}</Link>;
+      search={{ tab: "partner" }}>{item.participantName || item.participantEmail || item.participantExternalId || item.participantId}
+      {item.participantName && item.participantEmail && <> · {item.participantEmail}</>}
+      {(item.participantName || item.participantEmail) && item.participantExternalId && <> · {item.participantExternalId}</>}
+    </Link>;
   }
   function source(item: Commission) {
     return <Link className={linkStyle} to="/$workspaceId/$projectId/partners/$programId" params={{ workspaceId, projectId, programId: item.programId }}>{item.programName}</Link>;
@@ -103,6 +106,11 @@ function PartnerRewards(props: DirectoryProps) {
         <p>{source(row)} · {recipient(row)} · {formatPartnerDate(row.createdAt)}</p>
         <p>{tr("Правило", "Rule")}: {row.ruleName ?? row.ruleId ?? "—"} · {cause(row)}</p>
         <p>{tr("Исходная сумма", "Original")}: {partnerMoney(row.amountMinor, row.currency)} · {tr("Поправка", "Adjustment")}: {partnerMoney(row.adjustedMinor, row.currency)} · <strong>{tr("Итого", "Net")}: {partnerMoney(row.netMinor, row.currency)}</strong></p>
+        {row.metadata && <p>{tr("Купон", "Coupon")}: <code>{row.metadata.couponCode}</code>
+          {row.metadata.validUntil && <> · {tr("Действует до", "Valid until")}: {row.metadata.validUntil.length === 10
+            ? row.metadata.validUntil : formatPartnerDate(new Date(row.metadata.validUntil))}</>}
+          {row.metadata.minPurchaseAmount !== undefined && <> · {tr("Минимальная покупка", "Minimum purchase")}: {row.metadata.minPurchaseAmount}</>}
+        </p>}
         {row.disbursedAt && <p>{tr("Выдано", "Disbursed")}: {formatPartnerDate(row.disbursedAt)}</p>}
         {row.payoutManaged && payouts}
         {admin && !row.disbursedAt && row.status !== "disbursed" && <Decision key={row.id} {...props} row={row} />}

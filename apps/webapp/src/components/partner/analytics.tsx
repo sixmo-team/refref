@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { MetricChart } from "@refref/ui/components/metric-chart";
 import { Button } from "@refref/ui/components/ui/button";
 import { formatCount } from "@refref/ui/lib/format";
-import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
+import { useConsoleQuery, usePartnerPrograms, useUrlWorkspaceId } from "../../lib/console";
 import { tr } from "../../lib/partner-language";
 import { inputStyle, linkStyle, ReadState } from "./directory";
 
@@ -17,6 +17,9 @@ function month(previous: boolean) {
 
 export function PartnerAnalytics({ projectId, programId, userId }: { projectId: string; programId?: string; userId: string }) {
   const workspaceId = useUrlWorkspaceId();
+  const navigate = useNavigate();
+  const admitted = usePartnerPrograms(projectId);
+  const catalog = useConsoleQuery("partner.catalog", {}, projectId, { enabled: admitted, expectedUserId: userId });
   const [period, setPeriod] = useState("30");
   const [range, setRange] = useState<Range>({ days: 30 });
   const [invalidRange, setInvalidRange] = useState(false);
@@ -45,6 +48,16 @@ export function PartnerAnalytics({ projectId, programId, userId }: { projectId: 
       setInvalidRange(false);
       setRange({ startDate, endDate });
     }}>
+      {admitted && (catalog.error || !catalog.data ? <ReadState query={catalog} /> :
+        <label>{tr("Программа", "Program")}
+          <select name="reportProgram" className={inputStyle} value={programId ?? ""}
+            onChange={event => void navigate({ to: "/$workspaceId/$projectId/analytics", params,
+              search: { source: "partner", partnerProgramId: event.target.value || undefined } })}>
+            <option value="">{tr("Все партнёрские направления", "All partner referrals")}</option>
+            {programId && !catalog.data.some(program => program.id === programId) && <option disabled value={programId}>{programId}</option>}
+            {catalog.data.map(program => <option key={program.id} value={program.id}>{program.name} · {program.status}</option>)}
+          </select>
+        </label>)}
       <label>{tr("Период графика (UTC)", "Chart period (UTC)")}
         <select name="reportRange" className={inputStyle} value={period} onChange={event => {
           const choice = event.target.value;
@@ -81,7 +94,9 @@ export function PartnerAnalytics({ projectId, programId, userId }: { projectId: 
       <h2 className="font-semibold">{tr("Лидеры по направлениям", "Top referrers")}</h2>
       <ol className="max-w-xl divide-y">
         {data.top.map(person => <li key={person.id} className="flex justify-between gap-4 py-2 [overflow-wrap:anywhere]">
-          <span>{person.name || person.email || person.id}</span><span>{formatCount(person.referralCount)}</span></li>)}
+          <span>{person.name || person.email || person.id}
+            {person.name && person.email && <span className="block text-muted-foreground">{person.email}</span>}
+          </span><span>{formatCount(person.referralCount)}</span></li>)}
       </ol>
     </>}
   </section>;

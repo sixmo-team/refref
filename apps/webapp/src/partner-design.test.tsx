@@ -14,7 +14,7 @@ import { PartnerEditor } from "./components/programs/partner-editor";
 const scope = { projectId: "store", programId: "tea", userId: "owner" };
 const initial: ConsoleResponse<"partner.get"> = {
   name: "Tea", programId: "tea", revision: 3, version: 2, status: "active", mode: "classic", templateId: "single-sided",
-  currency: "EUR", basis: null, serverTracking: false, period: { startDate: null, endDate: null },
+  currency: "EUR", basis: null, serverTracking: false, rulesEditable: true, period: { startDate: null, endDate: null },
   termsFingerprint: "a".repeat(64), reviewFingerprint: "b".repeat(64),
   rules: [{ id: "cash", origin: "template", name: "Commission", description: null, priority: 100,
     type: "referrer_purchase_reward", isActive: true, config: { schemaVersion: 1, participantType: "referrer", trigger: { event: "purchase" },
@@ -295,6 +295,21 @@ it("ignores disabled Double remnants, never enabled negative amounts, zero limit
   expect(writes).toEqual([{ revision: 3, serverTracking: true, firstPaidOnly: true, basis: null, currency: "EUR" }]);
 });
 
+it("requires explicit retirement of a retained F signup cash rule before editing checkout", async () => {
+  const writes = await open({ ...initial, mode: "frozen", serverTracking: true, basis: "payable_amount",
+    rules: [...initial.rules, { ...initial.rules[0]!, id: "welcome", type: "welcome_bonus", name: "Signup", origin: "custom",
+      config: { ...initial.rules[0]!.config, trigger: { event: "signup" }, participantType: "referee" } }] });
+  await click("Rewards");
+  await fill("cash-value", "6");
+  const check = host.querySelector<HTMLInputElement>('input[type="checkbox"][required]')!;
+  expect(check.closest("label")?.textContent).toContain("Retire incompatible rule Signup (welcome)");
+  await click("Save rewards");
+  expect(writes).toEqual([]);
+  await act(async () => check.click());
+  await click("Save rewards");
+  expect(writes).toMatchObject([{ excludedIds: ["welcome"], cash: { value: 6 }, basis: "payable_amount" }]);
+});
+
 it("shows historical installation and referral value without replacing the saved cash rule", async () => {
   const writes = await open({ ...initial, history: { installationComplete: true,
     referralReward: { amount: -15, currency: "USD" } } });
@@ -305,4 +320,47 @@ it("shows historical installation and referral value without replacing the saved
   await click("Rewards");
   expect(Number(field("cash-value").value)).toBe(5);
   expect(writes).toEqual([]);
+});
+
+it("reports a revision conflict immediately but blocks resubmission until refresh finishes", async () => {
+  const writes = await open();
+  const original = fetch;
+  const refresh = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", (url: URL, init: RequestInit) =>
+    init.method === "GET" ? refresh.promise : original(url, init));
+  await click("Design");
+  await fill("classic-title", "Tea time");
+  await click("Save design");
+  try {
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Reload this program");
+    expect(button("Save design").matches(":disabled")).toBe(true);
+    await click("Save design");
+    expect(writes).toHaveLength(1);
+  } finally {
+    await act(async () => refresh.resolve(Response.json(initial)));
+  }
+});
+
+it("finishes an unmounted write without spinning timers or invalidating another user's data", async () => {
+  await open();
+  const reply = Promise.withResolvers<Response>();
+  const save = vi.fn(() => reply.promise);
+  vi.stubGlobal("fetch", save);
+  await click("Design");
+  await fill("classic-title", "Tea time");
+  await click("Save design");
+  expect(save).toHaveBeenCalledOnce();
+  const key = (expectedUserId: string) => ["console", "ws", "partner.catalog", { projectId: scope.projectId, expectedUserId }];
+  cache.setQueryData(key(scope.userId), [initial]);
+  cache.setQueryData(key("another"), [initial]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], loopLimit: 50 });
+  try {
+    await act(async () => root.render(null));
+    await act(async () => { await vi.runAllTimersAsync(); });
+    await act(async () => reply.resolve(Response.json({ programId: "tea", status: "active", revision: 4, version: 2 })));
+    expect(cache.getQueryState(key(scope.userId))?.isInvalidated).toBe(true);
+    expect(cache.getQueryState(key("another"))?.isInvalidated).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

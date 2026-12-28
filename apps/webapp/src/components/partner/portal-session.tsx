@@ -3,7 +3,7 @@ import { Link, useLocation } from "@tanstack/react-router";
 import type { PortalRequest } from "@refref/api-contracts/apps/v1";
 import { Button } from "@refref/ui/components/ui/button";
 import { authClient } from "../../lib/auth-client";
-import { ConsoleError } from "../../lib/console-client";
+import { isAccessRefusal } from "../../lib/console-client";
 import { authEntry } from "../../lib/partner-entry";
 import { tr } from "../../lib/partner-language";
 import { useSignOut } from "../../lib/sign-out";
@@ -21,10 +21,6 @@ export function usePortalAccess() {
   return access;
 }
 
-export function usePortalRefusal() {
-  return usePortalAccess().deny;
-}
-
 // A fresh boundary per identity. A refusal unmounts all private children;
 // a late response from a previous owner cannot populate the next view.
 function PrivateView({ children, onRetry, checking }: { children: ReactNode; onRetry: () => void; checking: boolean }) {
@@ -33,7 +29,7 @@ function PrivateView({ children, onRetry, checking }: { children: ReactNode; onR
   // already be reserved. Keep only its exact replay input in this session.
   const [withdrawal, setWithdrawal] = useState<Withdrawal>();
   const deny = useCallback((error: unknown) => {
-    if (!(error instanceof ConsoleError) || ![401, 403, 404].includes(error.status)) return false;
+    if (!isAccessRefusal(error)) return false;
     setWithdrawal(undefined);
     setDenied(true);
     return true;

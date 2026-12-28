@@ -4,8 +4,9 @@ import type { ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps
 import { Button } from "@refref/ui/components/ui/button";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
-import { formatPartnerDate, tr } from "../../lib/partner-language";
-import { inputStyle, linkStyle, partnerMoney, ReadState, usePartnerAction } from "./directory";
+import { formText } from "@refref/ui/lib/utils";
+import { formatPartnerDate, partnerMoney, tr } from "../../lib/partner-language";
+import { inputStyle, linkStyle, ReadState, usePartnerAction } from "./directory";
 
 type Program = ConsoleResponse<"partner.get">;
 type Rule = Program["rules"][number];
@@ -24,7 +25,7 @@ function RuleForm({ rule, save, cancel }: { rule?: Rule; save: (fields: Fields, 
   }} onSubmit={event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const value = (key: string) => String(form.get(key) ?? "");
+    const value = (key: string) => formText(form, key);
     const optionalNumber = (key: string) => value(key) === "" ? undefined : Number(value(key));
     const firstPaidOnly = form.has("firstPaidOnly");
     save({ name: value("ruleName"), description: value("description") || (rule?.description ? "" : undefined),
@@ -78,9 +79,8 @@ export function PartnerRules(props: Scope) {
   const [editing, setEditing] = useState<{ revision: number; rule?: Rule }>();
   const data = program.data;
   if (!data || program.error) return <ReadState query={program} />;
-  const { revision, rules, rewardConfig } = data;
-  const editable = admin && data.mode === "classic" && ["active", "pending_setup"].includes(data.status) &&
-    !data.serverTracking && !rewardConfig?.firstPaidOnly && !(data.templateId === "double-sided" && rewardConfig);
+  const { revision, rules } = data;
+  const editable = admin && data.rulesEditable;
   const scope = { programId, revision };
   const form = editing?.revision === revision ? editing : undefined;
   // The evaluator applies the highest priority first, with nulls first.

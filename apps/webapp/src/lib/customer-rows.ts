@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type {
   ConsoleOperation,
   ConsoleRequest,
@@ -33,51 +34,64 @@ export function uniqueById<Item extends { id: string }>(items: Item[]): Item[] {
   });
 }
 
-/**
- * The first five pages of a Console list, newest first. A page loads only
- * when the page before it is full, so a small Project sends one request.
- * `complete` says that the loaded pages hold the whole list.
- */
-function usePages<Operation extends PagedOperation>(
-  operation: Operation,
-  projectId: string,
+// Map.groupBy isn't available on the Console's Safari 16.4 / Chrome 111 baseline.
+export function groupById<Item>(items: readonly Item[], key: (item: Item) => string) {
+  const groups = new Map<string, Item[]>();
+  for (const item of items) {
+    const id = key(item);
+    const group = groups.get(id);
+    if (group) group.push(item);
+    else groups.set(id, [item]);
+  }
+  return groups;
+}
+
+function usePage<Operation extends PagedOperation>(
+  operation: Operation, projectId: string, offset: number,
+  previous?: { isEnabled: boolean; data?: readonly unknown[] },
 ) {
-  type Row = ConsoleResponse<Operation>[number];
-  const at = (offset: number) => ({ offset }) as ConsoleRequest<Operation>;
-  const full = (page: { data?: readonly unknown[] }) =>
-    page.data?.length === pageSize;
-  const p0 = useConsoleQuery(operation, at(0), projectId);
-  const p1 = useConsoleQuery(operation, at(50), projectId, {
-    enabled: full(p0),
+  return useConsoleQuery(operation, { offset } as ConsoleRequest<Operation>, projectId, {
+    enabled: !previous || (previous.isEnabled && previous.data?.length === pageSize),
   });
-  const p2 = useConsoleQuery(operation, at(100), projectId, {
-    enabled: full(p0) && full(p1),
-  });
-  const p3 = useConsoleQuery(operation, at(150), projectId, {
-    enabled: full(p0) && full(p1) && full(p2),
-  });
-  const p4 = useConsoleQuery(operation, at(200), projectId, {
-    enabled: full(p0) && full(p1) && full(p2) && full(p3),
-  });
-  const pages = [p0, p1, p2, p3, p4];
-  // A page is part of the list once every page before it is full.
-  const wanted = pages.filter((_page, index) =>
-    pages.slice(0, index).every(full),
-  );
-  const last = wanted.at(-1);
-  return {
-    // A page can repeat a row when a new record shifts the offsets.
-    rows: uniqueById(wanted.flatMap((page) => (page.data ?? []) as Row[])),
-    complete: last?.data !== undefined && !full(last),
-    isLoading: wanted.some((page) => page.isPending),
-    error: wanted.find((page) => page.error)?.error ?? null,
-  };
 }
 
 /**
- * The newest customers of the Project, up to five pages. The Console has
- * no customer search or totals yet, so the Customers list and the profile
- * read this window and join it on the client.
+ * The newest five pages. Keep the ordinary Console keys shared with single
+ * reads. A short page also excludes cached pages from a previously longer list.
+ */
+export function useWindowPages<Operation extends PagedOperation>(operation: Operation, projectId: string) {
+  type Row = ConsoleResponse<Operation>[number];
+  const first = usePage(operation, projectId, 0);
+  const second = usePage(operation, projectId, pageSize, first);
+  const third = usePage(operation, projectId, 2 * pageSize, second);
+  const fourth = usePage(operation, projectId, 3 * pageSize, third);
+  const fifth = usePage(operation, projectId, 4 * pageSize, fourth);
+  const pages = [first, second, third, fourth, fifth].filter(page => page.isEnabled);
+  const [a, b, c, d, e] = pages.map(page => page.data);
+  // A stable identity preserves selection and expanded rows in the grid.
+  const rows = useMemo(() => {
+    const items: Row[] = [];
+    for (const page of [a, b, c, d, e]) if (page) items.push(...page);
+    return items;
+  }, [a, b, c, d, e]);
+  const last = pages.at(-1)?.data;
+  return {
+    rows,
+    complete: last !== undefined && last.length < pageSize,
+    isLoading: pages.some(page => page.isPending),
+    error: pages.find(page => page.error)?.error ?? null,
+  };
+}
+
+// A new record can shift offsets. Customer ledgers keep the first occurrence;
+// the Rewards grid resolves overlaps by last occurrence when building its maps.
+function usePages<Operation extends PagedOperation>(operation: Operation, projectId: string) {
+  const window = useWindowPages(operation, projectId);
+  return { ...window, rows: uniqueById(window.rows) };
+}
+
+/**
+ * The Customers overview and profile join this newest window on the client.
  */
 export const useCustomerDirectory = (projectId: string) =>
   usePages("participants.getAll", projectId);
@@ -241,16 +255,6 @@ export const moneyRank = (
     .filter((item) => item.currency === currency)
     .reduce((sum, item) => sum + Number(item.amount) / 10 ** item.exponent, 0);
 
-/** Groups `items` by a key. */
-function groupBy<Item>(items: Item[], key: (item: Item) => string) {
-  const groups = new Map<string, Item[]>();
-  for (const item of items) {
-    const id = key(item);
-    groups.set(id, [...(groups.get(id) ?? []), item]);
-  }
-  return groups;
-}
-
 /** The Customers list rows: the directory joined with the ledger. */
 export function customerRows(
   customers: Customer[],
@@ -260,11 +264,11 @@ export function customerRows(
   const programs = new Map(
     ledger.programs.map((program) => [program.id, program]),
   );
-  const made = groupBy(ledger.referrals, (r) => r.referrerParticipantId);
+  const made = groupById(ledger.referrals, (r) => r.referrerParticipantId);
   const referredIn = new Map<string, Referral>(
     ledger.referrals.map((r) => [r.refereeParticipantId, r]),
   );
-  const earned = groupBy(ledger.rewards, (r) => r.beneficiaryParticipantId);
+  const earned = groupById(ledger.rewards, (r) => r.beneficiaryParticipantId);
 
   return customers.map((customer) => {
     const referrals = made.get(customer.id) ?? [];

@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import type { ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { referralIdentifierSchema } from "@refref/types";
 import { PageHeader } from "@refref/ui/components/page-header";
 import { Button } from "@refref/ui/components/ui/button";
 import { Input } from "@refref/ui/components/ui/input";
 import { Textarea } from "@refref/ui/components/ui/textarea";
-import { useConsoleMutation, useConsoleQuery } from "../../lib/console";
-import { ConsoleError } from "../../lib/console-client";
+import { useConsoleMutation, useConsoleQuery, useWorkspaceId } from "../../lib/console";
+import { ConsoleError, isAccessRefusal } from "../../lib/console-client";
 import { formatPartnerDate, tr } from "../../lib/partner-language";
 import { Field } from "../form-field";
 import { PartnerTerms } from "./terms";
@@ -17,38 +18,47 @@ type Section = "rules" | "enrollment" | "owner" | "referrer" | "code";
 const checkClass = "mt-0.5 size-4 shrink-0 accent-primary";
 const sectionClass = "space-y-3 border-t pt-5";
 
-function refused(error: unknown) {
-  return error instanceof ConsoleError && [401, 403, 404].includes(error.status);
-}
-
 // Public links and the opening action expire even when this tab stays open.
 function useActivePeriod(settings: Settings | undefined) {
   const start = settings?.startDate?.getTime();
   const end = settings?.endDate?.getTime();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const time = Date.now();
-    const next = start !== undefined && start > time ? start : end !== undefined && end >= time ? end + 1 : null;
-    if (next === null) return;
-    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(next - time, 2_147_483_647));
-    return () => window.clearTimeout(timer);
-  }, [start, end, now]);
-  const time = Date.now();
-  return settings?.status === "active" && (start === undefined || start <= time) && (end === undefined || end >= time);
+  const subscribe = useCallback((notify: () => void) => {
+    let timer: number | undefined;
+    function schedule() {
+      window.clearTimeout(timer);
+      const time = Date.now();
+      const next = start !== undefined && start > time ? start : end !== undefined && end >= time ? end + 1 : null;
+      if (next !== null) timer = window.setTimeout(refresh, Math.min(next - time, 2_147_483_647));
+    }
+    function refresh() { schedule(); notify(); }
+    schedule();
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [start, end]);
+  return useSyncExternalStore(subscribe, () => {
+    const now = Date.now();
+    return settings?.status === "active" && (start === undefined || start <= now) && (end === undefined || end >= now);
+  });
 }
 
 function PublicLink({ label, path }: { label: string; path: string }) {
   const [message, setMessage] = useState("");
   const url = `${window.location.origin}/participant-portal/${path}`;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setMessage(tr("Скопировано", "Copied"));
+    } catch {
+      setMessage(tr("Не удалось скопировать. Скопируйте адрес ссылки вручную.", "Could not copy. Copy the link address manually."));
+    }
+  }
   return <div className="flex flex-wrap items-center gap-2">
     <a className="underline underline-offset-4" href={url} target="_blank" rel="noopener noreferrer">{label}</a>
-    <Button size="sm" variant="outline" type="button" onClick={async () => {
-      try {
-        await navigator.clipboard.writeText(url);
-        setMessage(tr("Скопировано", "Copied"));
-      } catch {
-        setMessage(tr("Не удалось скопировать. Скопируйте адрес ссылки вручную.", "Could not copy. Copy the link address manually."));
-      }
+    <Button size="sm" variant="outline" type="button" onClick={() => {
+      void copy();
     }}>{tr("Копировать ссылку:", "Copy link:")} {label}</Button>
     <span role="status" className="text-muted-foreground">{message}</span>
   </div>;
@@ -66,8 +76,10 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
   const [notice, setNotice] = useState<{ section: Section; text: string; error?: boolean }>();
   const [issued, setIssued] = useState<ConsoleResponse<"partner.enrollReferrer">>();
   const [codeId, setCodeId] = useState("");
-  const busy = useRef(false);
-  const options = { projectId, expectedUserId: userId, networkMode: "always" as const };
+  const client = useQueryClient();
+  const mutationKey = ["partner.admission", useWorkspaceId(), projectId, programId, userId];
+  const pending = useIsMutating({ mutationKey }) > 0;
+  const options = { projectId, expectedUserId: userId, mutationKey, networkMode: "always" as const };
   const publish = useConsoleMutation("partner.publish", { ...options, invalidates: ["partner.list", "partner.get"] });
   const toggle = useConsoleMutation("partner.selfService", { ...options, invalidates: ["partner.list", "partner.get"] });
   const verify = useConsoleMutation("partner.verifyOwnership", options);
@@ -75,10 +87,9 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
     ...options, invalidates: ["partner.customer", "partner.search", "customers.directory", "participants.getAll"],
   });
   const changeCode = useConsoleMutation("partner.setCodeActive", { ...options, invalidates: ["partner.customer", "partner.search"] });
-  const pending = publish.isPending || toggle.isPending || verify.isPending || enroll.isPending || changeCode.isPending;
 
   useEffect(() => {
-    if (refused(query.error)) onDenied();
+    if (isAccessRefusal(query.error)) onDenied();
   }, [query.error, onDenied]);
 
   if (checking || query.isFetching || !query.isFetchedAfterMount)
@@ -92,16 +103,15 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
     if (notice?.section !== section) return null;
     return <p role={notice.error ? "alert" : "status"} className={notice.error ? "text-danger" : undefined}>{notice.text}</p>;
   }
-  // Per-call mutation callbacks are detached on unmount. The ref also blocks
-  // two submissions in the same event turn, before React disables the forms.
-  function start(section: Section) {
-    if (busy.current || pending) return;
-    busy.current = true;
+  // Check synchronously before React disables the forms. Detach the finished
+  // mutation so its submitted evidence does not remain on the observer.
+  function start(section: Section, reset: () => void) {
+    if (client.isMutating({ mutationKey })) return;
     setNotice(undefined);
     return {
-      onSettled: () => { busy.current = false; },
-      onError: (error: ConsoleError) => {
-        if (refused(error)) { onDenied(); return; }
+      onSettled: reset,
+      onError: (error: unknown) => {
+        if (isAccessRefusal(error)) { onDenied(); return; }
         if (section === "code" && codeId === issued?.codeId) setIssued(undefined);
         const conflict = error instanceof ConsoleError && error.status === 409;
         setNotice({ section, error: true, text: conflict
@@ -128,7 +138,7 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
         : live ? tr("Набор открыт.", "Enrollment is open.") : tr("Подключение включено только в Sandbox.", "Enrollment is enabled in Sandbox only.")}</p>
       {!active && <p>{tr("Программа приостановлена или вне периода действия.", "The program is inactive or outside its active period.")}</p>}
       <Button id="toggle-partner-enrollment" variant="outline" disabled={pending || (!settings.enabled && !ready)} onClick={() => {
-        const callbacks = start("enrollment");
+        const callbacks = start("enrollment", toggle.reset);
         if (callbacks) toggle.mutate({ programId, enabled: !settings.enabled }, {
           ...callbacks, onSuccess: () => { void query.refetch(); },
         });
@@ -153,7 +163,7 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
       <RulesEditor key={JSON.stringify([settings.termsId, settings.fingerprint])}
         body={draft ?? settings.body ?? ""} onEdit={setDraft} pending={pending} approved={!!settings.economics}
         submit={body => {
-          const callbacks = start("rules");
+          const callbacks = start("rules", publish.reset);
           if (callbacks) publish.mutate({ programId, body, termsFingerprint: settings.fingerprint,
             expectedTermsId: settings.termsId, confirmReviewedRules: true }, {
             ...callbacks, onSuccess: ({ termsId }) => {
@@ -169,9 +179,10 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
       <h2 className="text-base font-semibold">{tr("Привязать участника проекта", "Link a project participant")}</h2>
       <p>{tr("Только для физического лица. Укажите внутренний ID участника, а не внешний ID или почту. Привязка не выдаёт код.",
         "Individuals only. Use the internal participant ID, not an external ID or email. Linking does not issue a code.")}</p>
-      <ProofForm owner userId={userId} disabled={pending} submit={(proof, participantId) => {
-        const callbacks = start("owner");
+      <ProofForm owner userId={userId} disabled={pending} submit={(proof, participantId, clear) => {
+        const callbacks = start("owner", verify.reset);
         if (callbacks) verify.mutate({ ...proof, participantId }, { ...callbacks, onSuccess: result => {
+          clear();
           setNotice({ section: "owner", text: `${tr("Привязка подтверждена", "Ownership verified")}: ${result.participantId}` });
         } });
       }} />
@@ -181,11 +192,12 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
       <h2 className="text-base font-semibold">{tr("Подключить партнёра вручную", "Enroll a partner manually")}</h2>
       <p>{tr("Возвращает первый код программы или создаёт его. Для привязанного участника повторите исходное основание проверки. Партнёр принимает правила сам.",
         "Returns the first program code or creates one. For a linked participant use the original evidence. Partners must accept the rules themselves.")}</p>
-      <ProofForm userId={userId} disabled={pending || !active} submit={proof => {
-        const callbacks = start("referrer");
+      <ProofForm userId={userId} disabled={pending || !active} submit={(proof, _participantId, clear) => {
+        const callbacks = start("referrer", enroll.reset);
         if (!callbacks) return;
         setIssued(undefined);
         enroll.mutate({ ...proof, programId }, { ...callbacks, onSuccess: result => {
+          clear();
           setIssued(result);
           setCodeId(result.codeId);
         } });
@@ -198,7 +210,7 @@ export function PartnerAdmission({ userId, projectId, programId, live, checking,
       <p>{tr("Действие применяется по ID кода в этом проекте, в том числе в других программах. История сохраняется. Включение не отменяет проверок доступности.",
         "The code ID can belong to any program in this project. History is preserved. Enabling a code does not bypass eligibility checks.")}</p>
       <CodeControls codeId={codeId} onEdit={setCodeId} pending={pending} submit={isActive => {
-        const callbacks = start("code");
+        const callbacks = start("code", changeCode.reset);
         if (callbacks) changeCode.mutate({ codeId, isActive }, { ...callbacks, onSuccess: result => {
           if (result.codeId === issued?.codeId) setIssued({ ...issued, isActive: result.isActive });
           setNotice({ section: "code", text: `${result.codeId}: ${result.isActive ? tr("включён", "enabled") : tr("выключен", "disabled")}` });
@@ -238,7 +250,7 @@ function RulesEditor({ body, approved, pending, onEdit, submit }: {
 }
 
 function ProofForm({ owner = false, userId, disabled, submit }: {
-  owner?: boolean; userId: string; disabled: boolean; submit: (proof: Proof, participantId: string) => void;
+  owner?: boolean; userId: string; disabled: boolean; submit: (proof: Proof, participantId: string, clear: () => void) => void;
 }) {
   const prefix = owner ? "link" : "enroll";
   const [participantId, setParticipantId] = useState("");
@@ -252,7 +264,11 @@ function ProofForm({ owner = false, userId, disabled, submit }: {
     event.preventDefault();
     if (!verified || !valid) return;
     setVerified(false);
-    submit({ ownerUserId, evidence: proof, externalOwnershipVerified: true }, participantId);
+    submit({ ownerUserId, evidence: proof, externalOwnershipVerified: true }, participantId, () => {
+      setParticipantId("");
+      setOwnerUserId("");
+      setEvidence("");
+    });
   }}>
     {owner && <Field id="link-participant" label={tr("ID участника", "Participant ID")}>
       <Input id="link-participant" value={participantId} disabled={disabled} required

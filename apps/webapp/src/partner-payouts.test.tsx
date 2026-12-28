@@ -13,6 +13,11 @@ const session = (id = "original", userId = "owner", name = "Owner") =>
   Response.json({ session: { id, userId }, user: { id: userId, name, emailVerified: true } });
 let readSession: () => Response | Promise<Response>;
 const network = vi.fn<typeof fetch>();
+const idempotencyKey: unknown = expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+function postedBody(init?: RequestInit): unknown {
+  if (typeof init?.body !== "string") throw new Error("Expected a JSON request");
+  return JSON.parse(init.body);
+}
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 const path = (input: Parameters<typeof fetch>[0]) => new URL(input instanceof Request ? input.url : input);
 const projectId = "shop", workspaceId = "merchant", userId = "operator";
@@ -108,11 +113,11 @@ it("payoutVisibility: opening the editor is explicit and logout discards a late 
 });
 
 async function loseWithdrawalResponse(retry: () => Response = () => response(payout)) {
-  const attempts: object[] = [];
+  const attempts: unknown[] = [];
   await openWallet(async (url, init) => {
     if (url.pathname.endsWith("/wallet")) return response({ balances: [balance], categories: [],
       ...(url.searchParams.has("editRecipient") && { recipient }) });
-    attempts.push(JSON.parse(String(init?.body)));
+    attempts.push(postedBody(init));
     if (attempts.length === 1) throw new TypeError("connection lost");
     return retry();
   });
@@ -125,7 +130,7 @@ async function loseWithdrawalResponse(retry: () => Response = () => response(pay
   const submit = () => amount.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await act(async () => { submit(); submit(); });
   await until(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
-  expect(attempts).toEqual([{ amountMinor: payout.amountMinor, currency: "RUB", recipient, idempotencyKey: expect.any(String) }]);
+  expect(attempts).toEqual([{ amountMinor: payout.amountMinor, currency: "RUB", recipient, idempotencyKey }]);
   return attempts;
 }
 
@@ -179,14 +184,14 @@ it("payoutVisibility: an access refusal clears a pending retry even if the sessi
 });
 
 it("payoutVisibility: a claimed request needs the assignee's non-execution evidence before release", async () => {
-  const posted: object[] = [];
+  const posted: unknown[] = [];
   const processing = { ...payout, status: "processing", assignedTo: userId };
   const rejected = { ...payout, status: "rejected" };
   network.mockImplementation(async (input, init) => {
     const { pathname } = path(input);
     if (pathname.endsWith("/payouts")) return response({ items: posted.length ? [rejected] : [processing], nextCursor: null });
     if (pathname.endsWith("/claim")) throw new Error("Account rotated; no second claim allowed");
-    posted.push(JSON.parse(String(init?.body)));
+    posted.push(postedBody(init));
     return response(rejected);
   });
   await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
@@ -206,11 +211,14 @@ it("payoutVisibility: rotation does not require a second claim to record a compl
   const completed = { ...processing, status: "completed", completedAt: "2026-01-03T12:00:00.000Z" };
   network.mockImplementation(async (input, init) => {
     const { pathname } = path(input);
-    if (pathname.endsWith("/payouts")) return response({ items: operations.length ? [completed] : [
+    if (pathname.endsWith("/payouts")) return response({ items: operations.length ? [{
+      ...completed, executionMethod: "manual", provider: "manual", externalReference: "original-bank",
+      audit: [{ status: "completed", actorId: "confirming-operator", at: completed.completedAt }],
+    }] : [
       { ...processing, id: "someone-elses", assignedTo: "other" }, processing,
     ], nextCursor: null });
     operations.push(pathname);
-    expect(JSON.parse(String(init?.body))).toMatchObject({ externalReference: "original-bank", paymentAndNoRefundVerified: true });
+    expect(postedBody(init)).toMatchObject({ externalReference: "original-bank", paymentAndNoRefundVerified: true });
     return response(completed);
   });
   await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
@@ -222,18 +230,23 @@ it("payoutVisibility: rotation does not require a second claim to record a compl
   await act(async () => input("paymentAndNoRefundVerified").click());
   await act(async () => button("complete")!.click());
   await until(() => expect(button("complete")).toBeNull());
+  await until(() => expect(container.textContent).toContain("original-bank"));
+  expect(container.querySelector("details")?.textContent).toContain("confirming-operator");
+  expect(container.innerHTML).not.toContain(recipient.details);
   expect(operations).toEqual([expect.stringMatching(/withdrawal\/complete$/)]);
   expect(container.querySelector("[role=alert]")).toBeNull();
 });
 
 it("payoutVisibility: only a matching assignment opens the proof form; refusal clears sensitive details", async () => {
   let assignedTo = "someone-else";
-  const posted: object[] = [];
+  const posted: unknown[] = [];
   network.mockImplementation(async (input, init) => {
     const { pathname } = path(input);
     if (pathname.endsWith("/payouts")) return response({ items: [payout], nextCursor: null });
-    if (pathname.endsWith("/claim")) return response({ ...payout, status: "processing", assignedTo, recipient });
-    posted.push(JSON.parse(String(init?.body)));
+    if (pathname.endsWith("/claim")) return response({ ...payout, status: "processing", assignedTo, recipient,
+      executionMethod: "manual", provider: "manual",
+      audit: [{ at: date, actorId: "owner", status: "requested" }, { at: date, actorId: assignedTo, status: "processing" }] });
+    posted.push(postedBody(init));
     return response({ error: { code: "FORBIDDEN", message: "Access changed" } }, 403);
   });
   const open = async () => {
@@ -247,6 +260,8 @@ it("payoutVisibility: only a matching assignment opens the proof form; refusal c
   assignedTo = userId;
   await open();
   await until(() => expect(container.textContent).toContain(recipient.details));
+  expect(container.querySelector("details")?.textContent).toContain(`Processing · ${userId}`);
+  expect(container.textContent).toContain("Method: manual / manual");
   const input = (name: string) => container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
   input("completedAt").value = "2026-01-03T12:00:00";
   input("externalReference").value = "external-proof";
@@ -255,6 +270,211 @@ it("payoutVisibility: only a matching assignment opens the proof form; refusal c
   await act(async () => { button("complete")!.click(); button("complete")?.click(); });
   await until(() => expect(container.textContent).not.toContain(recipient.details));
   expect(posted).toEqual([{ amountMinor: payout.amountMinor, currency: "RUB", completedAt: "2026-01-03T12:00:00.000Z",
-    externalReference: "external-proof", paymentAndNoRefundVerified: true, idempotencyKey: expect.any(String) }]);
+    externalReference: "external-proof", paymentAndNoRefundVerified: true, idempotencyKey }]);
   expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+});
+
+function edit(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("payoutVisibility: editing amount or recipient invalidates the previously reviewed withdrawal", async () => {
+  const posted: unknown[] = [];
+  await openWallet(async (url, init) => {
+    if (url.pathname.endsWith("/wallet")) return response({ balances: [balance], categories: [],
+      ...(url.searchParams.has("editRecipient") && { recipient }) });
+    posted.push(postedBody(init));
+    return response({ ...payout, amountMinor: "350" });
+  });
+  await until(() => expect(button("withdraw")).not.toBeNull());
+  await act(async () => button("withdraw")!.click());
+  await until(() => expect(container.querySelector("textarea")?.value).toBe(recipient.details));
+  const field = (name: string) => container.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  const confirm = field("confirmed");
+  const submit = confirm.form!.querySelector<HTMLButtonElement>("button[type=submit]")!;
+  edit(field("amount"), "1");
+  for (const [name, value] of [["amount", "3,50"], ["name", "Updated payee"], ["details", "Updated transfer"]] as const) {
+    act(() => confirm.click());
+    expect(submit.disabled).toBe(false);
+    edit(field(name), value);
+    expect(confirm.checked).toBe(false);
+    expect(submit.disabled).toBe(true);
+    await act(async () => submit.click());
+  }
+  expect(posted).toEqual([]);
+  act(() => confirm.click());
+  await act(async () => submit.click());
+  await until(() => expect(container.textContent).toContain("Request recorded"));
+  expect(posted).toEqual([{ amountMinor: "350", currency: "RUB", idempotencyKey,
+    recipient: { name: "Updated payee", details: "Updated transfer" } }]);
+});
+
+it("payoutVisibility: an unrelated receipt cannot confirm the request or discard its replay key", async () => {
+  let wrongProject = true;
+  const attempts = await loseWithdrawalResponse(() => response(wrongProject ? { ...payout, projectId: "other" } : payout));
+  await act(async () => retryButton()!.click());
+  await until(() => expect(retryButton()?.disabled).toBe(false));
+  expect(container.textContent).not.toContain("Request recorded");
+  wrongProject = false;
+  await act(async () => retryButton()!.click());
+  await until(() => expect(container.textContent).toContain("Request recorded"));
+  expect(attempts).toEqual([attempts[0], attempts[0], attempts[0]]);
+});
+
+it("payoutVisibility: same-filter refresh cancels a late claim and discards its recipient", async () => {
+  const late = Promise.withResolvers<Response>();
+  let claimSignal: AbortSignal | null | undefined;
+  network.mockImplementation(async (input, init) => {
+    if (path(input).pathname.endsWith("/claim")) {
+      claimSignal = init?.signal;
+      return late.promise;
+    }
+    return response({ items: [payout], nextCursor: null });
+  });
+  await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
+  await until(() => expect(button("claim")).not.toBeNull());
+  await act(async () => button("claim")!.click());
+  await until(() => expect(claimSignal?.aborted).toBe(false));
+  await act(async () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+  await until(() => expect(claimSignal?.aborted).toBe(true));
+  await until(() => expect(button("claim")?.disabled).toBe(false));
+  await act(async () => late.resolve(response({ ...payout, status: "processing", assignedTo: userId, recipient })));
+  expect(container.textContent).not.toContain(recipient.details);
+  expect(button("complete")).toBeNull();
+});
+
+it("payoutVisibility: changed bank evidence and rejection require a fresh operator confirmation", async () => {
+  const processing = { ...payout, status: "processing", assignedTo: userId };
+  network.mockImplementation(async () => response({ items: [processing], nextCursor: null }));
+  await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
+  await until(() => expect(button("complete")).not.toBeNull());
+  const field = (name: string) => container.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+  for (const [confirm, action, name, value] of [
+    ["paymentAndNoRefundVerified", "complete", "completedAt", "2026-01-03T12:30"],
+    ["paymentAndNoRefundVerified", "complete", "externalReference", "revised-bank-reference"],
+    ["transferNotExecutedVerified", "reject", "reason", "Bank declined"],
+  ] as const) {
+    act(() => field(confirm).click());
+    expect(button(action)?.disabled).toBe(false);
+    edit(field(name), value);
+    expect(field(confirm).checked).toBe(false);
+    expect(button(action)?.disabled).toBe(true);
+  }
+  expect(network.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
+});
+
+it("historyPages: show the assignee and revisit the previous payout page without opening someone else's claim", async () => {
+  network.mockImplementation(async input => {
+    const cursor = path(input).searchParams.get("cursor");
+    return response({ items: [{ ...payout, id: cursor ?? "first", status: "processing", assignedTo: "another-operator" }],
+      nextCursor: cursor === "third" ? null : cursor ? "third" : "second" });
+  });
+  await act(async () => root.render(<PayoutRequests {...{ workspaceId, projectId, userId }} />));
+  await until(() => expect(container.textContent).toContain("Request first"));
+  expect(container.textContent).toContain("another-operator");
+  expect(button("complete")).toBeNull();
+  expect(button("claim")).toBeNull();
+  for (const [direction, id] of [["Next page", "second"], ["Next page", "third"], ["Previous page", "second"]]) {
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === direction)!.click());
+    await until(() => expect(container.textContent).toContain(`Request ${id}`));
+  }
+  await act(async () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
+  await until(() => expect(container.textContent).toContain("Request first"));
+  expect(container.textContent).not.toContain("Previous page");
+});
+
+it("historyPages: commission history goes back one cursor at a time and clears the trail on a new filter", async () => {
+  await openWallet(async () => response({ balances: [balance], categories: [] }));
+  const items = (id: string) => [{ id, programId: "alpha", programName: "Alpha", ruleId: null, eventId: null,
+    createdAt: date, disbursedAt: null, currency: "RUB", type: "cash", status: "approved",
+    originalMinor: "200", adjustedMinor: "0", netMinor: "200" }];
+  const fetchPage = async (input: Parameters<typeof fetch>[0]) => {
+    const query = path(input).searchParams;
+    const cursor = query.get("cursor");
+    return response({ items: items(cursor ?? query.get("status") ?? "first"),
+      nextCursor: cursor === "third" ? null : cursor ? "third" : "second" });
+  };
+  await until(() => expect(container.textContent).toContain("No matching commissions"));
+  const status = container.querySelector<HTMLSelectElement>('select:has(option[value="approved"])')!;
+  network.mockImplementation(fetchPage);
+  const filter = (value: string) => act(() => {
+    status.value = value;
+    status.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  filter("approved");
+  await until(() => expect(container.textContent).toContain("ID: approved"));
+  for (const [direction, id] of [["Next page", "second"], ["Next page", "third"], ["Previous page", "second"]]) {
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === direction)!.click());
+    await until(() => expect(container.textContent).toContain(`ID: ${id}`));
+  }
+  filter("");
+  await until(() => expect(container.textContent).toContain("ID: first"));
+  expect(container.textContent).not.toContain("Previous page");
+});
+
+it("withdrawalAdvice: the transfer details field describes manual processing and what not to share", async () => {
+  await openWallet(async () => response({ balances: [balance], categories: [] }));
+  await until(() => expect(button("withdraw")).not.toBeNull());
+  await act(async () => button("withdraw")!.click());
+  await until(() => expect(container.querySelector("textarea[name=details]")).not.toBeNull());
+  const description = container.querySelector("textarea[name=details]")!.getAttribute("aria-describedby");
+  const advice = document.getElementById(description!)?.textContent;
+  expect(advice).toMatch(/PIN.*CVV.*password.*verification code/i);
+  expect(advice).toMatch(/manual/i);
+  expect(advice).toMatch(/not.*bank/i);
+});
+
+it("a resolved wallet refusal denies the portal even when the wallet closes before observer notification", async () => {
+  const reply = Promise.withResolvers<Response>();
+  await openWallet(() => reply.promise);
+  const wallet = button("wallet")!;
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    await act(async () => reply.resolve(response({ error: { code: "FORBIDDEN", message: "Refused" } }, 403)));
+    await act(async () => wallet.click());
+    expect(container.textContent).toContain("Access changed");
+    expect(button("wallet")).toBeNull();
+    expect(container.textContent).not.toContain("Shop");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("returns to the filtered first page when approval invalidates a previous commission cursor", async () => {
+  await openWallet(async () => response({ balances: [balance], categories: [] }));
+  await until(() => expect(container.textContent).toContain("No matching commissions"));
+  const status = container.querySelector<HTMLSelectElement>('select:has(option[value="pending_disbursal"])')!;
+  const requests: string[] = [];
+  let approved = false;
+  network.mockImplementation(async input => {
+    const query = path(input).searchParams;
+    const cursor = query.get("cursor");
+    requests.push(`${query.get("status")}:${cursor ?? "first"}`);
+    if (approved && cursor === "second")
+      return response({ error: { code: "BAD_REQUEST", message: "History changed" } }, 400);
+    return response({ items: [{ id: cursor ?? (approved ? "remaining" : "anchor"), programId: "alpha", programName: "Alpha",
+      ruleId: null, eventId: null, createdAt: date, disbursedAt: null, currency: "RUB", type: "cash",
+      status: "pending_disbursal", originalMinor: "200", adjustedMinor: "0", netMinor: "200" }],
+      nextCursor: cursor === "third" ? null : cursor ? "third" : "second" });
+  });
+  act(() => {
+    status.value = "pending_disbursal";
+    status.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const clickPage = (title: string) => act(() => [...container.querySelectorAll("button")].find(b => b.textContent === title)!.click());
+  await until(() => expect(container.textContent).toContain("ID: anchor"));
+  for (const id of ["second", "third"]) {
+    clickPage("Next page");
+    await until(() => expect(container.textContent).toContain(`ID: ${id}`));
+  }
+  approved = true;
+  clickPage("Previous page");
+  await until(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("First page"));
+  clickPage("First page");
+  await until(() => expect(container.textContent).toContain("ID: remaining"));
+  expect(requests).toEqual(["first", "second", "third", "second", "first"].map(id => `pending_disbursal:${id}`));
+  expect(container.textContent).not.toContain("Previous page");
 });

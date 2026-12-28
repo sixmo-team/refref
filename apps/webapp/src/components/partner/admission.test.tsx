@@ -60,7 +60,7 @@ it("binds review to the edited text and server revision, and reloads a conflict 
   vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
     if (url.pathname === `${path}/settings`) return Response.json(snapshot);
     if (url.pathname !== `${path}/terms`) throw new Error("Unexpected request");
-    attempts.push(JSON.parse(String(init.body)));
+    attempts.push(await new Response(init.body).json());
     snapshot = { ...initial, termsId: "second", fingerprint: "b".repeat(64), body: "Revised. ".repeat(30) };
     return Response.json({ error: { code: "CONFLICT", message: "Updated" } }, { status: 409 });
   });
@@ -97,7 +97,7 @@ it("enrolls without accepting terms and changes the issued code only after confi
   const writes: unknown[] = [];
   vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
     if (url.pathname === `${path}/settings`) return Response.json({ ...initial, enabled: false });
-    writes.push([url.pathname, new Headers(init.headers).get("X-RefRef-User"), JSON.parse(String(init.body))]);
+    writes.push([url.pathname, new Headers(init.headers).get("X-RefRef-User"), await new Response(init.body).json()]);
     return Response.json(url.pathname === `${path}/enroll`
       ? { participantId: "person", codeId: "key", code: "my-code", isActive: true }
       : { codeId: "key", isActive: false });
@@ -113,6 +113,9 @@ it("enrolls without accepting terms and changes the issued code only after confi
   act(() => check.click());
   await act(async () => form.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
   await waitFor(() => expect(host.textContent).toContain("my-code"));
+  expect(host.querySelector<HTMLInputElement>("#enroll-account")!.value).toBe("");
+  expect(host.querySelector<HTMLTextAreaElement>("#enroll-proof")!.value).toBe("");
+  expect(check.checked).toBe(false);
   const controls = host.querySelector<HTMLInputElement>("#partner-code-id")!;
   expect(controls.value).toBe("key");
   const buttons = () => controls.closest("section")!.querySelectorAll("button");
@@ -125,4 +128,25 @@ it("enrolls without accepting terms and changes the issued code only after confi
     "/apps/v1/workspaces/shop/projects/store/partner/codes/key", "editor", { isActive: false },
   ]));
   expect(writes).toHaveLength(2);
+});
+
+it("checks both inclusive enrollment boundaries when a suspended tab returns", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const start = Date.UTC(2026, 2, 1);
+    const end = start + 86_400_000;
+    vi.setSystemTime(start - 60_000);
+    vi.stubGlobal("fetch", async () => Response.json({ ...initial,
+      startDate: new Date(start).toISOString(), endDate: new Date(end).toISOString() }));
+    await render(true);
+    const join = () => host.querySelector('a[href$="/join/rewards"]');
+    expect(join()).toBeNull();
+    for (const time of [start, end, end + 1]) {
+      vi.setSystemTime(time);
+      act(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+      expect(!!join()).toBe(time <= end);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

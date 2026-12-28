@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { PortalRequest, PortalResponse } from "@refref/api-contracts/apps/v1";
 import { inputRefcodeSchema } from "@refref/api-contracts/v1";
@@ -6,81 +6,68 @@ import { Button } from "@refref/ui/components/ui/button";
 import { Input } from "@refref/ui/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@refref/ui/components/ui/table";
 import { ConsoleError } from "../../lib/console-client";
-import { partnerClient } from "../../lib/partner-client";
+import { partnerClient, usePartnerWrite, usePrivateQuery } from "../../lib/partner-client";
 import { formatPartnerAmount, formatPartnerDate, tr } from "../../lib/partner-language";
-import { usePortalRefusal } from "./portal-session";
+import { usePortalAccess } from "./portal-session";
 
 type Read = "memberships" | "summary" | "codeStats" | "participation" | "wallet" | "commissions";
 type Reload = (notice?: string) => void;
 
-// Keep private results on the mounted page only. A different request (including
-// a retry) hides the previous result during render, before effect cleanup.
-export function PortalRead<K extends Read>({ userId, operation, input, children }: {
+// A reload must unmount the previous forms, even for the same query input.
+export function PortalRead<K extends Read>({ userId, operation, input, firstPage, children }: {
   userId: string;
   operation: K;
   input: PortalRequest<K>;
+  firstPage?: () => void;
   children: (value: PortalResponse<K>, reload: Reload) => ReactNode;
 }) {
-  const refuse = usePortalRefusal();
-  const [attempt, setAttempt] = useState({ notice: "" });
-  const request = useMemo(() => ({ userId, operation, input, attempt }), [userId, operation, input, attempt]);
-  const [result, setResult] = useState<{ request: typeof request; data: PortalResponse<K> | null }>();
-  const reload = (notice = "") => setAttempt({ notice });
-  useEffect(() => {
-    const controller = new AbortController();
-    const { userId, operation, input } = request;
-    partnerClient(operation, input, controller.signal, userId).then(data => {
-      if (!controller.signal.aborted) setResult({ request, data });
-    }, error => {
-      if (!controller.signal.aborted && !refuse(error)) setResult({ request, data: null });
-    });
-    return () => controller.abort();
-  }, [request, refuse]);
-
-  const data = result?.request === request ? result.data : undefined;
+  const { deny } = usePortalAccess();
+  const [{ revision, notice }, setAttempt] = useState({ revision: 0, notice: "" });
+  const reload = (notice = "") => setAttempt(current => ({ revision: current.revision + 1, notice }));
+  const query = usePrivateQuery<PortalResponse<K>>(
+    [userId, operation, input, revision],
+    ({ signal }) => partnerClient(operation, input, signal, userId),
+    deny,
+  );
+  const restart = query.error instanceof ConsoleError && query.error.status === 400 && firstPage;
   return <>
-    {attempt.notice && <p role="status">{attempt.notice}</p>}
-    {data === undefined ? <p role="status">{tr("Загрузка…", "Loading…")}</p> : data === null ? (
+    {notice && <p role="status">{notice}</p>}
+    {query.isPending || query.isFetching ? <p role="status">{tr("Загрузка…", "Loading…")}</p> : query.isError ? (
       <div role="alert" className="space-y-2">
-        <p>{operation === "codeStats" ? tr("Не удалось загрузить статистику. Это не означает, что покупок нет.", "Could not load statistics. This does not mean there were no purchases.")
+        <p>{restart ? tr("История изменилась. Откройте первую страницу.", "History changed. Return to the first page.")
+          : operation === "codeStats" ? tr("Не удалось загрузить статистику. Это не означает, что покупок нет.", "Could not load statistics. This does not mean there were no purchases.")
           : tr("Не удалось загрузить данные. Повторите запрос.", "Could not load the details. Try again.")}</p>
-        <Button type="button" variant="outline" onClick={() => reload()}>{tr("Повторить", "Retry")}</Button>
+        <Button type="button" variant="outline" onClick={() => restart ? restart() : reload()}>
+          {restart ? tr("К началу", "First page") : tr("Повторить", "Retry")}
+        </Button>
       </div>
-    ) : children(data, reload)}
+    ) : children(query.data, reload)}
   </>;
 }
 
 type Change = "createCode" | "setCodeActive" | "join";
 
 export function usePortalChange(userId: string, onSaved: () => void, onConflict: () => void) {
-  const refuse = usePortalRefusal();
-  const active = useRef<AbortController | null>(null);
-  const [pending, setPending] = useState(false);
+  const { deny: refuse } = usePortalAccess();
+  const { pending, begin, release } = usePartnerWrite();
   const [error, setError] = useState("");
-  useEffect(() => () => active.current?.abort(), []);
 
   async function save<K extends Change>(operation: K, input: PortalRequest<K>) {
-    if (active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setPending(true);
+    const signal = begin();
+    if (!signal) return;
     setError("");
     try {
-      await partnerClient(operation, input, controller.signal, userId);
+      await partnerClient(operation, input, signal, userId);
     } catch (reason) {
-      if (controller.signal.aborted || refuse(reason)) return;
-      if (reason instanceof ConsoleError && reason.status === 409) {
-        onConflict();
-        return;
-      }
-      active.current = null;
-      setPending(false);
+      if (signal.aborted || refuse(reason)) return;
+      if (reason instanceof ConsoleError && reason.status === 409) return onConflict();
+      release();
       setError(reason instanceof ConsoleError && reason.status === 400
         ? tr("Проверьте код и повторите попытку.", "Check the code and try again.")
         : tr("Изменение не подтверждено. Обновите данные или повторите тот же запрос.", "Change not confirmed. Refresh the page or retry the same request."));
       return;
     }
-    if (!controller.signal.aborted) onSaved();
+    if (!signal.aborted) onSaved();
   }
   return { save, pending, error };
 }
@@ -98,7 +85,7 @@ export function PartnerCodeForm({ userId, programId, pending, submit, initial = 
   refresh: () => void;
 }) {
   const id = useId();
-  const refuse = usePortalRefusal();
+  const { deny: refuse } = usePortalAccess();
   const [accepted, setAccepted] = useState(false);
   const [draft, setDraft] = useState({ value: initial });
   const [check, setCheck] = useState<{ draft: typeof draft; status: CodeStatus }>();
@@ -165,7 +152,6 @@ export function PartnerCodeForm({ userId, programId, pending, submit, initial = 
   );
 }
 
-const noInput = {};
 const selectClass = "max-w-full rounded-lg border bg-background px-2 py-1.5 text-sm";
 
 export function PartnerDashboard({ userId, productId, children }: {
@@ -179,7 +165,7 @@ export function PartnerDashboard({ userId, productId, children }: {
         <summary className="cursor-pointer">{tr("Идентификатор аккаунта RefRef", "RefRef account ID")}</summary>
         <code className="break-all select-all">{userId}</code>
       </details>
-      <PortalRead userId={userId} operation="memberships" input={noInput}>{memberships => {
+      <PortalRead userId={userId} operation="memberships" input={{}}>{memberships => {
         const projects = memberships.filter(project => project.environment === "live");
         if (!projects.length) return <p>{tr("Нет подключённых проектов. Откройте ссылку для участия и примите правила программы.", "No projects yet. Open a program’s invitation link and accept its rules to join.")}</p>;
         const selected = productId === undefined && projects.length === 1 ? projects[0]
@@ -203,9 +189,8 @@ export function PartnerDashboard({ userId, productId, children }: {
 }
 
 function Project({ userId, projectId }: { userId: string; projectId: string }) {
-  const input = useMemo(() => ({ projectId }), [projectId]);
   const [days, setDays] = useState(30);
-  return <PortalRead userId={userId} operation="summary" input={input}>{(summary, reload) => {
+  return <PortalRead userId={userId} operation="summary" input={{ projectId }}>{(summary, reload) => {
     if (summary.projectId !== projectId) return <p role="alert">{tr("Проект недоступен.", "Project unavailable.")}</p>;
     if (!summary.programs.length) return <p>{tr("Программ пока нет. Откройте ссылку для участия.", "No programs yet. Open a program’s invitation link to join.")}</p>;
     return <>

@@ -1,17 +1,19 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps/v1";
-import { defaultBrandColor, defaultWidgetConfig, partnerPercentPattern, partnerRewardPattern,
-  validClassicVariable, type LegacyWidgetConfig } from "@refref/types";
+import { partnerCurrencySchema } from "@refref/api-contracts/v1";
+import { defaultBrandColor, defaultWidgetConfig, legacyWidgetConfigSchema, partnerPercentPattern, partnerRewardPattern,
+  validClassicVariable } from "@refref/types";
 import { ClassicPresentation } from "@refref/ui/components/referral-widget/classic-presentation";
 import { widgetImageUrl } from "@refref/ui/components/referral-widget/referral-widget-panel";
 import { Button } from "@refref/ui/components/ui/button";
 import { useIsWorkspaceAdmin } from "@refref/ui/hooks/use-workspace-admin";
+import { formText } from "@refref/ui/lib/utils";
 import { widgetThemeStyle } from "@refref/ui/lib/widget-theme";
 import { config } from "../../lib/config";
 import { useConsoleQuery, useUrlWorkspaceId } from "../../lib/console";
-import { tr } from "../../lib/partner-language";
-import { inputStyle, partnerMoney, ReadState, usePartnerAction } from "../partner/directory";
+import { partnerMoney, tr } from "../../lib/partner-language";
+import { inputStyle, ReadState, usePartnerAction } from "../partner/directory";
 import { PartnerInstall } from "./partner-install";
 
 type Project = { projectId: string; userId: string };
@@ -24,7 +26,7 @@ type Rule = Program["rules"][number];
 const columns = "grid gap-3 sm:grid-cols-2";
 const controls = "flex flex-wrap items-center gap-2";
 const check = "size-4 accent-primary";
-const currencies = ["USD", "EUR", "GBP", "RUB"] as const;
+const currencies = partnerCurrencySchema.options;
 
 export function PartnerCreate(props: Project & { catalog: ConsoleResponse<"partner.catalog"> }) {
   const workspaceId = useUrlWorkspaceId();
@@ -40,7 +42,7 @@ export function PartnerCreate(props: Project & { catalog: ConsoleResponse<"partn
   return <form className="space-y-3 border-y py-4 text-sm" onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const name = String(data.get("name")).trim();
+    const name = formText(data, "name").trim();
     const templateId = data.get("templateId");
     if (!name || (templateId !== "single-sided" && templateId !== "double-sided")) return;
     void action.run("partner.create", { name, templateId }, ({ programId }) => {
@@ -195,7 +197,7 @@ function template(program: Program, coupon?: Rule): Terms {
     cash: { enabled: !!cash, value: String(cash?.value ?? ""), valueType: cash?.valueType ?? "fixed", currency: cash?.currency ?? unit },
     discount: { enabled: !!discount, value: String(discount?.value ?? ""), valueType: discount?.valueType ?? "percentage", currency: discount?.currency ?? unit },
     coupon: { enabled: !!signup, value: String(signup?.amount ?? ""), valueType: signup?.unit === "percent" ? "percentage" : "fixed",
-      currency: (signup?.currency as Currency | undefined) ?? unit },
+      currency: currencies.find(currency => currency === signup?.currency) ?? unit },
     minimum: String(discount?.minPurchaseAmount ?? ""), days: String(discount?.validityDays ?? ""),
     start: period.startDate?.replace(/Z$/, "") ?? "", end: period.endDate?.replace(/Z$/, "") ?? "",
   };
@@ -216,7 +218,7 @@ function RateFields({ label, id, rate, change }: {
         <option value="fixed">{tr("Сумма", "Fixed")}</option><option value="percentage">%</option>
       </select></label>
       <label>{tr("Валюта", "Currency")}<select className={inputStyle} value={rate.currency}
-        onChange={e => change({ ...rate, currency: e.target.value as Currency })}>
+        onChange={e => change({ ...rate, currency: partnerCurrencySchema.parse(e.target.value) })}>
         {currencies.map(currency => <option key={currency}>{currency}</option>)}
       </select></label>
     </div>}
@@ -259,8 +261,9 @@ function Rewards({ program, save, approve }: { program: Program; save: Save<Conf
   const stack = custom.filter(({ config }) =>
     (cashChange && cash.enabled && config.trigger?.event === "purchase" && config.participantType === "referrer" && config.reward?.type === "cash") ||
     (couponChange && coupon.enabled && config.trigger?.event === "signup" && config.participantType === "referee" && config.reward?.type === "discount"));
-  const excluded = server ? active.filter(rule => rule.config.reward?.type !== "cash") : [];
-  const customCash = custom.filter(rule => rule.config.reward?.type === "cash");
+  const excluded = server ? active.filter(({ config }) => config.reward?.type !== "cash" ||
+    config.trigger?.event !== "purchase" || config.participantType !== "referrer") : [];
+  const customCash = custom.filter(rule => rule.config.reward?.type === "cash" && !excluded.includes(rule));
   const hasCash = cash.enabled || customCash.length > 0;
   const needsBrand = program.status === "pending_setup" && !program.brandConfig;
   return <><form className="space-y-4" onSubmit={event => {
@@ -379,8 +382,8 @@ function Approval({ program, save, dirty }: { program: Program; save: Approve; d
 }
 
 const colors = ["--primary", "--primary-foreground", "--secondary", "--secondary-foreground", "--muted", "--muted-foreground"];
-const defaults = widgetThemeStyle(defaultWidgetConfig.theme, "light") as Record<string, string>;
-const platforms = { facebook: "Facebook", twitter: "X (Twitter)", linkedin: "LinkedIn", whatsapp: "WhatsApp",
+const defaults: Record<string, unknown> = { ...widgetThemeStyle(defaultWidgetConfig.theme, "light") };
+const platforms: Record<string, string> = { facebook: "Facebook", twitter: "X (Twitter)", linkedin: "LinkedIn", whatsapp: "WhatsApp",
   email: "Email", instagram: "Instagram", telegram: "Telegram" };
 function Design({ programId, revision, design, disabled, active, save }: {
   programId: string; revision: number; design: NonNullable<Program["widgetConfig"]>;
@@ -388,21 +391,25 @@ function Design({ programId, revision, design, disabled, active, save }: {
 }) {
   const [draft, setDraft] = useState<{ revision: number; patch: Patch }>();
   const [open, setOpen] = useState(false);
-  const original = design as LegacyWidgetConfig;
   const patch = draft?.patch ?? {};
-  const css = { ...original.cssVariables, ...patch.cssVariables };
-  const current = { ...original, ...patch, cssVariables: css, referralLink: "" } as LegacyWidgetConfig;
+  const flags = patch.enabledPlatforms ?? design.enabledPlatforms;
+  // The wire preserves channel order; the Classic preview needs its decoded flags.
+  const enabledPlatforms = useMemo(() => legacyWidgetConfigSchema.shape.enabledPlatforms.parse(flags), [flags]);
+  const current = { ...design, ...patch, enabledPlatforms, referralLink: "",
+    cssVariables: { ...design.cssVariables, ...patch.cssVariables } };
   const stale = !!draft && draft.revision !== revision;
   const invalid = Object.entries(patch.cssVariables ?? {}).filter(([key, value]) => !validClassicVariable(key, value));
   const badLogo = !!patch.logoUrl && !widgetImageUrl(patch.logoUrl);
   function update<K extends keyof Patch>(key: K, value: Patch[K]) {
     const next = { ...patch };
-    if (value === undefined || value === original[key]) delete next[key];
+    if (value === undefined || value === design[key]) delete next[key];
     else next[key] = value;
     setDraft(Object.keys(next).length ? { revision: draft?.revision ?? revision, patch: next } : undefined);
   }
   function color(key: string) {
-    return original.cssVariables?.[key] ?? (key === "--primary" ? original.cssVariables?.["--widget-primary"] : undefined) ?? defaults[key];
+    const fallback = defaults[key];
+    return design.cssVariables?.[key] ?? (key === "--primary" ? design.cssVariables?.["--widget-primary"] : undefined)
+      ?? (typeof fallback === "string" ? fallback : undefined);
   }
   return <div className="space-y-4">
     <form onSubmit={event => {
@@ -413,13 +420,13 @@ function Design({ programId, revision, design, disabled, active, save }: {
       <fieldset className="space-y-4" disabled={disabled}>
         <div className={columns}>
           <label>{tr("Положение", "Position")}<select className={inputStyle} value={current.position}
-            onChange={e => update("position", e.target.value as LegacyWidgetConfig["position"])}>
+            onChange={e => update("position", legacyWidgetConfigSchema.shape.position.parse(e.target.value))}>
             <option value="top-left">{tr("Верхний левый", "Top left")}</option><option value="top-right">{tr("Верхний правый", "Top right")}</option>
             <option value="bottom-left">{tr("Нижний левый", "Bottom left")}</option><option value="bottom-right">{tr("Нижний правый", "Bottom right")}</option>
           </select></label>
           <label>{tr("Значок", "Icon")}<select className={inputStyle} value={current.icon}
-            onChange={e => update("icon", e.target.value as LegacyWidgetConfig["icon"])}>
-            {(["gift", "heart", "star", "zap"] as const).map(icon => <option key={icon}>{icon}</option>)}
+            onChange={e => update("icon", legacyWidgetConfigSchema.shape.icon.parse(e.target.value))}>
+            {legacyWidgetConfigSchema.shape.icon.options.map(icon => <option key={icon}>{icon}</option>)}
           </select></label>
           {([ ["triggerText", tr("Текст кнопки", "Button text")], ["productName", tr("Название продукта", "Product name")],
             ["title", tr("Заголовок", "Title")], ["subtitle", tr("Подзаголовок", "Subtitle")],
@@ -430,10 +437,10 @@ function Design({ programId, revision, design, disabled, active, save }: {
         {badLogo && <p role="alert">{tr("Введите адрес из хранилища этой установки или очистите поле.", "Use an image from this installation’s assets or clear the field.")}</p>}
         <fieldset className={controls}>
           <legend className="mb-2 font-medium">{tr("Поделиться", "Sharing channels")}</legend>
-          {(Object.keys(original.enabledPlatforms) as (keyof typeof platforms)[]).map(key => <label key={key} className={controls}>
-            <input type="checkbox" className={check} checked={current.enabledPlatforms[key]} onChange={e => {
-              const flags = { ...current.enabledPlatforms, [key]: e.target.checked };
-              update("enabledPlatforms", Object.keys(flags).some(name => flags[name as keyof typeof flags] !== design.enabledPlatforms[name]) ? flags : undefined);
+          {Object.entries(flags).map(([key, checked]) => <label key={key} className={controls}>
+            <input type="checkbox" className={check} checked={checked} onChange={e => {
+              const next = { ...flags, [key]: e.target.checked };
+              update("enabledPlatforms", Object.entries(next).some(([name, value]) => value !== design.enabledPlatforms[name]) ? next : undefined);
             }} />{platforms[key]}</label>)}
         </fieldset>
         <fieldset className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

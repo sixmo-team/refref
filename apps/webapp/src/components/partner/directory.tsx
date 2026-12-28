@@ -5,9 +5,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import type { ConsoleOperation, ConsoleRequest, ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import { Button } from "@refref/ui/components/ui/button";
-import { consoleClient, usePartnerPrograms, useUrlWorkspaceId } from "../../lib/console";
+import { formText } from "@refref/ui/lib/utils";
+import { consoleClient, inConsoleProject, usePartnerPrograms, useUrlWorkspaceId } from "../../lib/console";
 import { ConsoleError } from "../../lib/console-client";
-import { formatPartnerAmount, tr } from "../../lib/partner-language";
+import { usePartnerWrite } from "../../lib/partner-client";
+import { tr } from "../../lib/partner-language";
 
 export interface DirectorySearch {
   directory?: "native" | "partner";
@@ -27,15 +29,15 @@ export interface DirectoryProps {
 const sizes = [10, 20, 30, 40, 50];
 // Search text can identify a person. Keep it in the form and the POST body,
 // never in a route, share link, or subsequent browser history entry.
-const publicFields: Record<string, true> = {
-  kind: true, createdAt: true, status: true, eventType: true, programId: true, referralId: true, definitionId: true,
-  currency: true, benefitKind: true, fulfillmentStatus: true, rewardType: true, participantId: true, eventId: true, group: true,
-};
+const publicFields = new Set([
+  "kind", "createdAt", "status", "eventType", "programId", "referralId", "definitionId",
+  "currency", "benefitKind", "fulfillmentStatus", "rewardType", "participantId", "eventId", "group",
+]);
 export function directorySearch(raw: Record<string, unknown>): DirectorySearch {
   const { directory, page, size, order, direction, filters, detail } = raw;
   if (directory !== "native" && directory !== "partner") return {};
   const safe = filters && typeof filters === "object" ? Object.fromEntries(Object.entries(filters)
-    .filter(([key, value]) => Object.hasOwn(publicFields, key) && typeof value === "string" && value.length > 0 && value.length <= 512)) : {};
+    .filter(([key, value]) => publicFields.has(key) && typeof value === "string" && value.length > 0 && value.length <= 512)) : {};
   return { directory,
     ...(typeof page === "number" && Number.isInteger(page) && page > 0 && page <= 2_147_483_647 && { page }),
     ...(typeof size === "number" && sizes.includes(size) && { size }),
@@ -44,12 +46,6 @@ export function directorySearch(raw: Record<string, unknown>): DirectorySearch {
     ...(Object.keys(safe).length && { filters: safe }),
     ...(typeof detail === "string" && detail && { detail }),
   };
-}
-
-export function partnerMoney(amount: bigint | null, currency: string | null) {
-  if (amount === null) return "—";
-  return currency && /^[A-Z]{3}$/.test(currency) ? `${formatPartnerAmount(amount, currency)} ${currency}`
-    : `${amount} ${tr("мин. ед.", "minor units")} ${currency ?? ""}`;
 }
 
 export const inputStyle = "block h-8 w-full min-w-0 rounded-md border bg-background px-2 text-sm";
@@ -93,7 +89,7 @@ export function ReadState({ query }: { query: QueryState }) {
 }
 
 export function useDirectory<T extends string>(
-  { search, change }: DirectoryProps, sorts: readonly T[], fields: Record<string, string>,
+  { search, change }: DirectoryProps, sorts: readonly [T, ...T[]], fields: Record<string, string>,
   table: string, columns: [label: string, ...associatedFields: string[]][],
 ) {
   const [privateFields, setPrivate] = useState<Record<string, string>>({});
@@ -106,17 +102,22 @@ export function useDirectory<T extends string>(
     return null;
   });
   const { page = 1, size = 10, direction = "desc", filters = {} } = search;
-  const sort = sorts.find(field => field === search.order) ?? sorts[0]!;
+  const sort = sorts.find(field => field === search.order) ?? sorts[0];
+  const sortLabels: Record<string, string> = {
+    createdAt: tr("Дата создания", "Created"), disbursedAt: tr("Дата выдачи", "Disbursed"),
+    amount: tr("Сумма", "Amount"), type: "Event type", processingState: "Processing state", sourceEventId: "Source event ID",
+  };
   const criteria: Record<string, string> = {};
   for (const key of Object.keys(fields)) {
-    const value = publicFields[key] ? filters[key] : privateFields[key];
+    const value = publicFields.has(key) ? filters[key] : privateFields[key];
     if (value) criteria[key] = value;
   }
   const reset = (next: DirectorySearch) => change({ ...search, detail: undefined, page: 1, ...next });
   function remove(key: string) {
-    const next = { ...(publicFields[key] ? filters : privateFields) };
+    const shared = publicFields.has(key);
+    const next = { ...(shared ? filters : privateFields) };
     delete next[key];
-    if (publicFields[key]) reset({ filters: Object.keys(next).length ? next : undefined });
+    if (shared) reset({ filters: Object.keys(next).length ? next : undefined });
     else { setPrivate(next); reset({}); }
     apply.current?.focus();
   }
@@ -143,9 +144,9 @@ export function useDirectory<T extends string>(
       const data = new FormData(event.currentTarget);
       const local: Record<string, string> = {}, shared: Record<string, string> = {};
       for (const key of Object.keys(fields)) {
-        const raw = String(data.get(key) ?? "");
+        const raw = formText(data, key);
         const value = key.endsWith("Id") ? raw : raw.trim();
-        if (value) (publicFields[key] ? shared : local)[key] = value;
+        if (value) (publicFields.has(key) ? shared : local)[key] = value;
       }
       setPrivate(local);
       reset({ filters: shared });
@@ -173,10 +174,7 @@ export function useDirectory<T extends string>(
           remove(key);
         }}>{fields[key]}: {value} ×</button>)}
       <label>{tr("Сортировать", "Sort by")}<select aria-label={tr("Сортировать", "Sort by")} className={inputStyle} value={sort} onChange={event => reset({ order: event.target.value })}>
-        {sorts.map(field => <option key={field} value={field}>{fields[field] ?? ({
-          createdAt: tr("Дата создания", "Created"), disbursedAt: tr("Дата выдачи", "Disbursed"),
-          amount: tr("Сумма", "Amount"), type: "Event type", processingState: "Processing state", sourceEventId: "Source event ID",
-        } as Record<string, string>)[field] ?? field}</option>)}
+        {sorts.map(field => <option key={field} value={field}>{fields[field] ?? sortLabels[field] ?? field}</option>)}
       </select></label>
       <button className="h-8 underline underline-offset-4" onClick={() => reset({ direction: direction === "asc" ? "desc" : "asc" })}>
         {direction === "asc" ? tr("По возрастанию", "Ascending") : tr("По убыванию", "Descending")}
@@ -228,42 +226,40 @@ export function DirectoryTable<T extends { id: string }>({ query, columns, cells
   </>;
 }
 
-// A synchronous latch closes the gap before React can disable the control.
-// A refusal is never replayed, including after a revision conflict.
+// Refresh even if the submitting component has gone away, but only run its
+// local completion callback while mounted. Never retry a revision conflict.
 export function usePartnerAction({ projectId, userId }: Pick<DirectoryProps, "projectId" | "userId">) {
   const workspaceId = useUrlWorkspaceId();
   const client = useQueryClient();
-  const latch = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const [busy, setBusy] = useState(false);
+  const { pending: busy, begin, release } = usePartnerWrite();
   const [error, setError] = useState("");
-  async function run<K extends ConsoleOperation>(operation: K, input: ConsoleRequest<K>, done?: (result: ConsoleResponse<K>) => void) {
-    if (latch.current) return;
-    latch.current = true; setBusy(true); setError("");
-    const refresh = () => client.invalidateQueries({
-      queryKey: ["console", workspaceId],
-      predicate: ({ queryKey: key }) => {
-        const scope = key[3] as { projectId?: string; expectedUserId?: string } | undefined;
-        return String(key[2]).startsWith("partner.") && scope?.projectId === projectId &&
-          (!scope.expectedUserId || scope.expectedUserId === userId);
-      },
-    });
+  const refresh = () => client.invalidateQueries({
+    queryKey: ["console", workspaceId],
+    predicate: ({ queryKey }) => typeof queryKey[2] === "string" && queryKey[2].startsWith("partner.") &&
+      inConsoleProject(queryKey, projectId, userId),
+  });
+
+  async function run<K extends Extract<ConsoleOperation, `partner.${string}`>>(
+    operation: K, input: ConsoleRequest<K>, done?: (result: ConsoleResponse<K>) => void,
+  ) {
+    const signal = begin();
+    if (!signal) return;
+    setError("");
+    let result: ConsoleResponse<K>;
     try {
-      const result = await consoleClient(workspaceId, operation, input, projectId, { expectedUserId: userId });
+      result = await consoleClient(workspaceId, operation, input, projectId, { expectedUserId: userId });
       await refresh();
-      if (mounted.current) done?.(result);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : tr("Изменение не сохранено.", "Change not saved."));
-      // Another operator may already have disbursed the reward or resolved
-      // the event. Refresh both the detail and its list before re-enabling.
-      if (reason instanceof ConsoleError && reason.status === 409) await refresh();
-      if (reason instanceof ConsoleError && (reason.status === 401 || reason.status === 403))
+      if (!(reason instanceof ConsoleError)) return;
+      if (reason.status === 409) await refresh();
+      if (reason.status === 401 || reason.status === 403)
         await client.invalidateQueries({ queryKey: ["workspace-role", workspaceId] });
-    } finally { latch.current = false; setBusy(false); }
+      return;
+    } finally {
+      release();
+    }
+    if (!signal.aborted) done?.(result);
   }
   return { run, busy, notice: error ? <p role="alert" className="text-danger">{error}</p> : null };
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { PortalResponse } from "@refref/api-contracts/apps/v1";
 import { formatPartnerDate, tr } from "../../lib/partner-language";
@@ -8,11 +8,10 @@ import { PartnerTerms } from "./terms";
 type Invitation = Extract<PortalResponse<"participation">, { state: "join" }>;
 
 export function PartnerJoin({ userId, programId }: { userId: string; programId: string }) {
-  const input = useMemo(() => ({ programId }), [programId]);
   const [submittedCode, setSubmittedCode] = useState<string>();
   return (
     <div className="mx-auto max-w-2xl space-y-5 text-sm">
-      <PortalRead userId={userId} operation="participation" input={input}>{(participation, reload) => {
+      <PortalRead userId={userId} operation="participation" input={{ programId }}>{(participation, reload) => {
         if (participation.programId !== programId || (participation.state === "join" &&
           (participation.rules.programId !== programId || participation.rules.projectId !== participation.projectId)))
           return <p role="alert">{tr("Программа недоступна.", "Program unavailable.")}</p>;

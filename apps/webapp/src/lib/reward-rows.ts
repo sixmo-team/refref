@@ -3,6 +3,8 @@ import type { ConsoleResponse } from "@refref/api-contracts/apps/v1";
 import type { ProgramKind } from "@refref/types";
 import { quantityText, type Money } from "@refref/ui/lib/format";
 import { useConsoleQuery } from "./console";
+import { groupById, useWindowPages } from "./customer-rows";
+import { participantName } from "./referral-rows";
 
 type Participant = ConsoleResponse<"participants.getAll">[number];
 type Purchase = ConsoleResponse<"events.purchases">[number];
@@ -25,37 +27,14 @@ export interface RewardRow {
   adjustmentsComplete: boolean;
 }
 
-/** Core returns 50 rows a page; the page loads at most this many pages. */
-const pageSize = 50;
-
 /**
  * The rows of the Rewards page: the newest 250 Rewards, joined on the client
  * with participants, Programs, the newest purchases, and the newest
  * adjustments. The next page loads only when the previous one was full.
  */
 export function useRewardRows(projectId: string) {
-  const page0 = useConsoleQuery("rewards.getAll", { offset: 0 }, projectId);
-  const page1 = useConsoleQuery("rewards.getAll", { offset: 50 }, projectId, {
-    enabled: page0.data?.length === pageSize,
-  });
-  const page2 = useConsoleQuery("rewards.getAll", { offset: 100 }, projectId, {
-    enabled: page1.data?.length === pageSize,
-  });
-  const page3 = useConsoleQuery("rewards.getAll", { offset: 150 }, projectId, {
-    enabled: page2.data?.length === pageSize,
-  });
-  const page4 = useConsoleQuery("rewards.getAll", { offset: 200 }, projectId, {
-    enabled: page3.data?.length === pageSize,
-  });
-  const rewardPages = [page0, page1, page2, page3, page4];
-  // Participant pages of 50, the first five only, as on the Referrals page.
-  const participantPages = [
-    useConsoleQuery("participants.getAll", { offset: 0 }, projectId),
-    useConsoleQuery("participants.getAll", { offset: 50 }, projectId),
-    useConsoleQuery("participants.getAll", { offset: 100 }, projectId),
-    useConsoleQuery("participants.getAll", { offset: 150 }, projectId),
-    useConsoleQuery("participants.getAll", { offset: 200 }, projectId),
-  ];
+  const rewards = useWindowPages("rewards.getAll", projectId);
+  const participants = useWindowPages("participants.getAll", projectId);
   const programs = useConsoleQuery("program.getAll", {}, projectId);
   const purchases = useConsoleQuery(
     "events.purchases",
@@ -68,50 +47,20 @@ export function useRewardRows(projectId: string) {
     projectId,
   );
 
-  // The data of each query keeps its identity until it changes, so the
-  // rows (and the expanded and selected rows of the grid) stay stable.
-  const [r0, r1, r2, r3, r4] = rewardPages.map((page) => page.data);
-  const [p0, p1, p2, p3, p4] = participantPages.map((page) => page.data);
-  const rows = useMemo(
-    () =>
-      joinRows(
-        [r0, r1, r2, r3, r4].flatMap((data) => data ?? []),
-        [p0, p1, p2, p3, p4].flatMap((data) => data ?? []),
-        programs.data ?? [],
-        purchases.data ?? [],
-        adjustments.data ?? [],
-      ),
-    [
-      r0,
-      r1,
-      r2,
-      r3,
-      r4,
-      p0,
-      p1,
-      p2,
-      p3,
-      p4,
-      programs.data,
-      purchases.data,
-      adjustments.data,
-    ],
-  );
-
-  const queries = [
-    ...rewardPages,
-    programs,
-    purchases,
-    adjustments,
-    ...participantPages,
-  ];
+  const queries = [rewards, programs, purchases, adjustments, participants];
   const error = queries.find((query) => query.error)?.error ?? null;
   const isLoading = queries.some((query) => query.isLoading);
+  const rows = useMemo(
+    () => isLoading || error ? undefined : joinRows(
+      rewards.rows, participants.rows, programs.data ?? [], purchases.data ?? [], adjustments.data ?? [],
+    ),
+    [isLoading, error, rewards.rows, participants.rows, programs.data, purchases.data, adjustments.data],
+  );
   return {
-    rows: isLoading || error ? undefined : rows,
+    rows,
     programs: programs.data ?? [],
     /** True when more Rewards exist than the page loaded. */
-    truncated: page4.data?.length === pageSize,
+    truncated: !isLoading && !error && !rewards.complete,
     isLoading,
     error,
   };
@@ -129,6 +78,7 @@ function joinRows(
   const purchaseById = new Map(purchases.map((p) => [p.id, p]));
   // `rewards.adjustments` returns the 100 newest adjustments.
   const adjustmentsComplete = adjustments.length < 100;
+  const byReward = groupById(adjustments, adjustment => adjustment.rewardId);
   // A page can repeat a row when a new Reward shifts the offsets.
   const rewards = [
     ...new Map(rewardRows.map((reward) => [reward.id, reward])).values(),
@@ -144,9 +94,7 @@ function joinRows(
       purchase: reward.purchaseId
         ? purchaseById.get(reward.purchaseId)
         : undefined,
-      adjustments: adjustments.filter(
-        (adjustment) => adjustment.rewardId === reward.id,
-      ),
+      adjustments: byReward.get(reward.id) ?? [],
       adjustmentsComplete,
     };
   });
@@ -234,10 +182,6 @@ export function nonCashLabel(
   );
 }
 
-/** A display name of a participant, or its external ID, or a short ID. */
-export const nameOf = (participant: Participant | undefined, id: string) =>
-  participant?.name ?? participant?.externalId ?? `${id.slice(0, 10)}…`;
-
 /**
  * What the Reward was for: "Ben Okafor's purchase" for a referrer, "Own
  * purchase" when the beneficiary is the participant of the Event. A
@@ -253,7 +197,7 @@ export function forLabel(row: RewardRow): string {
       : "signup";
   return reward.beneficiaryParticipantId === reward.participantId
     ? `Own ${event}`
-    : `${nameOf(row.subject, reward.participantId)}'s ${event}`;
+    : `${participantName(row.subject, reward.participantId)}'s ${event}`;
 }
 
 /** The void reason codes of `rewards.void` in operator words. */

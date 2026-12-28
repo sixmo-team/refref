@@ -1,12 +1,11 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Button } from "@refref/ui/components/ui/button";
 import { PartnerAdmission } from "../../../../../../components/partner/admission";
 import { PartnerEditor } from "../../../../../../components/programs/partner-editor";
 import { PartnerBreakdown, PartnerRules } from "../../../../../../components/partner/rules";
-import { authClient } from "../../../../../../lib/auth-client";
-import { useConsoleQuery } from "../../../../../../lib/console";
+import { useConsoleQuery, usePartnerAdmin } from "../../../../../../lib/console";
 import { tr } from "../../../../../../lib/partner-language";
 
 export const Route = createFileRoute(
@@ -41,23 +40,12 @@ function AdminAccess({ userId, workspaceId, projectId, programId }: {
   userId: string; workspaceId: string; projectId: string; programId: string;
 }) {
   const client = useQueryClient();
-  const session = authClient.useSession();
   const [denied, setDenied] = useState(false);
-  const signedIn = !session.error && session.data?.user.id === userId && session.data.user.emailVerified;
-  // Observe the Console role key, including failed rechecks that can retain
-  // the old role in data. Never take a cached admin role as a fresh grant.
-  const role = useQuery({
-    queryKey: ["workspace-role", workspaceId],
-    queryFn: ({ signal }) => authClient.organization.getActiveMemberRole({
-      query: { organizationId: workspaceId }, fetchOptions: { throw: true, signal },
-    }),
-    enabled: signedIn, retry: false, staleTime: 0, refetchOnMount: "always",
-  });
-  const allowed = role.isFetchedAfterMount && !role.error && (role.data?.role === "admin" || role.data?.role === "owner");
-  const project = useConsoleQuery("project.get", {}, projectId, { expectedUserId: userId, enabled: signedIn && allowed });
-  if (role.isSuccess && role.data?.role === "member") return null;
-  const checking = session.isPending || session.isRefetching || role.isFetching || project.isFetching;
-  if (!signedIn || !allowed || denied || project.error || project.data?.id !== projectId || project.data.workspaceId !== workspaceId) {
+  const { session, role, signedIn, checking: checkingRole, allowed } = usePartnerAdmin(workspaceId, userId);
+  const project = useConsoleQuery("project.get", {}, projectId, { expectedUserId: userId, enabled: allowed });
+  if (role.isSuccess && role.data.role === "member") return null;
+  const checking = checkingRole || project.isFetching;
+  if (!allowed || denied || project.error || project.data?.id !== projectId || project.data.workspaceId !== workspaceId) {
     if (checking) return <p role="status">{tr("Проверяем доступ…", "Checking access…")}</p>;
     return <section className="space-y-3" role="alert">
       <p>{tr("Доступ не подтверждён. Управлять подключением могут только владелец и администратор организации.",
@@ -72,7 +60,7 @@ function AdminAccess({ userId, workspaceId, projectId, programId }: {
   return <PartnerAdmission projectId={projectId} programId={programId} userId={userId}
     live={project.data.environment === "live"} checking={checking} onDenied={() => {
       setDenied(true);
-      client.removeQueries({ queryKey: ["console", workspaceId, "partner.settings"] });
-      client.removeQueries({ queryKey: ["console", workspaceId, "partner.list"] });
+      for (const operation of ["partner.settings", "partner.list"])
+        client.removeQueries({ queryKey: ["console", workspaceId, operation, { projectId, expectedUserId: userId }] });
     }} />;
 }
