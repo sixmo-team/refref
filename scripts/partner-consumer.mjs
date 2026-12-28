@@ -362,6 +362,10 @@ export const consumerPins = Object.freeze({
     sourceSha256: "97eece99d79909e1a1b2cd4a9c7dd2b3c2e934ebc225f8bbe76e742448c8c81b",
   }),
   current: Object.freeze({
+    H: "f835d3c97b0351c2ee44be1635a0cb6eeb6cef53", M: "b467744992087eea8f92aa573715b52da39e3727",
+    sourceSha256: "2d27ee098c0305b7d1dba52ab2f79e7858a8bc4f9ea04687842acc8d1b235e6c",
+  }),
+  previous: Object.freeze({
     H: "ea5f3e1b490f54b30be45fff2293cfc49794ced2", M: "106cc4689e025b24e1205115c4f51b584d6772aa",
     sourceSha256: "2bded0e983015d709f8200b5b810b0ee70fa126afebae7a730df0ab6e962740b",
   }),
@@ -428,7 +432,7 @@ export async function reconcileFrozen({ billing, pool, withWorkerAuthority }, jo
 // Runs under H's tsx + tsconfig. Use its services, SQL repository and actual
 // saved paid receipts; never manufacture a payment or feed a webhook to H.
 async function hono(f, revision) {
-  const current = revision === consumerPins.current.H;
+  const current = revision !== consumerPins.historical.H;
   process.env.POSTGRES_URL = f.postgresUrl;
   if (current) process.env.POSTGRES_WORKER_URL = f.postgresWorkerUrl;
   const runtime = name => import(`${hRoot}/packages/runtime/src/${name}.ts`);
@@ -623,7 +627,7 @@ export function verifyFixture(profile, manifest, bytes, artifacts) {
     const db = /^postgresql:\/\/([a-z0-9_]+):[A-Za-z0-9_-]+@127\.0\.0\.1:5432\/(refref_h_test_[a-f0-9]{32})$/;
     const api = typeof data.postgresUrl === "string" && db.exec(data.postgresUrl);
     const worker = typeof data.postgresWorkerUrl === "string" && db.exec(data.postgresWorkerUrl);
-    check(api && (pin === consumerPins.current ?
+    check(api && (pin !== consumerPins.historical ?
       api[1] === "marketing_api" && worker?.[1] === "marketing_worker" && api[2] === worker[2] :
       !Object.hasOwn(data, "postgresWorkerUrl")), "isolated H database required");
     // P02 already verified every immutable file against these signed hashes.
@@ -679,7 +683,7 @@ export async function runIsolated(profile) {
       check(status === 0 && Array.isArray(result), "isolated H failed");
       const confirmed = result.filter(row => row.status === "confirmed");
       const reviews = result.filter(row => row.status === "review").length;
-      check(confirmed.length === 3 && reviews === (revision === consumerPins.current.H ? 2 : 0) &&
+      check(confirmed.length === 3 && reviews === (revision === consumerPins.historical.H ? 0 : 2) &&
         result.length === confirmed.length + reviews, "unexpected H outcomes");
       sideEffects = { confirmations: confirmed.length, acknowledgedRewards: confirmed.reduce((n, item) => n + item.rewardIds.length, 0), reviews };
     } else if (profile === "operator") {

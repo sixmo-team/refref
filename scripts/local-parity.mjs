@@ -31,6 +31,7 @@ export function bind(cases, table) {
           if (vm) operator.add(anchor);
           return anchor;
         });
+        if (new Set(anchors).size !== anchors.length) throw Error(`Duplicate test at row ${row}`);
         if (anchors.length && !anchors.some(a => a.startsWith(`${item.targetSuite}:`)))
           throw Error(`Missing primary suite at row ${row}`);
         result.set(row, { row, item, anchors, reason, variants, operator });
@@ -45,7 +46,8 @@ export function bind(cases, table) {
 // failures/skips. An observed declaration is NOT a per-assertion pass claim.
 export function correlate(bindings, events) {
   const groups = new Map();
-  for (const { suite, line, name, ok } of events) {
+  for (const { suite, line, name, ok, runner } of events) {
+    if (runner === "node" && ok === false) throw Error("Failed Node test run");
     if (!suitePath.test(suite) || !Number.isSafeInteger(line) || line < 1 || !name?.trim() || typeof ok !== "boolean")
       throw Error("Invalid test observation");
     const key = `${suite}:${line}`;
@@ -59,7 +61,7 @@ export function correlate(bindings, events) {
     const state = item.case.startsWith("[E] ") ? "external" : !anchors.length ? "unbound" :
       anchors.some(key => groups.has(key) && (groups.get(key).some(t => !t.ok) ||
         groups.get(key).length !== titles.get(key) ||
-        (!operator.has(key) && titles.get(key) !== (variants.get(key) ?? 1)))) ? "incomplete" :
+        titles.get(key) !== (variants.get(key) ?? 1))) ? "incomplete" :
       unseen.some(key => !operator.has(key)) ? "missing" : unseen.length ? "operator" : "observed";
     return { row, id: register(item), feature: item.feature, source: item.sourceSuite, case: item.case,
       expected: item.expected, state, anchors, unseen, reason };
@@ -91,6 +93,7 @@ export function observations(kind, report) {
     for (const file of report.testResults) for (const test of file.assertionResults)
       record(file.name, test.location?.line, test.fullName, test.status === "passed");
   } else if (kind === "playwright") {
+    if (report.errors?.length) throw Error("Failed Playwright run");
     function visit(suite) {
       for (const child of suite.suites ?? []) visit(child);
       for (const spec of suite.specs ?? []) for (const test of spec.tests)
@@ -105,6 +108,8 @@ export function observations(kind, report) {
 // node --test --test-reporter=./scripts/local-parity.mjs --test-reporter-destination=.../unit.node.jsonl
 export default async function* reporter(stream) {
   for await (const { type, data } of stream) {
+    // Failed hooks and file-level errors need not have their own test location.
+    if (type === "test:summary" && !data.success) yield JSON.stringify({ runner: "node", ok: false }) + "\n";
     if ((type === "test:pass" || type === "test:fail") && data.file && data.line && data.details.type === "test") {
       yield JSON.stringify({ suite: relative(root, data.file), line: data.line, name: data.name,
         ok: type === "test:pass" && !data.skip && !data.todo }) + "\n";

@@ -320,7 +320,10 @@ if (profile !== undefined) {
     assert.throws(() => verifyFixture("operator", { ...manifest, path: "/tmp/other" }, bytes), /manifest/);
     assert.throws(() => verifyFixture("operator", manifest, Buffer.from(`${bytes}\n`)), /manifest/);
     assert.throws(() => verifyFixture("hono", { ...manifest, profile: "hono" }, bytes), /manifest/);
-    const current = { ...manifest, profile: "hono", revision: "ea5f3e1b490f54b30be45fff2293cfc49794ced2",
+    const current = { ...manifest, profile: "hono", revision: "f835d3c97b0351c2ee44be1635a0cb6eeb6cef53",
+      mobileRevision: "b467744992087eea8f92aa573715b52da39e3727",
+      sourceSha256: "2d27ee098c0305b7d1dba52ab2f79e7858a8bc4f9ea04687842acc8d1b235e6c" };
+    const previous = { ...manifest, profile: "hono", revision: "ea5f3e1b490f54b30be45fff2293cfc49794ced2",
       mobileRevision: "106cc4689e025b24e1205115c4f51b584d6772aa",
       sourceSha256: "2bded0e983015d709f8200b5b810b0ee70fa126afebae7a730df0ab6e962740b" };
     const partial = { "consumers/h/packages/runtime/src/payment-events/service.ts": "a".repeat(64) };
@@ -331,6 +334,9 @@ if (profile !== undefined) {
     }
     const roles = { postgresUrl: db("api"), postgresWorkerUrl: db("worker") };
     assert.throws(() => verify(roles), /source/);
+    assert.throws(() => verify(roles, previous), /source/);
+    assert.throws(() => verify(roles, { ...current, mobileRevision: previous.mobileRevision }), /revision/);
+    assert.throws(() => verify({ postgresUrl: db("api") }, previous), /database/);
     assert.throws(() => verify(roles, { ...current, mobileRevision: "08daa618fa986e94de3e40b5e9872e444112e339" }), /revision/);
     for (const change of [{ postgresUrl: db("worker") }, { postgresWorkerUrl: db("api") },
       { postgresWorkerUrl: undefined }, { postgresWorkerUrl: db("worker", "b") },

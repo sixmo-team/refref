@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bind, observations, correlate, controlTable, compareRerun } from "./local-parity.mjs";
+import reporter, { bind, observations, correlate, controlTable, compareRerun } from "./local-parity.mjs";
 
 const suite = "apps/api/test/orders.test.ts";
 const cases = ["book", "retry", "other tenant", "[E] real invoice"].map(name => ({
@@ -91,4 +91,28 @@ test("the merge must rerun the same tests, not just match the count or an aggreg
     { events: [events[0], events[0]] }, { events: [events[0], { ...events[1], line: 9 }] },
     { events: [events[0], { ...events[1], ok: false }] }])
     assert.throws(() => compareRerun(port, { ...merge, ...patch }, ["fork", "port"]));
+});
+
+test("one operator profile cannot satisfy fresh, from-B and from-F together", () => {
+  assert.throws(() => bind(cases.slice(0, 1), header + "2\t.:20*3@vm,.:20@vm\tAmbiguous count\n"), /Duplicate test/);
+  const bindings = bind(cases.slice(0, 1), header + "2\t.:20*3@vm\tAll installation profiles\n");
+  const events = ["fresh", "from-B", "from-F"].map(name => ({ suite, line: 20, name, ok: true }));
+  const state = input => correlate(bindings, input)[0].state;
+  assert.equal(state([]), "operator");
+  assert.equal(state(events.slice(0, 1)), "incomplete");
+  assert.equal(state([...events.slice(0, 2), events[0]]), "incomplete");
+  assert.equal(state(events), "observed");
+});
+
+test("global runner failures invalidate individual passes, including errors after the final test", async () => {
+  const stream = [
+    { type: "test:pass", data: { file: suite, line: 8, name: "book", details: { type: "test" } } },
+    { type: "test:summary", data: { success: false } },
+  ];
+  const events = await Array.fromAsync(reporter(stream), entry => JSON.parse(entry));
+  assert.throws(() => correlate(bind(cases, header + links), events), /Failed Node/);
+  const passed = { status: "expected", expectedStatus: "passed", results: [{ status: "passed" }] };
+  const item = { file: "orders.spec.ts", line: 4, title: "order", tests: [passed] };
+  assert.throws(() => observations("playwright", { config: { rootDir: "apps/e2e" }, suites: [{ specs: [item] }],
+    errors: [{ message: "teardown failed" }] }), /Failed Playwright/);
 });

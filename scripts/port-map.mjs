@@ -16,7 +16,7 @@ const headers = {
 // Pin the reviewed set, not just its size. A change to a requirement, including
 // the removal of one table-driven variant, needs a new review before release.
 const inventory = {
-  'port-map': '022d99ce4ae7cdc4d61271a15f6204eaf1c94d6440009c38294ab460bf57ddf9',
+  'port-map': '45f904fec841f5a766da0d466dda3deecd24b97bad411b75138ca30101cc6176',
   parity: 'f0b4adf070cf248534e78dc85058890a5b14d69e99a7b61ce02c2e0b87f3858b',
 };
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -141,7 +141,7 @@ function currentCandidate(dir) {
   return identify(root, F, approval, git(['rev-parse', 'HEAD']).trim());
 }
 
-const consumers = [consumerPins.current, consumerPins.historical];
+const consumers = [consumerPins.current, consumerPins.historical, consumerPins.previous];
 const pin = id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id);
 const digestOf = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 const profileFor = row => row.case?.startsWith('[E] ') ? 'E' : 'R';

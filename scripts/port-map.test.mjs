@@ -120,10 +120,12 @@ test('P10: existing consumers need a frozen ACK, independent E needs both approv
   }
   const { doc: historical, ack: original } = consumer('c183924c755c0c8149352948d78aa755e5659969', '08daa618fa986e94de3e40b5e9872e444112e339',
     '97eece99d79909e1a1b2cd4a9c7dd2b3c2e934ebc225f8bbe76e742448c8c81b', 0);
-  const { doc: current, ack } = consumer('ea5f3e1b490f54b30be45fff2293cfc49794ced2', '106cc4689e025b24e1205115c4f51b584d6772aa',
+  const { doc: current, ack } = consumer('f835d3c97b0351c2ee44be1635a0cb6eeb6cef53', 'b467744992087eea8f92aa573715b52da39e3727',
+    '2d27ee098c0305b7d1dba52ab2f79e7858a8bc4f9ea04687842acc8d1b235e6c', 2);
+  const { doc: previous } = consumer('ea5f3e1b490f54b30be45fff2293cfc49794ced2', '106cc4689e025b24e1205115c4f51b584d6772aa',
     '2bded0e983015d709f8200b5b810b0ee70fa126afebae7a730df0ab6e962740b', 2);
   const r = { ...current, historical };
-  for (const invalid of [historical, current, { ...r, historical: current }, { ...r, M: historical.M },
+  for (const invalid of [historical, current, { ...previous, historical }, { ...r, historical: current }, { ...r, M: historical.M },
     { ...r, historical: { ...historical, sourceSha256: r.sourceSha256 } }]) {
     record('R', invalid);
     assert.throws(() => decisionsFor(dir, candidate, 'R'), /R admission/);
@@ -148,7 +150,8 @@ test('P10: existing consumers need a frozen ACK, independent E needs both approv
     assert.throws(() => decisionsFor(dir, candidate, 'E'), /E admission/);
     assert.equal(decisionsFor(dir, candidate, 'R').R.M, r.M);
   }
-  for (const change of [{H: r.H}, {M: r.M}, {H: historical.H}, {M: historical.M}, {requiresR: '9'.repeat(64)}, {M: e.H}, {decision: 'block'}]) {
+  for (const change of [{H: r.H}, {M: r.M}, {H: historical.H}, {M: historical.M}, {H: previous.H}, {M: previous.M},
+    {requiresR: '9'.repeat(64)}, {M: e.H}, {decision: 'block'}]) {
     record('E', {...e, ...change});
     assert.throws(() => decisionsFor(dir, candidate, 'E'), /E admission/);
   }
