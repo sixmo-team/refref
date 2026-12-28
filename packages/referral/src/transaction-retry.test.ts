@@ -1,4 +1,4 @@
-import { createDb } from "@refref/coredb";
+import { createDb, hasPostgresCode } from "@refref/coredb";
 import {
   afterAll,
   afterEach,
@@ -8,7 +8,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { hasPostgresCode, runTransaction } from "./transaction-retry.js";
+import { runTransaction } from "./transaction-retry.js";
 
 // postgres-js connects lazily. Every transaction is replaced by a typed spy,
 // so this suite needs no database, credentials or shared service.

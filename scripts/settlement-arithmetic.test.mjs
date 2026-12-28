@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjustmentCandidate, cashBalance, postingOrder } from "../packages/referral/src/partner/adjustments.ts";
+import { adjustmentCandidate, postingOrder } from "../packages/referral/src/partner/adjustments.ts";
 
 const scope = {
   productId: "shop", sourceNamespaceId: "source", programId: "first", customerExternalId: "buyer",
@@ -11,7 +11,6 @@ const cash = Object.freeze({
   type: "cash", status: "approved", disbursedAt: null,
 });
 const paid = Object.freeze({ ...scope, paidMinor: 1000n, policy: "proportional", commissions: Object.freeze([cash]) });
-const account = { productId: "shop", participantId: "earner", currency: "RUB", reservedMinor: 0n, completedMinor: 101n };
 const refund = Object.freeze({
   ...scope, externalOperationId: "r1", kind: "refund", amountMinor: 300n,
   occurredAt: "2026-03-01T12:00:00Z", evidenceId: "e1",
@@ -23,7 +22,6 @@ const restore = {
 };
 const applied = (fact, applicationSequence) => Object.freeze({ ...fact, applicationSequence, state: "applied" });
 const history = Object.freeze([applied(refund, 1), applied(loss, 2)]);
-const balance = (netMinor, overrides) => cashBalance({ ...account, ...overrides }, [{ ...cash, productId: "shop", netMinor }]);
 
 test("partialThenRestore: append against the original paid amount, without repaying or rewriting completed cash", () => {
   const journal = [];
@@ -47,12 +45,10 @@ test("partialThenRestore: append against the original paid amount, without repay
   }
   assert.deepEqual(net, [101n, 71n, 51n, 71n]);
   assert.deepEqual(deltas, [-30n, -20n, 20n]);
-  assert.equal(balance(net.at(-1)).availableMinor, -30n);
-  assert.equal(balance(71n, { reservedMinor: 101n, completedMinor: 0n }).availableMinor, -30n);
   const full = adjustmentCandidate({ ...refund, kind: "cancellation", externalOperationId: "r3", amountMinor: 700n }, paid, journal);
   assert.equal(full.posting.remainingPaidMinor, 0n);
   assert.equal(full.posting.deltas[0].deltaMinor, -71n);
-  assert.equal(balance(0n).availableMinor, -101n);
+  assert.equal(full.posting.deltas[0].targetMinor, 0n);
 });
 
 test("receiptOrder: restore a debit before testing the next refund, even when the restoration arrived first", () => {
@@ -178,16 +174,12 @@ test("immutable cash outcomes: track each positive commission but never re-credi
     { ...cash, id: "paid", status: "disbursed" }, { ...cash, id: "dated", disbursedAt: new Date(0) },
     { ...cash, id: "waiting", status: "pending_disbursal" }, { ...cash, id: "denied", status: "rejected" }];
   const result = adjustmentCandidate(refund, { ...paid, commissions: rows.map(Object.freeze) }, []);
-  assert.deepEqual(result.posting.deltas.map(d => [d.commissionId, d.deltaMinor, d.eligibleDeltaMinor]), [
-    ["c", -30n, -30n], ["two", -1n, -1n], ["paid", -30n, 0n], ["dated", -30n, 0n],
-    ["waiting", -30n, 0n], ["denied", -30n, 0n],
+  // The actual wallet projection (partner-settlement.integration.test.ts)
+  // applies eligibility at read time, not when the adjustment is posted.
+  assert.deepEqual(result.posting.deltas.map(d => [d.commissionId, d.deltaMinor, d.targetMinor]), [
+    ["c", -30n, 71n], ["two", -1n, 4n], ["paid", -30n, 71n], ["dated", -30n, 71n],
+    ["waiting", -30n, 71n], ["denied", -30n, 71n],
   ]);
-  const earned = { ...cash, productId: "shop", netMinor: 1000n };
-  const excluded = [...rows.slice(5), { type: "discount" }, { currency: "GBP" }, { participantId: "other" }, { productId: "other" }];
-  assert.deepEqual(cashBalance({ ...account, reservedMinor: 200n, completedMinor: 300n }, [
-    earned, { ...earned, netMinor: -50n }, ...excluded.map(row => ({ ...earned, ...row })),
-  ]), { eligibleMinor: 950n, reservedMinor: 200n, completedMinor: 300n, availableMinor: 450n });
-  assert.equal(balance(9223372036854775807n).availableMinor, 9223372036854775706n);
 });
 
 test("split payments telescope to the nearest minor unit, ties up, including PostgreSQL-bigint products", () => {

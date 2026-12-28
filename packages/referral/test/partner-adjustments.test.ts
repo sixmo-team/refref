@@ -20,7 +20,7 @@ it("retains opaque operation IDs, currency and exact amounts through parsing and
     const result = adjustmentCandidate(fact, {
       ...fact, paidMinor: 9223372036854775807n, policy: "proportional",
       commissions: [{ id: "1", type: "cash", currency: parsed.currency, participantId: "owner",
-        status: "approved", disbursedAt: null, originalMinor: 101n }],
+        originalMinor: 101n }],
     }, []);
     expect(result).toMatchObject({ state: "applied", posting: {
       externalOperationId: "seller/bank:refund:1", remainingPaidMinor: 0n,

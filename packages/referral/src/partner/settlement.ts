@@ -1,9 +1,10 @@
 import { settlementContracts, type PayoutView } from "@refref/api-contracts/apps/v1";
+import { partnerCurrencySchema } from "@refref/api-contracts/v1";
 import { partnerSchema as p, schema, settlementSchema as s } from "@refref/coredb";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { lockProgramParticipant } from "../participants.js";
-import { binaryCompare, fail, operation, parse, type Principal, type Transaction } from "../service.js";
+import { fail, operation, parse, type Principal, type Transaction } from "../service.js";
 import { project, readProgram } from "./admission.js";
 import { requirePerson } from "./membership.js";
 
@@ -12,29 +13,20 @@ export type WalletKey = { projectId: string; participantId: string; currency: Cu
 export type Balance = { eligibleMinor: bigint; reservedMinor: bigint; completedMinor: bigint; availableMinor: bigint };
 
 // R4, after the participant locks. SQL guards use this very same key.
-export async function lockWallet(tx: Transaction, { projectId, participantId, currency }: WalletKey) {
+export async function lockWallet(tx: Transaction, { projectId, participantId, currency }:
+  Pick<typeof p.commission.$inferSelect, "projectId" | "participantId" | "currency">) {
   await tx.execute(sql`select partner.lock_wallet(${projectId},${participantId},${currency})`);
-}
-
-export async function lockWallets(tx: Transaction, keys: readonly WalletKey[]) {
-  const compare = (a: WalletKey, b: WalletKey) => binaryCompare(a.projectId, b.projectId) ||
-    binaryCompare(a.participantId, b.participantId) || binaryCompare(a.currency, b.currency);
-  let previous: WalletKey | undefined;
-  for (const key of [...keys].sort(compare)) {
-    if (!previous || compare(previous, key)) await lockWallet(tx, key);
-    previous = key;
-  }
 }
 
 // The SQL guard and the portal use one projection. Each sum is numeric in
 // PostgreSQL: even the total of several legal bigint rows may exceed int8.
-export async function walletStatement(tx: Transaction, projectId: string, participantId: string, currency: Currency) {
-  const [row] = await tx.execute<{
-    eligible_minor: string; reserved_minor: string; completed_minor: string; available_minor: string;
-    review_hold: boolean; setoff_hold: boolean;
-    programs: { programId: string; eligibleMinor: string; adjustedMinor: string }[];
-  }>(sql`SELECT * FROM partner.wallet_state(${projectId},${participantId},${currency})`);
-  if (!row) throw new Error("Missing partner wallet projection.");
+type WalletRow = {
+  eligible_minor: string; reserved_minor: string; completed_minor: string; available_minor: string;
+  review_hold: boolean; setoff_hold: boolean;
+  programs: { programId: string; eligibleMinor: string; adjustedMinor: string }[];
+};
+
+function statement(row: WalletRow) {
   return {
     eligibleMinor: BigInt(row.eligible_minor), reservedMinor: BigInt(row.reserved_minor),
     completedMinor: BigInt(row.completed_minor), availableMinor: BigInt(row.available_minor),
@@ -43,6 +35,22 @@ export async function walletStatement(tx: Transaction, projectId: string, partic
       programId, eligibleMinor: BigInt(eligibleMinor), adjustedMinor: BigInt(adjustedMinor),
     })),
   };
+}
+
+export async function walletStatement(tx: Transaction, projectId: string, participantId: string, currency: Currency) {
+  const [row] = await tx.execute<WalletRow>(sql`SELECT * FROM partner.wallet_state(${projectId},${participantId},${currency})`);
+  if (!row) throw new Error("Missing partner wallet projection.");
+  return statement(row);
+}
+
+// One statement snapshot, in contract order, including currencies without earnings.
+const units = sql.join(partnerCurrencySchema.options.map(unit => sql`${unit}`), sql`, `);
+export async function walletStatements(tx: Transaction, projectId: string, participantId: string) {
+  const rows = await tx.execute<WalletRow & { currency: Currency }>(sql`
+    SELECT u.currency, w.* FROM unnest(ARRAY[${units}]::text[]) WITH ORDINALITY AS u(currency, ordinal)
+    CROSS JOIN LATERAL partner.wallet_state(${projectId}, ${participantId}, u.currency) w
+    ORDER BY u.ordinal`);
+  return rows.map(row => ({ currency: row.currency, ...statement(row) }));
 }
 
 export async function wallet(tx: Transaction, projectId: string, participantId: string, currency: Currency): Promise<Balance> {
@@ -91,7 +99,7 @@ async function recordDecision(tx: Transaction, actor: Principal, input: Target, 
   await readProgram(tx, projectId, programId, "share");
   // Historical non-cash entries may have no currency. Never alias them to a
   // real wallet, or let a missing currency opt cash into direct delivery.
-  await tx.execute(sql`select partner.lock_wallet(${projectId},${participantId},${currency})`);
+  await lockWallet(tx, { projectId, participantId, currency });
   await tx.select({ id: c.id }).from(c).where(scope).for("update");
   const row = await currentCommission(tx, input);
   if (row.disbursedAt || row.status === "disbursed") fail("conflict", "Delivered commission is immutable.");
@@ -106,11 +114,12 @@ async function recordDecision(tx: Transaction, actor: Principal, input: Target, 
     if (!proof) fail("forbidden", "Unproven legacy commission.");
   }
   if (row.type === "cash") {
-    if (row.netMinor === null || (currency !== "RUB" && currency !== "USD" && currency !== "EUR" && currency !== "GBP"))
+    const unit = partnerCurrencySchema.safeParse(currency);
+    if (row.netMinor === null || !unit.success)
       fail("conflict", "Cash requires a reconciled currency and amount.");
     const change = status === "approved" ? row.netMinor : row.status === "approved" ? -row.netMinor : 0n;
     if (change < 0n) {
-      const balance = await wallet(tx, projectId, participantId, currency);
+      const balance = await wallet(tx, projectId, participantId, unit.data);
       if (balance.availableMinor + change < 0n && (balance.reservedMinor > 0n || balance.completedMinor > 0n))
         fail("conflict", "Decision would remove reserved or paid earnings.");
     }

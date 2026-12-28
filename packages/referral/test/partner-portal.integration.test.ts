@@ -366,3 +366,14 @@ it("settles an evidenced order after disable and ban and reports two currencies 
   expect(await stats(usd.at, end)).toMatchObject([{ ...r, metrics: [] }, u]);
   expect(await stats(new Date(rub.at.getTime() - 1), rub.at)).toMatchObject([{ ...r, metrics: [] }, { ...u, metrics: [] }]);
 });
+
+it("does not tell an existing partner that stale published terms are current after enrollment closes", async () => {
+  const { projectId, programId } = await createWorkspaceProject(db.$client, "stale-membership");
+  const user = world.users.memberA.userId;
+  const { termsId } = await publishFixture(db, projectId, programId, world.users.ownerA.userId);
+  const { codeId } = await db.transaction(tx => joinProgram(tx, user, programId, termsId, "editions10"));
+  await db.update(p.program).set({ selfService: false, startDate: new Date(0), revision: 2 }).where(eq(p.program.id, programId));
+  expect(await run(user, "participation", { programId })).toBe("conflict");
+  expect(await run(user, "rules", { termsId })).toMatchObject({ termsId, startDate: null });
+  expect(await run(user, "setCodeActive", { projectId, codeId, isActive: false })).toMatchObject({ codeId, isActive: false });
+});

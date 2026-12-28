@@ -14,9 +14,10 @@ import { credentialOperation, fail, type ReferralError, type Transaction } from 
 import { consentEconomics } from "./admission.js";
 import { codeStats } from "./code-stats.js";
 import { codeSuggestions, requestedCode } from "./codes.js";
-import { activeAt, currentTermsId, issueCode, joinProgram, ownerId, requireOwner, requirePerson } from "./membership.js";
+import { activeAt, codeActivation, currentTermsId, issueCode, joinProgram, ownerId, requireOwner, requirePerson } from "./membership.js";
 import { ownerCommissions, ownerPayouts, ownerWallet } from "./payout-views.js";
-import { requestPayout } from "./payouts.js";
+import { requestWithdrawal } from "./payouts.js";
+import { settingsOf } from "./program-policy.js";
 
 type Program = typeof p.program.$inferSelect;
 const codeFields = { codeId: p.code.id, code: p.code.code, isActive: p.code.isActive, programId: p.code.programId };
@@ -155,11 +156,9 @@ async function participation(tx: Transaction, userId: string, { programId }: Por
     fail("forbidden", "Enrollment is closed.");
   }
   if (!program.selfService && !codes.length) fail("forbidden", "Enrollment is closed.");
+  if (codes.length && !settingsOf(settingsOf(program.config).selfService).termsId) return { ...result, state: "joined" };
   const termsId = await currentTermsId(tx, program);
-  if (!termsId) {
-    if (codes.length) return { ...result, state: "joined" };
-    fail("conflict", "Current rules are not published.");
-  }
+  if (!termsId) fail("conflict", "Current rules are not published.");
   if (codes.length && await accepted(tx, userId, program, termsId)) return { ...result, state: "joined" };
   let suggestedCode: string | null = null;
   if (!codes.length) {
@@ -210,7 +209,7 @@ async function createCode(tx: Transaction, userId: string, input: PortalRequest<
   const [existing] = await tx.select(codeFields).from(p.code).where(and(eq(p.code.projectId, projectId),
     eq(p.code.programId, programId), eq(p.code.participantId, participantId), eq(p.code.code, code)));
   if (existing) return existing;
-  const codeId = await issueCode(tx, projectId, programId, participantId, code);
+  const { id: codeId } = await issueCode(tx, projectId, programId, participantId, code);
   return { codeId, code, isActive: true, programId };
 }
 
@@ -222,7 +221,7 @@ async function setCodeActive(tx: Transaction, userId: string, { projectId, codeI
   if (!row) fail("not_found", "Partner resource not found.");
   if (isActive) await allowActiveCode(tx, userId, projectId, row.programId);
   else await requirePerson(tx, userId);
-  const [updated] = await tx.update(p.code).set({ isActive, updatedAt: sql`clock_timestamp()` })
+  const [updated] = await tx.update(p.code).set(codeActivation(isActive))
     .where(and(own, eq(p.code.programId, row.programId))).returning(codeFields);
   if (!updated) fail("not_found", "Partner resource not found.");
   return updated;
@@ -241,21 +240,25 @@ async function join(tx: Transaction, userId: string, { programId, termsId, code 
   return first.code;
 }
 
-function sessionOperation<S extends z.ZodType, A>(contract: S,
-  work: (tx: Transaction, userId: string, input: z.output<S>) => Promise<A>) {
+function sessionOperation<S extends z.ZodType, A>(
+  contract: S,
+  work: (tx: Transaction, userId: string, input: z.output<S>) => Promise<A>,
+  options?: Parameters<typeof credentialOperation>[3],
+) {
   return (userId: string | null, input: unknown) => credentialOperation(contract, input, (tx, body) => {
     if (!userId) fail("forbidden", "Verified person required.");
     return work(tx, userId, body);
-  });
+  }, options);
 }
 
 type Services = { [K in PortalOperation]: (userId: string | null, input: unknown) =>
   Effect.Effect<PortalResponse<K>, ReferralError, Database> };
 const services: Services = {
-  wallet: sessionOperation(contracts.wallet.request, ownerWallet),
+  // Statement, categorized ledger and optional recipient must refer to the same snapshot.
+  wallet: sessionOperation(contracts.wallet.request, ownerWallet, { isolationLevel: "repeatable read" }),
   commissions: sessionOperation(contracts.commissions.request, ownerCommissions),
   payouts: sessionOperation(contracts.payouts.request, ownerPayouts),
-  requestPayout: sessionOperation(contracts.requestPayout.request, requestPayout),
+  requestPayout: sessionOperation(contracts.requestPayout.request, requestWithdrawal),
   rules: (userId, input) => credentialOperation(contracts.rules.request, input, (tx, body) => rules(tx, userId, body.termsId)),
   memberships: sessionOperation(contracts.memberships.request, memberships),
   summary: sessionOperation(contracts.summary.request, summary),

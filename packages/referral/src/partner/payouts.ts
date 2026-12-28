@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { requestPayoutSchema, settlementContracts, type PayoutView } from "@refref/api-contracts/apps/v1";
-import { settlementSchema as s } from "@refref/coredb";
+import { hasPostgresCode, settlementSchema as s } from "@refref/coredb";
 import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { lockParty } from "../participants.js";
 import { serverNow } from "../programs.js";
-import { credentialOperation, fail, operation, parse, type Principal, type Transaction } from "../service.js";
-import { hasPostgresCode } from "../transaction-retry.js";
+import { fail, operation, parse, type Principal, type Transaction } from "../service.js";
 import { project } from "./admission.js";
 import { requireOwner } from "./membership.js";
+import { payoutAudit } from "./payout-views.js";
 import { lockWallet, settlementAdmin, walletStatement, type WalletKey } from "./settlement.js";
 
 const payout = s.payout;
@@ -38,7 +38,7 @@ async function requireCoverage(tx: Transaction, { projectId, participantId, curr
   if (balance.availableMinor < amount) fail("conflict", "Insufficient available earnings.");
 }
 
-async function requestWithdrawal(tx: Transaction, userId: string, input: Request) {
+export async function requestWithdrawal(tx: Transaction, userId: string, input: Request) {
   const { projectId, currency, idempotencyKey, recipient } = input;
   const participantId = await requireOwner(tx, userId, projectId, "not_found");
   await lockParty(tx, projectId, participantId, "share");
@@ -145,11 +145,14 @@ export function rejectPayout(tx: Transaction, actor: Principal, input: Reject) {
   return release(tx, actor, parse(reject, input));
 }
 
-export function requestPartnerPayout(userId: string, input: unknown) {
-  return credentialOperation(requestPayoutSchema, input, (tx, body) => requestWithdrawal(tx, userId, body));
-}
 export function claimPartnerPayout(actor: Principal, input: unknown) {
-  return operation(claim, actor, input, (tx, body) => assign(tx, actor, body));
+  return operation(claim, actor, input, async (tx, body) => {
+    const view = await assign(tx, actor, body);
+    const [details] = await tx.select({ audit: payoutAudit, executionMethod: payout.executionMethod, provider: payout.provider })
+      .from(payout).where(and(eq(payout.projectId, body.projectId), eq(payout.id, body.id)));
+    if (!details?.audit || !details.executionMethod || !details.provider) fail("conflict", "Missing payout assignment.");
+    return { ...view, audit: details.audit, executionMethod: details.executionMethod, provider: details.provider };
+  });
 }
 export function completePartnerPayout(actor: Principal, input: unknown) {
   return operation(complete, actor, input, (tx, body) => confirm(tx, actor, body));

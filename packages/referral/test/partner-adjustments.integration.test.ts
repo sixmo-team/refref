@@ -132,14 +132,14 @@ it("programScope: an early fact cannot hold another program’s purchase, and a 
   const early = { ...f.debit, programId: id };
   const parked = await run(adjustPartnerPurchase(other, early));
   expect(parked.state).toBe("pending");
-  await sell(f);
+  const { reservationId } = await run(partnerOffer(f.key, "reserve", f.request));
+  await run(partnerOffer(f.key, "bind", f.bind(reservationId, "1010")));
+  expect(await run(adjustPartnerPurchase(other, early))).toEqual({ ...parked, state: "pending", duplicate: true });
+  await run(partnerOffer(f.key, "settle", f.settle(reservationId, "1010")));
   expect(await run(adjustPartnerPurchase(other, early))).toEqual({ ...parked, state: "review", duplicate: true });
   expect(await run(Effect.flip(adjustPartnerPurchase(f.adjuster, f.debit)))).toMatchObject({ code: "conflict" });
-  const refusal = await run(adjustPartnerPurchase(other, { ...early, externalOperationId: "again" }).pipe(
-    Effect.match({ onSuccess: () => "unexpected", onFailure: error => error.code })));
-  expect(refusal).toBe("conflict");
-  const rows = await db.select().from(s.adjustment).where(eq(s.adjustment.projectId, f.projectId));
-  expect(rows).toMatchObject([{ state: "review", purchaseId: null, programId: id }]);
+  expect(await run(Effect.flip(adjustPartnerPurchase(other, { ...early, externalOperationId: "again" })))).toMatchObject({ code: "conflict" });
+  expect(await db.select().from(s.adjustment).where(eq(s.adjustment.projectId, f.projectId))).toMatchObject([{ state: "review", purchaseId: null, programId: id }]);
   expect(await db.$count(s.commissionDelta, eq(s.commissionDelta.projectId, f.projectId))).toBe(0);
 });
 

@@ -1,5 +1,5 @@
 import {
-  payoutViewContracts, payoutViewSchema, type ConsoleRequest, type PortalRequest, type PortalResponse,
+  payoutViewContracts, type ConsoleRequest, type ConsoleResponse, type PortalRequest, type PortalResponse,
 } from "@refref/api-contracts/apps/v1";
 import { partnerInstalled, partnerSchema as p, settlementSchema as s } from "@refref/coredb";
 import { referralIdentifierSchema } from "@refref/types";
@@ -9,7 +9,7 @@ import { decodeCursor, encodeCursor } from "../cursor.js";
 import { fail, fingerprint, type Transaction } from "../service.js";
 import { admin, project } from "./admission.js";
 import { requireOwner } from "./membership.js";
-import { walletStatement } from "./settlement.js";
+import { walletStatements } from "./settlement.js";
 
 const { commissionNet: c, payout: b, payoutRecipient: r } = s;
 // A historical approval with a payment timestamp has already been delivered.
@@ -17,9 +17,7 @@ const status = sql<PortalResponse<"commissions">["items"][number]["status"]>`cas
 
 export async function ownerWallet(tx: Transaction, userId: string, { projectId, editRecipient }: PortalRequest<"wallet">) {
   const participantId = await requireOwner(tx, userId, projectId, "not_found");
-  const balances: PortalResponse<"wallet">["balances"] = [];
-  for (const currency of payoutViewSchema.shape.currency.options)
-    balances.push({ currency, ...await walletStatement(tx, projectId, participantId, currency) });
+  const balances = await walletStatements(tx, projectId, participantId);
   // Unknown amounts in old non-cash rows must not turn into zero or a partial sum.
   const categories = await tx.select({ currency: c.currency, type: c.type, status, count: count(),
     originalMinor: sql<bigint | null>`case when count(${c.originalMinor})=count(*) then sum(${c.originalMinor}) end`.mapWith(BigInt),
@@ -70,19 +68,34 @@ export async function ownerCommissions(tx: Transaction, userId: string, input: P
   return page(rows, scope);
 }
 
+// At most three transitions per payout. Read them with the same snapshot as
+// the status and never include the recipient or the action's evidence JSON.
+const a = s.payoutAction;
+type Audit = ConsoleResponse<"partner.payouts">["items"][number]["audit"];
+export const payoutAudit = sql<Audit>`(select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+  'actorId', ${a.actorId}, 'status', ${a.status}, 'at', ${a.createdAt},
+  'reason', case when ${a.status}='rejected' then ${b.reason} end)) order by ${a.sequence})
+  from ${a} where ${a.projectId}=${b.projectId} and ${a.payoutId}=${b.id})`;
+
 type PayoutFilters = ConsoleRequest<"partner.payouts"> & { projectId: string };
 async function payouts(tx: Transaction, { projectId, participantId, currency, status, cursor }: PayoutFilters, actorId?: string) {
   const scope = fingerprint(["payouts", actorId, projectId, participantId, currency, status]);
   const filter = and(eq(b.projectId, projectId), participantId ? eq(b.participantId, participantId) : undefined,
     currency && eq(b.currency, currency), status && eq(b.status, status));
   const after = await boundary(tx, b, filter, scope, cursor);
+  const audit = actorId ? payoutAudit : sql<null>`null`;
   const rows = await tx.select({ id: b.id, projectId: b.projectId, participantId: b.participantId, status: b.status,
     currency: b.currency, amountMinor: b.amountMinor, createdAt: b.createdAt, completedAt: b.completedAt,
-    assignedTo: sql<string | null>`case when ${b.status}='processing' and ${b.assignedTo}=${actorId ?? null} then ${b.assignedTo} end`,
+    assignedTo: actorId ? b.assignedTo : sql<null>`null`, audit,
+    executionMethod: b.executionMethod, provider: b.provider, externalReference: b.externalReference,
   }).from(b).where(and(filter, after)).orderBy(desc(b.createdAt), desc(b.id)).limit(pageSize + 1);
   const { items, nextCursor } = page(rows, scope);
-  return { nextCursor, items: items.map(row => ({ ...row, amountMinor: row.amountMinor.toString(),
-    createdAt: row.createdAt.toISOString(), completedAt: row.completedAt?.toISOString() ?? null })) };
+  return { nextCursor, items: items.map(({ audit, executionMethod, provider, externalReference, ...row }) => ({
+    ...row, amountMinor: row.amountMinor.toString(), createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+    ...(executionMethod && provider && { executionMethod, provider }),
+    ...(externalReference && { externalReference }), ...(audit && { audit }),
+  })) };
 }
 
 export async function ownerPayouts(tx: Transaction, userId: string, input: PortalRequest<"payouts">) {

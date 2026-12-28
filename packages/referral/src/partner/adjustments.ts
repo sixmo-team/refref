@@ -22,38 +22,18 @@ export type AdjustmentEntry = AdjustmentFact & (
 );
 
 type Commission = {
+  id: string;
   participantId: string;
   currency: Currency;
   type: "cash" | "discount";
-  status: "pending_disbursal" | "approved" | "rejected" | "disbursed";
-  disbursedAt: Date | null;
+  originalMinor: bigint;
 };
 export type AdjustmentPurchase = Resource & {
   paidMinor: bigint;
   // Only an agreement covering all cash rules (including fixed) qualifies.
   policy: "proportional" | null;
-  commissions: readonly (Commission & { id: string; originalMinor: bigint })[];
+  commissions: readonly Commission[];
 };
-
-function eligible(row: Commission) {
-  return row.type === "cash" && row.status === "approved" && row.disbursedAt === null;
-}
-
-/** Payout totals are independently aggregated for this exact account, never per rule. */
-export function cashBalance(
-  account: Pick<Commission, "participantId" | "currency"> & {
-    productId: string; reservedMinor: bigint; completedMinor: bigint;
-  },
-  earnings: readonly (Commission & { productId: string; netMinor: bigint })[],
-) {
-  const { productId, participantId, currency, reservedMinor, completedMinor } = account;
-  let eligibleMinor = 0n;
-  for (const row of earnings) {
-    if (row.productId === productId && row.participantId === participantId && row.currency === currency && eligible(row))
-      eligibleMinor += row.netMinor;
-  }
-  return { eligibleMinor, reservedMinor, completedMinor, availableMinor: eligibleMinor - reservedMinor - completedMinor };
-}
 
 function sameSource(a: Resource, b: Resource) {
   return a.productId === b.productId && a.sourceNamespaceId === b.sourceNamespaceId;
@@ -69,7 +49,8 @@ function sameScope(a: Resource, b: Resource) {
 // Keep receipt order except for a restoration received before its own debit.
 // Once the debit arrives, release its queued credits before the next charge.
 export function* postingOrder(facts: readonly AdjustmentFact[]) {
-  const debits = new Set(facts.filter(f => f.kind !== "restoration").map(f => f.externalOperationId));
+  const debits = new Set<string>();
+  for (const fact of facts) if (fact.kind !== "restoration") debits.add(fact.externalOperationId);
   const waiting = new Map<string, AdjustmentFact[]>();
   for (const fact of facts) {
     const parent = fact.reversesExternalOperationId;
@@ -174,7 +155,6 @@ export function adjustmentCandidate(
     deltas.push({
       commissionId: row.id, participantId: row.participantId, currency: row.currency,
       originalMinor: row.originalMinor, previousTargetMinor, targetMinor, deltaMinor,
-      eligibleDeltaMinor: eligible(row) ? deltaMinor : 0n,
     });
   }
   return {

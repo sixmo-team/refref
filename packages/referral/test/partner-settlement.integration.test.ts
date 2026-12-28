@@ -1,6 +1,9 @@
 import { partnerSchema as p, schema, settlementSchema as s } from "@refref/coredb";
-import { eq } from "drizzle-orm";
+import { Database } from "@refref/coredb/effect";
+import { eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
 import { expect, it, vi } from "vitest";
+import { portalOperation } from "../src/partner/portal.js";
 import { claimPayout, completePayout, requestPayout } from "../src/partner/payouts.js";
 import { commissionResult, decideCommission, disburseLegacy, wallet } from "../src/partner/settlement.js";
 import { lockProgramParticipant } from "../src/participants.js";
@@ -32,6 +35,10 @@ it("separateAmounts: pool signed approved cash once across programs, never curre
   const rub = () => db.transaction(tx => wallet(tx, projectId, participantId, "RUB"));
   expect(await rub()).toEqual({ eligibleMinor: 950n, reservedMinor: 200n, completedMinor: 300n, availableMinor: 450n });
   expect((await db.transaction(tx => wallet(tx, projectId, participantId, "USD"))).availableMinor).toBe(9007199254740993n);
+  const { balances } = await db.transaction(tx => ownerWallet(tx, userId, { projectId }));
+  expect(balances.map(({ currency, availableMinor }) => [currency, availableMinor])).toEqual([
+    ["USD", 9007199254740993n], ["EUR", 0n], ["GBP", 0n], ["RUB", 450n],
+  ]);
   expect((await db.transaction(tx => wallet(tx, world.p3.projectId, participantId, "RUB"))).availableMinor).toBe(0n);
   const race = await Promise.allSettled([
     db.transaction(tx => requestPayout(tx, userId, { ...request, amountMinor: "450" })),
@@ -116,4 +123,53 @@ it.each(["pending_disbursal", "approved"])("retains signed USD debt and refuses 
   await expect(db.transaction(tx => requestPayout(tx, userId, { ...request, amountMinor: "1", currency: "USD" })))
     .rejects.toMatchObject({ code: "conflict" });
   expect(await db.select().from(s.payout)).toEqual([]);
+});
+
+it.each(["reserved", "completed"])("subtracts %s cash once even when later earnings become debt", async stage => {
+  const { db, projectId, participantId, credit, request, userId, actor, world } = await settlementFixture();
+  const max = 9223372036854775807n;
+  await db.insert(p.commission).values([
+    { ...credit, id: "original", amountMinor: max },
+    { ...credit, id: "paid", amountMinor: 101n, initialStatus: "disbursed" },
+    { ...credit, id: "other", amountMinor: 101n, participantId: world.p1.refereeParticipantId },
+  ]);
+  const amountMinor = "101";
+  const { id } = await db.transaction(tx => requestPayout(tx, userId, { ...request, amountMinor }));
+  if (stage === "completed") {
+    vi.stubEnv("PAYOUT_MANUAL_EXECUTION_NAMESPACE", "test");
+    try {
+      await db.transaction(tx => claimPayout(tx, actor, { projectId, id }));
+      await db.transaction(tx => completePayout(tx, actor, { projectId, id, amountMinor,
+        currency: "RUB", completedAt: new Date().toISOString(), idempotencyKey: "paid", externalReference: "external",
+        paymentAndNoRefundVerified: true }));
+    } finally { vi.unstubAllEnvs(); }
+  }
+  const balance = () => db.transaction(tx => wallet(tx, projectId, participantId, "RUB"));
+  expect((await balance()).availableMinor).toBe(9223372036854775706n);
+  await db.insert(p.commission).values({ ...credit, id: "debit", amountMinor: 71n - max });
+  expect(await balance()).toEqual({ eligibleMinor: 71n, reservedMinor: stage === "reserved" ? 101n : 0n,
+    completedMinor: stage === "completed" ? 101n : 0n, availableMinor: -30n });
+  await db.insert(p.commission).values({ ...credit, id: "cancel", amountMinor: -71n });
+  expect((await balance()).availableMinor).toBe(-101n);
+});
+
+it("a credit committed during the portal read appears in both balances and categories only on refresh", async () => {
+  const { db, userId, projectId, credit } = await settlementFixture();
+  const read = () => Effect.runPromise(portalOperation(userId, "wallet", { projectId }).pipe(
+    Effect.provideService(Database, db),
+  ));
+  // Verification starts the snapshot. Pause the next SELECT until the credit commits.
+  const gate = hold(db, async tx => {
+    await tx.execute(sql`lock table ${p.owner} in access exclusive mode`);
+    await tx.insert(p.commission).values({ ...credit, id: "posted", amountMinor: 501n });
+  });
+  const pid = await gate.pid;
+  const pending = read();
+  try { await expect.poll(() => waitingFor(db, pid)).toHaveLength(1); } finally { await gate.release(); }
+  const first = await pending;
+  expect(first.balances.find(row => row.currency === "RUB")?.availableMinor).toBe(0n);
+  expect(first.categories).toEqual([]);
+  const next = await read();
+  expect(next.balances.find(row => row.currency === "RUB")?.availableMinor).toBe(501n);
+  expect(next.categories).toMatchObject([{ currency: "RUB", netMinor: 501n }]);
 });

@@ -9,8 +9,8 @@ import type { Effect } from "effect";
 import { apiSource, fail, parse, transaction, type ReferralError, type Transaction } from "../service.js";
 import { adjustmentCandidate, postingOrder, type AdjustmentEntry, type AdjustmentFact, type AdjustmentPurchase } from "./adjustments.js";
 import { lockResource } from "./order.js";
-import { partnerKeyMember } from "./scope.js";
-import { lockWallets } from "./settlement.js";
+import { partnerKeyMember, partnerPrincipal } from "./scope.js";
+import { lockWallet } from "./settlement.js";
 
 const a = s.adjustment;
 type Row = typeof a.$inferSelect;
@@ -20,7 +20,7 @@ function entry(row: Row): AdjustmentEntry {
   const fact = { productId: row.projectId, programId: row.programId, customerExternalId: row.customerExternalId,
     sourceNamespaceId: row.sourceNamespaceId, resourceType: row.resourceType, orderId: row.orderId,
     externalOperationId: row.externalOperationId, kind: row.kind, amountMinor: row.amountMinor,
-    occurredAt: row.occurredAt.toISOString(), currency: partnerCurrencySchema.parse(row.currency), evidenceId: row.evidenceId,
+    occurredAt: row.occurredAt.toISOString(), currency: row.currency, evidenceId: row.evidenceId,
     ...(row.reversesExternalOperationId !== null ? { reversesExternalOperationId: row.reversesExternalOperationId } : {}) };
   return row.state === "applied" ? { ...fact, state: row.state, applicationSequence: row.applicationSequence! }
     : { ...fact, state: row.state };
@@ -62,18 +62,24 @@ async function basis(tx: Transaction, target: Target, programId?: string) {
   const rule = s.adjustmentAdmission;
   const [admission] = await tx.select({ policy: rule.policy }).from(rule)
     .where(and(eq(rule.projectId, projectId), eq(rule.programId, purchase.programId), eq(rule.version, root.version)));
-  const c = s.commissionNet;
-  const scope = and(eq(c.projectId, projectId), eq(c.eventId, purchase.eventId), eq(c.type, "cash"));
-  const owners = await tx.selectDistinct({ participantId: c.participantId }).from(c).where(scope);
-  await lockWallets(tx, owners.map(row => ({ projectId, participantId: row.participantId, currency: currency.data })));
-  const lines = await tx.select().from(c).where(scope);
+  // Project and currency are fixed. Lock distinct beneficiaries in R4 byte
+  // order from the original awards, then read decisions in a fresh statement.
+  const c = p.commission;
+  const participant = sql<string>`${c.participantId} COLLATE "C"`;
+  const owners = await tx.selectDistinct({ participantId: participant }).from(c)
+    .where(and(eq(c.projectId, projectId), eq(c.eventId, purchase.eventId), eq(c.type, "cash"))).orderBy(participant);
+  for (const { participantId } of owners) await lockWallet(tx, { projectId, participantId, currency: currency.data });
+  const net = s.commissionNet;
+  const lines = await tx.select({ id: net.id, participantId: net.participantId, currency: net.currency,
+    originalMinor: net.originalMinor, status: net.status }).from(net)
+    .where(and(eq(net.projectId, projectId), eq(net.eventId, purchase.eventId), eq(net.type, "cash")));
   const commissions: AdjustmentPurchase["commissions"][number][] = [];
   for (const line of lines) {
     if (line.currency !== currency.data || line.originalMinor === null || line.originalMinor < 0n ||
       (line.status !== "pending_disbursal" && line.status !== "approved" && line.status !== "rejected" && line.status !== "disbursed"))
       return { reason: "invalid_commission" } as const;
-    commissions.push({ id: line.id, currency: currency.data, participantId: line.participantId, type: "cash",
-      status: line.status, disbursedAt: line.disbursedAt, originalMinor: line.originalMinor });
+    commissions.push({ id: line.id, currency: currency.data, participantId: line.participantId,
+      type: "cash", originalMinor: line.originalMinor });
   }
   const original: AdjustmentPurchase = { ...target, programId: purchase.programId, customerExternalId: root.externalId,
     currency: currency.data, paidMinor: purchase.paidMinor, policy: admission?.policy ?? null, commissions };
@@ -88,9 +94,9 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
     eq(a.resourceType, resourceType), eq(a.orderId, orderId));
   if (!incoming && !(await tx.select({ id: a.id }).from(a).where(and(resource, eq(a.state, "pending"))).limit(1)).length) return;
   const rows = await tx.select().from(a).where(resource).orderBy(asc(a.applicationSequence), asc(a.receiptSequence));
-  // A parked fact may have gone to review because a different program
-  // eventually proved ownership. Its issuer can still retry that exact fact,
-  // but must not be able to submit another one against the foreign sale.
+  // A different program may bind the invoice while a parked fact is pending.
+  // Check ownership on new submissions; retries must match the saved fact
+  // both before settlement and after it goes to review.
   const saved = incoming && rows.find(row => row.externalOperationId === incoming.externalOperationId);
   if (incoming && saved && saved.state !== "pending") {
     if (adjustmentCandidate(incoming, null, [entry(saved)]).state === "conflict")
@@ -98,9 +104,15 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
     return { adjustmentId: saved.id, orderId, externalOperationId: saved.externalOperationId, state: saved.state, duplicate: true };
   }
   const journal = rows.map(entry);
-  const pending = rows.filter(row => row.state === "pending");
-  const ids = new Set(pending.flatMap(r => r.reversesExternalOperationId ? [r.reversesExternalOperationId] : []));
-  if (incoming) {
+  const queue: AdjustmentFact[] = [];
+  const ids = new Set<string>();
+  for (const fact of journal) {
+    if (fact.state !== "pending") continue;
+    queue.push(incoming && fact.externalOperationId === incoming.externalOperationId ? incoming : fact);
+    if (fact.reversesExternalOperationId) ids.add(fact.reversesExternalOperationId);
+  }
+  if (incoming && !saved) {
+    queue.push(incoming);
     ids.add(incoming.externalOperationId);
     if (incoming.reversesExternalOperationId) ids.add(incoming.reversesExternalOperationId);
   }
@@ -109,7 +121,7 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
       inArray(a.externalOperationId, [...ids]), or(sql`${a.resourceType}<>${resourceType}`, sql`${a.orderId}<>${orderId}`)));
     journal.push(...other.map(entry));
   }
-  const original = await basis(tx, target, incoming?.programId);
+  const original = await basis(tx, target, saved ? undefined : incoming?.programId);
   const purchase = original?.original ?? null;
   let response: AdjustmentAck | undefined;
   const submit = async (fact: AdjustmentFact) => {
@@ -136,16 +148,13 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
     } else if (state !== "pending") {
       await tx.update(a).set(decision).where(and(eq(a.projectId, projectId), eq(a.id, id), eq(a.state, "pending")));
     }
-    if (posting?.deltas.length) await tx.insert(s.commissionDelta).values(posting.deltas.map(({ eligibleDeltaMinor: _, ...d }) =>
-      ({ projectId, adjustmentId: id, ...d })));
+    if (posting?.deltas.length) await tx.insert(s.commissionDelta).values(
+      posting.deltas.map(delta => ({ projectId, adjustmentId: id, ...delta })));
     if (prior) journal.splice(journal.findIndex(row => row.externalOperationId === key), 1);
     journal.push(posting ? { ...fact, state: "applied", applicationSequence: posting.applicationSequence }
       : { ...fact, state: state === "pending" ? "pending" : "review" });
     return ack(state);
   };
-  const queue: AdjustmentFact[] = pending.map(row =>
-    incoming && row.externalOperationId === incoming.externalOperationId ? incoming : entry(row));
-  if (incoming && !queue.includes(incoming)) queue.push(incoming);
   for (const fact of postingOrder(queue)) {
     const ack = await submit(fact);
     if (fact === incoming) response = ack;
@@ -154,9 +163,9 @@ export async function finishAdjustments(tx: Transaction, target: Target, incomin
 }
 
 export function adjustPartnerPurchase(key: PartnerKey, raw: unknown): Effect.Effect<AdjustmentAck, ReferralError, Database> {
-  const { grant, id, issuedBy } = key;
-  const { projectId, workspaceId, environment } = grant;
-  return transaction({ id, kind: "api_key", projectIds: [projectId], environment, workspaceId }, projectId, async tx => {
+  const { grant, issuedBy } = key;
+  const { projectId } = grant;
+  return transaction(partnerPrincipal(key), projectId, async tx => {
     if (grant.actions.length !== 1 || grant.actions[0] !== "adjust" || !grant.programId || !await partnerKeyMember(tx, issuedBy, grant))
       fail("forbidden", "Dedicated adjustment grant required.");
     const input = parse(adjustmentRequestSchema, raw);

@@ -1,29 +1,5 @@
-import type { DBType } from "@refref/coredb";
-
-type Transaction = Parameters<Parameters<DBType["transaction"]>[0]>[0];
-
-/**
- * An error, or one of its causes, has one of the PostgreSQL `codes`, and
- * names the constraint `constraint` when it is given.
- */
-export function hasPostgresCode(
-  error: unknown,
-  codes: readonly string[],
-  constraint?: string,
-) {
-  let cause = error;
-  while (cause instanceof Error) {
-    if (
-      "code" in cause &&
-      codes.includes(String(cause.code)) &&
-      (constraint === undefined ||
-        ("constraint_name" in cause && cause.constraint_name === constraint))
-    )
-      return true;
-    cause = cause.cause;
-  }
-  return false;
-}
+import { hasPostgresCode, type DBType } from "@refref/coredb";
+import type { Transaction } from "./service.js";
 
 /** PostgreSQL ended the transaction to break a deadlock or a serialization conflict. */
 export const isRetryable = (error: unknown) =>
