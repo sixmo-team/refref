@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { transferSource } from './transfer-test-source.mjs';
-
-const { compareRehearsals, computeSourceDigest, reconcileReceipts, sourceHasher } =
-  await transferSource(() => import('../packages/referral/src/transfer/verify.ts'));
+import {
+  compareRehearsals, computeSourceDigest,
+  reconcileReceipts, sourceHasher,
+} from '../packages/referral/src/transfer/verify.ts';
 
 const snapshot = 'a'.repeat(64);
 const table = 'public.reward';

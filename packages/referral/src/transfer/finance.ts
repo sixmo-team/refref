@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { settlementSchema } from '@refref/coredb';
 import type { Transaction } from '../service.js';
 import type { Counts, IdentityBatch } from './identities.js';
-import { utcInstant } from './identity-mapping.js';
+import { utcInstant } from './identity-mapping.ts';
 import type { SourceRecord, Tx } from './preflight.js';
 
 export const financeTables = ['public.reward', 'public.payout'] as const;

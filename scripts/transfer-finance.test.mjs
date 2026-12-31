@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { transferSource } from './transfer-test-source.mjs';
-
-const { financeRows, parseFinanceMapping } = await transferSource(() => import('../packages/referral/src/transfer/finance.ts'));
+import {
+  financeRows, parseFinanceMapping,
+} from '../packages/referral/src/transfer/finance.ts';
 
 const at = '2025-01-02T03:04:05.001234Z';
 const later = '2025-01-02T03:04:05.008Z';

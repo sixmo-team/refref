@@ -4,9 +4,9 @@ import type { Transaction } from '../service.js';
 import type { Evidence, Inventory, SourcePages, SourceRecord, Sql, Tx } from './preflight.js';
 import type { VerifiedMapping } from './identities.js';
 import type { ClassicCredit, HistoryMapping } from './history.js';
-import { auditMoney, financeRows, financeTables, type FinanceMapping } from './finance.js';
-import { identityRows, identityTables, keyLifetime, requireOrderDomains, utcInstant } from './identity-mapping.js';
-import { historyRows, historyTables } from './history-mapping.js';
+import { auditMoney, financeRows, financeTables, type FinanceMapping } from './finance.ts';
+import { identityRows, identityTables, keyLifetime, requireOrderDomains, utcInstant } from './identity-mapping.ts';
+import { historyRows, historyTables } from './history-mapping.ts';
 
 const sourceTables = [...identityTables, ...historyTables, ...financeTables];
 

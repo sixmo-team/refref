@@ -1,4 +1,4 @@
-import { widgetAudience } from '../project-audience.js';
+import { widgetAudience } from '../project-audience.ts';
 import type { SourceRecord } from './preflight.js';
 import type { VerifiedMapping } from './identities.js';
 import type { HistoryMapping } from './history.js';

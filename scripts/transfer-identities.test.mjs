@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { transferSource } from './transfer-test-source.mjs';
-const { identityRows, accountLinks, userAccess, memberAccess, participantBinding, keyLifetime, requireOrderDomains } =
-  await transferSource(() => import('../packages/referral/src/transfer/identity-mapping.ts'));
+import {
+  identityRows, accountLinks, userAccess, memberAccess, participantBinding, keyLifetime, requireOrderDomains,
+} from '../packages/referral/src/transfer/identity-mapping.ts';
 
 const at = '2025-01-01T00:00:00.123456Z';
 const party = {
