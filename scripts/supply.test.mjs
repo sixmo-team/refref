@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { checkAdmission } from './supply.mjs';
-
+const { packageManager } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const now = Date.parse('2026-12-26T00:00:00.000Z');
 const expiresAt = '2026-12-27T00:00:00.000Z';
 const coordinate = '@esbuild/linux-x64@0.28.2';
@@ -98,7 +98,7 @@ function fixture(t, options = {}) {
   const artifact = (name, bytes) => put(directory, name, bytes);
   input('infra/supply-policy.json', readFileSync(new URL('../infra/supply-policy.json', import.meta.url)));
   input('.node-version', '24.18.0\n');
-  input('package.json', JSON.stringify({ name: 'refref', packageManager: 'pnpm@11.20.0', devDependencies: { esbuild: '0.28.2' } }));
+  input('package.json', JSON.stringify({ name: 'refref', packageManager, devDependencies: { esbuild: '0.28.2' } }));
   input('apps/core/package.json', JSON.stringify({ name: '@refref/core', dependencies: { resend: '1.0.0', local: 'workspace:*' } }));
   input('packages/local/package.json', '{"name":"local"}');
   input('packages/local/src/index.ts', 'export const value = 1;');
@@ -183,7 +183,7 @@ snapshots:
     images[name] = pin;
   }
   host.imagePins = { ...images };
-  const versions = Object.fromEntries([...Object.keys(reviews), 'pnpm@11.20.0', 'undici@7.25.0'].map(id => [id, {}]));
+  const versions = Object.fromEntries([...Object.keys(reviews), packageManager, 'undici@7.25.0'].map(id => [id, {}]));
   versions[coordinate][finding] = 'moderate';
   function source(name, data = versions) {
     artifact(`sources/${name}.json`, JSON.stringify({ source: name, generatedAt: new Date(now).toISOString(), versions: data }));
@@ -192,7 +192,7 @@ snapshots:
   source('npm-bulk');
   const report = {
     schema: 2, images, issuedAt: new Date(now).toISOString(), expiresAt,
-    platform: host.platform, node: host.node, pnpm: '11.20.0', undici: host.undici,
+    platform: host.platform, node: host.node, pnpm: packageManager.slice('pnpm@'.length), undici: host.undici,
     inputs, artifacts, reviews, overrides: {},
     exceptions: { [`${coordinate}#${finding}`]: { decision: 'unreachable', owner: 'test-team', test: 'synthetic isolation case', expiresAt } },
   };
@@ -439,9 +439,9 @@ test('unsupported toolchains, native fallback, mutable stores and absent images 
     assert.ok(check().length, key);
     host[key] = original;
   }
-  report.pnpm = '11.20.1';
-  assert.ok(check().length);
   report.pnpm = '11.20.0';
+  assert.deepEqual(check(), ['unsupported toolchain']);
+  report.pnpm = packageManager.slice('pnpm@'.length);
   const native = report.reviews[coordinate].native;
   report.reviews[coordinate].native = null;
   assert.ok(check().length);
@@ -518,7 +518,7 @@ test('rejects alternate dependency sources in peer metadata and catalog aliases'
   assert.ok(check().length);
   input('pnpm-lock.yaml', lock.replace('      esbuild:\n        specifier: 0.28.2\n        version: 0.28.2',
     "      typescript:\n        specifier: 'catalog:'\n        version: esbuild@0.28.2"));
-  input('package.json', JSON.stringify({ name: 'refref', packageManager: 'pnpm@11.20.0', devDependencies: { typescript: 'catalog:' } }));
+  input('package.json', JSON.stringify({ name: 'refref', packageManager, devDependencies: { typescript: 'catalog:' } }));
   assert.ok(check().length);
 });
 

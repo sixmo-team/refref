@@ -447,7 +447,7 @@ async function standaloneDeploy(root, dir, db, credentials, cmd, signal) {
   for (const [service, port] of [["api", 3001], ["refer", 3002], ["core", 3004]]) {
     const target = join(dir, service);
     await cmd.run(pnpm, ["--filter", `@refref/${service}`, "deploy", "--offline", "--frozen-store", "--prod",
-      "--ignore-scripts", "--store-dir=/admission/store", target]);
+      "--ignore-scripts", "--store-dir=/admission/store", "--cache-dir=/admission/store/cache", target]);
     cleanDeployment(target, service);
     const job = cmd.start(node, ["dist/index.js"], {
       NODE_ENV: "production", DATABASE_URL: db.url("app"), REFERRAL_HOST_URL: "https://refer.refref.test:4310",

@@ -14,7 +14,8 @@ COPY --chown=1000:1000 . .
 USER 1000:1000
 RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     /opt/refref/bin/node /opt/refref/scripts/supply.mjs && \
-    /admission/tools/pnpm install --offline --frozen-store --frozen-lockfile --ignore-scripts --store-dir=/admission/store --pm-on-fail=error
+    /admission/tools/pnpm install --offline --frozen-store --frozen-lockfile --ignore-scripts \
+      --store-dir=/admission/store --cache-dir=/admission/store/cache --pm-on-fail=error
 
 FROM dependencies AS private-build
 ARG REFREF_SITE_ORIGIN
@@ -47,7 +48,8 @@ RUN --network=none --mount=type=bind,from=admission,target=/admission,ro \
     node scripts/gateway-config.mjs && \
     find apps/assets/public apps/auth/dist apps/webapp/dist -name '*.map' -delete && \
     for service in core api refer coredb; do \
-      pnpm --filter "@refref/$service" deploy --offline --frozen-store --prod --ignore-scripts --store-dir=/admission/store "/tmp/deployed/$service" || exit 1; \
+      pnpm --filter "@refref/$service" deploy --offline --frozen-store --prod --ignore-scripts \
+        --store-dir=/admission/store --cache-dir=/admission/store/cache "/tmp/deployed/$service" || exit 1; \
     done && node scripts/runtime-files.mjs
 
 FROM runtime AS backend
@@ -82,14 +84,15 @@ CMD ["-g", "daemon off;"]
 # Only disposable test and demo images contain the development workspace.
 FROM dependencies AS runner
 COPY --from=admission /tools/ /admission/tools/
-RUN --network=none pnpm turbo run build --filter=@refref/core... --filter=@refref/api... --filter=@refref/refer...
+RUN --network=none pnpm turbo run build --filter=@refref/core... --filter=@refref/api...
 
 FROM dependencies AS workspace
 ARG VITE_DOCS_ORIGIN
 ARG VITE_COMMUNITY_URL
 COPY --from=admission /tools/ /admission/tools/
 ENV VITE_REFREF_API_ENDPOINT=http://localhost:3001 VITE_ENABLE_PASSWORD_AUTH=true VITE_ENABLED_SOCIAL_AUTH="" VITE_DISABLE_SIGN_UP=false VITE_ENABLE_MAGIC_LINK_AUTH=false
-RUN --network=none pnpm turbo run build --filter='!@refref/assets' && \
+# Assets builds Widget and Attribution in release mode itself.
+RUN --network=none pnpm turbo run build --filter='{./apps/*}' --filter='!@refref/assets' && \
     pnpm -F @refref/assets build:release
 
 FROM nginx@sha256:${NGINX_SHA256} AS web

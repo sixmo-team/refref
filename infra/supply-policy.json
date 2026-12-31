@@ -2,7 +2,7 @@
   "schema": 2,
   "platform": "linux-x64-glibc",
   "nodeMajor": 24,
-  "pnpm": "11.20.0",
+  "pnpm": "11.29.1",
   "maxAgeHours": 24,
   "sources": ["npm-bulk", "osv"],
   "images": {
