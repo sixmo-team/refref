@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, watch } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, watch } from "node:fs";
 import { resolve } from "node:path";
 
 function authorizeTestEngine(installation, bytes, engine, marker) {
@@ -106,7 +106,15 @@ test("operatorCli: singleProcessAndBootstrap keeps one owner and the durable vol
         assert.equal(fingerprint(owner), first);
         assert.equal(cli("up").version, release.report);
       }
-    } finally { cli("down"); }
+      if (i === 1) {
+        chmodSync(`${local}/refref_migrator`, 0o000);
+        assert.throws(() => cli("up"), { status: 1 });
+        assert.equal(cli("status").version, release.report);
+      }
+    } finally {
+      try { assert.equal(cli("down").stopped, true); }
+      finally { if (i === 1) chmodSync(`${local}/refref_migrator`, 0o600); }
+    }
     assert.deepEqual(cli("status").services, []);
     assert.equal(first, fingerprint(owner));
     assert.equal(credentials, fingerprint(`${local}/credentials.txt`));

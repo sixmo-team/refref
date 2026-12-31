@@ -56,6 +56,8 @@ Run all database suites in `compose.test.yml` on a dedicated offline VM after ad
 docker compose --env-file /dev/null -p "$test_project" -f compose.test.yml run --rm runner pnpm -F @refref/coredb test:db
 ```
 
+Ordinary database tests do not need historical Git trees. For transfer suites (including a full referral database run without Git), provision the verified output of `node scripts/transfer-inputs.mjs <new-directory>` at `/run/refref-transfer/inputs` on the isolated engine host. Use `transfer` instead of `runner` in the command above, or `node scripts/dev.mjs run --transfer pnpm -F @refref/referral test:db` on the admitted worker. Only that profile mounts the migration inputs, read-only, and verifies them before running the command.
+
 The runner shares only the isolated test server's network namespace. It derives `TEST_DATABASE_URL` from the mounted test secret. The harness requires `refref_test` on `127.0.0.1:5432/refref_test`, PostgreSQL 16, the matching marker, a non-superuser test owner with `CREATEDB`, and both `fsync` and `full_page_writes` off. These settings are fixed at creation only on the tmpfs instance. Never change durability on an existing server to run tests.
 
 Each run creates randomly named empty databases or clones a locked template keyed by the ordered migration chains. `close()` checks the server, owner and original database OID before dropping its own clones. There is no age-based cleanup. Tear down only the disposable project you created; its tmpfs also removes abandoned clones and templates.

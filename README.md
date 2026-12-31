@@ -72,6 +72,8 @@ The API and core call the same services of [`packages/referral`](packages/referr
 
 Use the Node version from `.node-version` and the package manager pinned in `package.json`. For the private stack and demo, run the supply verifier **outside the checkout** against the exact export, signed `/admission` bundle, platform and offline store. A missing, stale or incomplete admission stops preparation. Do not use a network install, Corepack fallback or an unverified runtime.
 
+When preparing a new bundle on the independent review host, populate the store and registry metadata with the pinned pnpm using `--store-dir=<bundle>/store --cache-dir=<bundle>/store/cache`. Include the versioned metadata in the signed inventory, not a user home or a cached verification verdict. Both offline install and `deploy` need the metadata to check package release ages. Re-admit the toolchain and store together when the pnpm pin changes.
+
 Private and demo profiles have separate credentials and Compose projects. Run `node scripts/dev.mjs init` for private files under `../.local` (including `credentials.txt`); never expose this directory to a build or commit it. [PostgreSQL](packages/coredb/README.md) and [Core](apps/core/README.md) describe migrations, role separation and the mail file. Never use demo setup on a private installation.
 
 After admission, `node scripts/dev.mjs init-demo` creates `../.local/demo.env` (0600). Keep the original file with that disposable project. Supply `REFREF_POSTGRES_SHA256`, `REFREF_DEMO_SHA256`, `REFREF_DEMO_WEB_SHA256` for preloaded approved images and `REFREF_DEMO_MAIL_FILE` for an isolated receiver. Use a clean environment with no inherited Compose options or overriding credentials:
@@ -118,11 +120,11 @@ When signup is enabled, verify an account using the configured mail receiver. Do
 
 ### Private operator commands
 
-Use `node scripts/dev.mjs <command>` in the signed export on the private worker, never on a production engine. Use `pnpm dev:local <command>` only in a prepared working copy: pnpm can try to install dependencies before running the command, even for `status`. `init` creates the installation ID and the original credentials in `../.local`. Supply `tls.crt` and `tls.key` there as separate 0600 files, covering all approved hostnames. The worker UID is 1000, matching the private runtime. Use a private parent directory per installation.
+Use `node scripts/dev.mjs <command>` directly in the signed export on the private worker, never on a production engine. Do not invoke pnpm there: it can try to install dependencies even for `status`. `init` creates the installation ID and the original credentials in `../.local`. Supply `tls.crt` and `tls.key` there as separate 0600 files, covering all approved hostnames. The worker UID is 1000, matching the private runtime. Use a private parent directory per installation.
 
 - `build` writes a candidate OCI set under `../.local`. It does not publish, tag, approve or activate images. Supply the set for independent provenance, SBOM, advisory and content review; load only approved manifests on the dedicated engine.
 - `up` selects the complete reviewed set and starts the database, migrator, backend, assets and then the loopback gateway. A running set cannot be replaced in place. `bootstrap` creates or verifies the single initial owner; use the protected credentials file, never logs. `status` shows the report version and service states. `logs` returns at most 100 records of timestamps, severity, method and HTTP status, never raw messages.
-- `down` removes only this project's services, networks and transient secret mounts. It accepts the **original signed export** after its admission expires, for shutdown only. Keep the matching report, image selection and installation, data volume, owner record and original credentials. After interrupted startup use `down` before retrying. Do not repair a partial database by deleting its marker or credentials.
+- `down` removes only this project's services, networks and transient secret mounts. It accepts the **original signed export** after its admission expires, for shutdown only. `build`, `status`, `logs` and `down` need the installation ID, not the original passwords. Keep the matching report, image selection, data volume, owner record and original credentials; `up` and `bootstrap` require the credentials. After interrupted startup use `down` before retrying. Do not repair a partial database by deleting its marker or credentials.
 
 The VM owns the isolated filter/sensor lease, and `/run/refref-private/<installation>/` (root-owned, no untrusted writers). `buildkit.sock` + `builder.json` bind the lease, installation, report SHA-256, verifier, BuildKit and buildctl digests, storage and enforced resource limits. `engine.sock` + `images.json` bind the lease, same installation and report, the four output manifest digests, review decisions and optional service origins. Never copy a candidate manifest into this control directory as an approval. A missing verified worker, incomplete release or unobserved network policy blocks startup.
 
@@ -153,17 +155,7 @@ billing before the API, isolation and settlement checks pass.
 
 ## Local development with pnpm
 
-Work directly on `port/refref-core` in this repository. No second checkout, `/admission` mount, private runner or Docker daemon is required to edit or check sources. With Node 24 and the full local Git history of the fork and upstream, these checks need no package install or database:
-
-```bash
-node scripts/port-map.mjs --phase plan
-node docs/superpowers/tests/selfhost-contracts.mjs
-node --test scripts/transfer-{preflight,inputs,recovery,verify}.test.mjs
-```
-
-The first command checks the planned inventory, not release readiness. The second runs historical controls against the original B/F/U objects, not the current implementation. The transfer checks also read those pinned objects from Git; a Git-free runner uses its verified export instead.
-
-For workspace development use the pinned pnpm version and `pnpm install --ignore-scripts` in this directory. Review any lockfile changes. Do not reuse dependencies from the pre-port fork or run unreviewed install scripts. `pnpm dev` runs directly from the workspace; `pnpm dev:local` is the separate private-stack operator CLI. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
+Use Node 24, the pinned pnpm version and `pnpm install --ignore-scripts` in this directory. Review any lockfile changes. Editing and checking application sources does not require the original Git trees, an `/admission` mount or a Docker daemon. `pnpm dev` runs directly from the workspace. `pnpm dev:local help` lists the separate operator commands; it is not the development server. See the [database guide](packages/coredb/README.md) for role and migration requirements. Do not seed an existing database or use the test runner for local application data.
 
 For local application services, use a new durable PG16 cluster on loopback. Run `initdb` and `pg_ctl` unprivileged in a fresh private directory. Listen on `127.0.0.1` with SCRAM and fsync enabled. Use a new database owned by a non-superuser migrator and a separate application role with schema usage and DML, not schema ownership. Set `umask 077`. Do not reuse a database, run the demo setup or mount a Docker socket.
 
@@ -193,7 +185,7 @@ Use `pnpm test:run` for units and `pnpm -F @refref/api test:watch` while editing
 
 ### Local Cloud-denied regression
 
-With a populated offline pnpm store, run `node scripts/loopback.mjs` as a non-root
+With a populated pnpm store and metadata cache for the pinned version, run `node scripts/loopback.mjs` as a non-root
 user in a disposable Linux network namespace containing **only** `lo` (up),
 without any `.env`, provider credentials, DB URLs or a Docker socket.
 Set `REFREF_BROWSER` to Chromium and `REFREF_PG_BIN` to the PostgreSQL 16
@@ -213,7 +205,19 @@ keyboard at 375 px and switches projects in two tabs with a delayed response.
 Auth cookies use the `refref` prefix. When upgrading an instance that used
 the Better Auth default, sign in again; old cookie names are not accepted.
 
-### Local parity observations
+### Historical merge checks
+
+Only for work on the merge or data transfer, with the original Git history available:
+
+```bash
+node scripts/port-map.mjs --phase plan
+node docs/superpowers/tests/selfhost-contracts.mjs
+node --test scripts/transfer-{preflight,inputs,recovery,verify}.test.mjs
+```
+
+The inventory is not release evidence. The self-hosted controls exercise the original B/F/U objects, not the current implementation. For transfer tests without Git, use the [isolated transfer runner](packages/coredb/README.md#test-databases).
+
+#### Local parity observations
 
 `node scripts/local-parity.mjs check` verifies `test-bindings.tsv` against
 the parity register and the contents of every linked test file. Its first

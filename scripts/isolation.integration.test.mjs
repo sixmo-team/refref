@@ -7,7 +7,7 @@ import { fixture } from "./private-db-fixture.mjs";
 import { withIsolation } from "./isolation.mjs";
 
 test("offline Compose config: recipient network and CA never reach an ordinary installation", t => {
-  const { dir, env, run, docker } = fixture(t, true);
+  const { dir, env, run, docker } = fixture(t, "config");
   const base = ["compose", "--env-file", "/dev/null", "-p", `isolation-${randomUUID()}`, "--profile", "private",
     "-f", "compose.private.yml", "-f", "docker-compose.mail.yml"];
   const testOnly = [...base, "-f", "compose.isolation.yml"];

@@ -9,9 +9,9 @@ const guard = fileURLToPath(new URL("../infra/postgres-guard.sh", import.meta.ur
 
 for (const mode of ["slow init", "measurement error", "normal stop"]) {
   test(`PostgreSQL disk guard: ${mode}`, (t) => {
-    const { run, dir, env, cleanup, compose } = fixture(t);
+    const { run, dir, env, cleanup } = fixture(t, "postgres");
     const slow = mode === "slow init";
-    const neighbor = slow && compose("test").start();
+    const neighbor = slow && fixture(t, "test").compose().start();
     const sql = join(dir, "slow.sql");
     writeFileSync(sql, "SELECT pg_sleep(60);\n", { mode: 0o644 });
     const id = run([

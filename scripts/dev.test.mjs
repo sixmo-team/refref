@@ -72,7 +72,7 @@ test("localSourceLoop: a conflict preserves the listener and releases only our r
   assert.equal(service.address().port, first);
 });
 
-const names = ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_test_admin", "refref_test"];
+const names = ["refref_admin", "refref_migrator", "refref_app", "refref_auth"];
 
 function directory(t) {
   const dir = mkdtempSync(join(tmpdir(), "refref-operator-"));
@@ -305,7 +305,18 @@ test("operatorCli: usage is available without a worker, a prepared workspace or 
   const commands = usage();
   assert.equal(usage("help"), commands);
   assert.match(commands, /audit \[--prod\]/);
-  assert.match(commands, /run <command\.\.\.>/);
+  assert.match(commands, /run \[--transfer\] <command\.\.\.>/);
   assert.match(commands, /bootstrap/);
   assert.doesNotMatch(commands, /--update/);
+});
+
+test("private init neither provisions nor overwrites disposable database secrets", t => {
+  const dir = directory(t);
+  initEnvironment(dir);
+  assert.deepEqual(readdirSync(dir).sort(), [...names, "installation", "credentials.txt"].sort());
+  const old = join(dir, "refref_test_admin");
+  writeFileSync(old, "not a private role", { mode: 0o600 });
+  initEnvironment(dir);
+  assert.equal(readFileSync(old, "utf8"), "not a private role");
+  assert.equal(existsSync(join(dir, "refref_test")), false);
 });

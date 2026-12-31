@@ -23,12 +23,7 @@ test("demoTargetGuard: unapproved API target receives no request or key", async 
 // Only the dedicated test engine. No host ports, project names, credentials or
 // data volumes from a regular demo. Cleanup targets this invocation alone.
 test("demoTargetGuard: direct service selection, foreign database, email and key do not overwrite the seed", { timeout: 480_000 }, t => {
-  const { dir, env, run, docker, cleanup } = fixture(t);
-  for (const name of ["DEMO", "DEMO_WEB"]) {
-    const key = `REFREF_${name}_SHA256`;
-    assert.match(process.env[key] ?? "", /^[a-f0-9]{64}$/);
-    env[key] = process.env[key];
-  }
+  const { dir, env, run, docker, cleanup } = fixture(t, "demo");
   env.REFREF_DEMO_ID = randomUUID();
   for (const name of ["ADMIN", "DB", "MIGRATOR", "PASSWORD", "AUTH_SECRET", "API_KEY", "CLIENT_SECRET"]) env[`REFREF_DEMO_${name}`] = secret();
   env.REFREF_DEMO_MAIL_FILE = `${dir}/unused-mail.json`;

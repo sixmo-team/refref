@@ -1,4 +1,4 @@
-import { privateDirectory, secret, trusted } from "./dev.mjs";
+import { installationId, privateCredentials, privateDirectory, secret, trusted } from "./dev.mjs";
 import { hash, X509Certificate, createPrivateKey, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -33,17 +33,14 @@ function stage(path, bytes, mode) {
   chmodSync(path, mode);
 }
 
-export function stageSecrets(dir) {
+export function stageSecrets(dir, credentials) {
   const database = privateDirectory(join(dir, "mounts"));
   const runtime = privateDirectory(join(database, "runtime"));
   privateDirectory(join(dir, "owner"));
-  for (const role of ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_owner"]) {
-    const bytes = original(join(dir, role === "refref_owner" ? "credentials.txt" : role));
-    requirePrivate((role === "refref_owner" ? /^EMAIL=dev-[a-f0-9-]{36}@refref\.invalid\nPASSWORD=[a-f0-9]{64}\n$/
-      : /^[a-f0-9]{64}\n$/).test(bytes));
-    if (role !== "refref_auth" && role !== "refref_owner") stage(join(database, role), bytes, 0o444);
-    if (role !== "refref_admin" && role !== "refref_migrator") stage(join(runtime, role), bytes, 0o400);
-  }
+  for (const role of ["refref_admin", "refref_migrator", "refref_app"])
+    stage(join(database, role), credentials[role], 0o444);
+  for (const role of ["refref_app", "refref_auth", "refref_owner"])
+    stage(join(runtime, role), credentials[role], 0o400);
   return { database, runtime };
 }
 
@@ -238,7 +235,6 @@ async function build(dir, worker, report, installation, invoke, fence) {
     trusted(join(worker, "buildkit.sock"), "isSocket");
     for (const target of targets) {
       const limits = approved(join(worker, "builder.json"));
-      requirePrivate(limits.installation === installation && limits.report === summary.report);
       requirePrivate(hash("sha256", readFileSync(client)) === limits.client);
       const args = buildOptions(limits, installation, report, target, destination);
       await fence(limits);
@@ -262,8 +258,7 @@ async function build(dir, worker, report, installation, invoke, fence) {
 export async function privateCommand(command, dir, invoke) {
   requirePrivate(process.geteuid() === 1000 && realpathSync(dir) === dir);
   privateDirectory(dir);
-  const installation = original(join(dir, "installation")).trimEnd();
-  requirePrivate(id.test(installation));
+  const installation = installationId(dir);
   trusted(base, "isDirectory");
   const worker = trusted(join(base, installation), "isDirectory");
   const lock = join(dir, "operator.lock");
@@ -327,6 +322,7 @@ export async function privateCommand(command, dir, invoke) {
     await fence(Boolean(previous));
     // Never stage over an interrupted first start. Take that project down explicitly.
     if (!previous) requirePrivate(command === "up" && ps().length === 0);
+    const credentials = privateCredentials(dir);
     const version = activeVersion(stageMail(dir, installation, mailDestination, Boolean(previous)));
     const healthy = rows => ["database", "backend", "assets", "gateway"].every(service =>
       rows.some(row => row.service === service && row.state === "running" && row.health === "healthy"));
@@ -352,7 +348,7 @@ export async function privateCommand(command, dir, invoke) {
       requirePrivate(Array.isArray(names) && names.includes(ref.replace(":16-alpine@", "@")));
     }
     if (release.diagnostics) privateDirectory(join(dir, "diagnostics"));
-    stageSecrets(dir);
+    stageSecrets(dir, credentials);
     stageTLS(dir, Object.values(profile(release.origins)));
     if (release.source) {
       const archive = trusted(join(worker, "source.tar"));

@@ -1,5 +1,4 @@
 import { hash, randomBytes, randomUUID } from "node:crypto";
-import { openTestRunner } from "./private-db-fixture.mjs";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, writeFileSync,
@@ -10,12 +9,11 @@ import { once } from "node:events";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
-export { classicOrigins } from "../apps/core/scripts/public-profile.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 export const operatorState = source => resolve(source, "..", ".local");
 const local = operatorState(root);
-const passwords = ["refref_admin", "refref_migrator", "refref_app", "refref_auth", "refref_test_admin", "refref_test"];
+const passwords = ["refref_admin", "refref_migrator", "refref_app", "refref_auth"];
 
 export function secret(file, pattern, maxBytes = 512) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -74,11 +72,20 @@ export function initEnvironment(directory = local) {
     for (const role of passwords) create(role, randomBytes(32).toString("hex"));
     create("credentials.txt", `EMAIL=dev-${randomUUID()}@refref.invalid\nPASSWORD=${randomBytes(32).toString("hex")}`);
   }
-  secret(path("installation"), /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n$/);
-  const distinct = new Set(passwords.map(role => secret(path(role), /^[0-9a-f]{64}\n$/)));
-  const credential = secret(path("credentials.txt"), /^EMAIL=dev-[0-9a-f-]{36}@refref\.invalid\nPASSWORD=[0-9a-f]{64}\n$/);
-  distinct.add(credential.split("PASSWORD=")[1]);
-  if (distinct.size !== passwords.length + 1) throw new Error("Shared credentials are not allowed");
+  installationId(directory);
+  privateCredentials(directory);
+}
+
+export function installationId(directory) {
+  return secret(join(directory, "installation"), /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n$/).trimEnd();
+}
+
+export function privateCredentials(directory) {
+  const roles = Object.fromEntries(passwords.map(role => [role, secret(join(directory, role), /^[0-9a-f]{64}\n$/)]));
+  const owner = secret(join(directory, "credentials.txt"), /^EMAIL=dev-[0-9a-f-]{36}@refref\.invalid\nPASSWORD=[0-9a-f]{64}\n$/);
+  if (new Set([...Object.values(roles), owner.split("PASSWORD=")[1]]).size !== passwords.length + 1)
+    throw new Error("Shared credentials are not allowed");
+  return { ...roles, refref_owner: owner };
 }
 
 export function checkBudget(command, freeBytes, available, maximum, current) {
@@ -195,7 +202,7 @@ export async function prepareWorkspace(target, signal) {
   const home = mkdtempSync("/tmp/refref-prepare-");
   try {
     await runCommand("/admission/tools/pnpm", ["install", "--frozen-lockfile", "--offline", "--frozen-store",
-      "--ignore-scripts", "--store-dir=/admission/store", "--pm-on-fail=error"],
+      "--ignore-scripts", "--store-dir=/admission/store", "--cache-dir=/admission/store/cache", "--pm-on-fail=error"],
       signal, cleanEnv(home), target);
   } catch (error) {
     rmSync(target, { recursive: true, force: true });
@@ -231,7 +238,7 @@ export function approvedRunner(reportBytes, images) {
   return { REFREF_POSTGRES_SHA256: approved.images.postgres, REFREF_RUNNER_SHA256: images.runner };
 }
 
-async function runTests(command, args, signal) {
+async function runTests(service, args, signal) {
   const socket = process.env.REFREF_DB_TEST_SOCKET;
   if (process.env.REFREF_DB_TEST_VM !== "isolated" || !/^\/run\/refref-test\/[a-z0-9-]+\.sock$/.test(socket ?? ""))
     throw new Error("Dedicated test engine required");
@@ -240,19 +247,19 @@ async function runTests(command, args, signal) {
   trusted(socket, "isSocket");
   trusted(pins);
   const images = approvedRunner(readFileSync("/admission/report.json"), JSON.parse(readFileSync(pins, "utf8")));
+  const { openTestRunner } = await import("./private-db-fixture.mjs");
   const scope = openTestRunner(socket, images);
   try {
-    const project = scope.compose("test");
+    const project = scope.compose();
     await runCommand("/usr/bin/docker", project.startArgs, signal, scope.env);
-    const test = command === "run" ? args : ["pnpm", "-F", "@refref/coredb", "test:db", "test/schema.integration.test.ts"];
-    await runCommand("/usr/bin/docker", project.once("runner", ...test), signal, scope.env);
+    await runCommand("/usr/bin/docker", project.once(service, ...args), signal, scope.env);
   } finally {
     scope.close();
   }
 }
 async function main([command = "help", ...args]) {
   if (command === "help" && !args.length) {
-    console.log("Commands: init | init-demo | check-ports | prepare | audit [--prod] | testdb | run <command...> | build | up | bootstrap | down | status | logs");
+    console.log("Commands: init | init-demo | check-ports | prepare | audit [--prod] | testdb | run [--transfer] <command...> | build | up | bootstrap | down | status | logs");
     return;
   }
   if (command === "init-demo" && args.length === 0) {
@@ -263,8 +270,9 @@ async function main([command = "help", ...args]) {
   if (command === "check-ports" && !args.length) {
     try { await checkPorts(); }
     catch (error) {
-      if (error.code === "EADDRINUSE") console.error(`Local port ${error.port} is in use. No services started.`);
-      throw error;
+      if (error.code !== "EADDRINUSE") throw error;
+      console.error(`Local port ${error.port} is in use. No services started.`);
+      process.exitCode = 1;
     }
     return;
   }
@@ -273,6 +281,8 @@ async function main([command = "help", ...args]) {
     console.log("Private configuration ready; credentials in ../.local/credentials.txt");
     return;
   }
+  const transfer = command === "run" && args[0] === "--transfer";
+  if (transfer) args.shift();
   const prod = command === "audit" && args.length === 1 && args[0] === "--prod";
   const operator = ["build", "up", "bootstrap", "status", "logs", "down"].includes(command);
   if (command === "run" ? !args[0] || args[0].startsWith("-")
@@ -292,8 +302,6 @@ async function main([command = "help", ...args]) {
     if (command === "audit") return;
     isolatedWorker();
     if (operator) {
-      if (!existsSync(join(local, "installation"))) throw new Error("Initialize this installation first");
-      initEnvironment();
       if (command === "build" || command === "up") headroom(command);
       const { privateCommand } = await import("./private-stack.mjs");
       const result = await privateCommand(command, local, (binary, argv, options) => {
@@ -304,7 +312,8 @@ async function main([command = "help", ...args]) {
       return;
     }
     headroom(command, "/tmp");
-    await runTests(command, args, controller.signal);
+    const test = command === "run" ? args : ["pnpm", "-F", "@refref/coredb", "test:db", "test/schema.integration.test.ts"];
+    await runTests(transfer ? "transfer" : "runner", test, controller.signal);
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);

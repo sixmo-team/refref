@@ -5,11 +5,11 @@ import { test } from "node:test";
 import { fixture } from "./private-db-fixture.mjs";
 
 test("offline Compose config: pinned images, no published database or inherited DSN", (t) => {
-  const { compose, env, run } = fixture(t, true);
+  const { compose, env, run } = fixture(t, "config");
   const privateDB = JSON.parse(run(["compose", "--env-file", "/dev/null", "-p", "rr-boundary",
     "--profile", "private", "-f", "compose.private.yml", "config", "--format", "json"])).services;
-  const isolated = compose("test").config().services;
-  for (const service of [privateDB.database, isolated.database, privateDB.migrate, isolated.runner]) {
+  const { database, runner, transfer } = compose("test").config().services;
+  for (const service of [privateDB.database, database, privateDB.migrate, runner, transfer]) {
     assert.match(service.image, /@sha256:[a-f0-9]{64}$/);
     assert.equal(service.pull_policy, "never");
     assert.equal(service.ports, undefined);
@@ -17,19 +17,19 @@ test("offline Compose config: pinned images, no published database or inherited 
     assert.equal(service.environment?.DATABASE_URL, undefined);
     assert.equal(service.environment?.POSTGRES_PASSWORD, undefined);
   }
-  assert.equal(isolated.database.network_mode, "none");
-  assert.equal(isolated.runner.network_mode, "service:database");
-  const input = isolated.runner.volumes.find(volume => volume.target === "/inputs");
+  assert.equal(database.network_mode, "none");
+  for (const job of [runner, transfer]) assert.equal(job.network_mode, "service:database");
+  const input = transfer.volumes.find(volume => volume.target === "/inputs");
   assert.equal(input.source, "/run/refref-transfer/inputs");
   assert.equal(input.type, "bind");
   assert.equal(input.read_only, true);
   assert.notEqual(input.bind?.create_host_path, true);
-  for (const service of Object.values(privateDB))
+  for (const service of [...Object.values(privateDB), database, runner])
     assert.ok(!service.volumes?.some(volume => volume.target === "/inputs"));
   assert.equal(privateDB.migrate.depends_on.database.condition, "service_healthy");
   assert.equal(privateDB.backend.depends_on.migrate.condition, "service_completed_successfully");
   assert.equal(privateDB.gateway.depends_on.backend.condition, "service_healthy");
-  assert.equal(isolated.runner.depends_on.database.condition, "service_healthy");
+  for (const job of [runner, transfer]) assert.equal(job.depends_on.database.condition, "service_healthy");
   assert.deepEqual(privateDB.migrate.secrets.map((s) => s.source), ["refref_migrator"]);
   delete env.REFREF_POSTGRES_SHA256;
   assert.throws(() => compose("test").config(), /REFREF_POSTGRES_SHA256/);
@@ -43,8 +43,8 @@ function psql(client, id, role, database, query) {
 const settings = "SHOW fsync; SHOW full_page_writes;";
 
 test("privateDbBoundary: reject foreign lineage, serialize first migration, replay, enforce DML and reject drift", async (t) => {
-  const { compose, docker, run, asyncRun } = fixture(t);
-  const project = compose("private");
+  const { compose, docker, run, asyncRun } = fixture(t, "private");
+  const project = compose();
   const id = project.start();
   const admin = (query) => psql(run, id, "refref_admin", "refref", query);
   const app = (query) => psql(run, id, "refref_app", "refref", query);
@@ -110,8 +110,8 @@ test("privateDbBoundary: reject foreign lineage, serialize first migration, repl
 });
 
 test("runnerBoundary: reject redirected and stale targets; never sweep active, stale-prefix or replaced databases", (t) => {
-  const { compose, run, docker } = fixture(t);
-  const project = compose("test");
+  const { compose, run, docker } = fixture(t, "test");
+  const project = compose();
   const id = project.start();
   const admin = (query) => psql(run, id, "refref_test_admin", "refref_test", query);
   const runner = (...args) => project.once("runner", ...args);

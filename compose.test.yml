@@ -47,7 +47,7 @@ services:
       timeout: 3s
       retries: 45
 
-  runner:
+  runner: &runner
     <<: *restricted
     image: local/refref-runner@sha256:${REFREF_RUNNER_SHA256:?admitted runner image digest required}
     user: "1000:1000"
@@ -61,12 +61,6 @@ services:
     depends_on:
       database: { condition: service_healthy }
     secrets: [refref_test]
-    volumes:
-      - type: bind
-        source: /run/refref-transfer/inputs
-        target: /inputs
-        read_only: true
-        bind: { create_host_path: false }
     environment:
       REFREF_TEST_MARKER: ${REFREF_TEST_MARKER:?fresh test UUID required}
       HOME: /tmp
@@ -77,7 +71,9 @@ services:
       - /bin/sh
       - -ec
       - |
-        /admission/tools/node /repo/scripts/transfer-inputs.mjs --verify
+        if [ -e /inputs ]; then
+          /admission/tools/node /repo/scripts/transfer-inputs.mjs --verify
+        fi
         password=$$(cat /run/secrets/refref_test)
         export TEST_DATABASE_URL="postgres://refref_test:$${password}@127.0.0.1:5432/refref_test"
         exec "$$@"
@@ -96,6 +92,16 @@ services:
       - /repo/packages/coredb/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
       - /repo/packages/referral/node_modules/.vite:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
       - /repo/packages/referral/node_modules/.vite-temp:rw,nosuid,nodev,noexec,size=16m,uid=1000,gid=1000,mode=0700
+
+  transfer:
+    <<: *runner
+    profiles: [transfer]
+    volumes:
+      - type: bind
+        source: /run/refref-transfer/inputs
+        target: /inputs
+        read_only: true
+        bind: { create_host_path: false }
 
 secrets:
   refref_test_admin:

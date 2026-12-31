@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { initEnvironment } from "./dev.mjs";
+import { initEnvironment, privateCredentials } from "./dev.mjs";
 import { buildOptions, verifiedSet, composeOptions, checkBillingDeployment, safeLog, statusRows, stageMail, stageSecrets } from "./private-stack.mjs";
 
 const digest = () => randomBytes(32).toString("hex");
@@ -229,7 +229,7 @@ test("operatorCli: no raw request, env, host or secret ever reaches status or lo
 test("operatorCli: isolated private files are readable only by the consuming identity or its mount", t => {
   const dir = temporary(t);
   initEnvironment(dir);
-  const { runtime, database } = stageSecrets(dir);
+  const { runtime, database } = stageSecrets(dir, privateCredentials(dir));
   assert.equal(statSync(runtime).mode & 0o777, 0o700);
   for (const [path, name, mode] of [[runtime, "refref_app", 0o400], [runtime, "refref_auth", 0o400],
     [runtime, "refref_owner", 0o400], [database, "refref_migrator", 0o444], [database, "refref_admin", 0o444]]) {
@@ -240,12 +240,12 @@ test("operatorCli: isolated private files are readable only by the consuming ide
   }
   rmSync(join(runtime, "refref_owner"));
   symlinkSync(join(dir, "credentials.txt"), join(runtime, "refref_owner"));
-  assert.throws(() => stageSecrets(dir));
+  assert.throws(() => stageSecrets(dir, privateCredentials(dir)));
   assert.equal(statSync(join(dir,"credentials.txt")).mode & 0o777, 0o600);
   const other = temporary(t);
   initEnvironment(other);
   writeFileSync(join(other, "refref_migrator"), "bad");
-  assert.throws(() => stageSecrets(other));
+  assert.throws(() => stageSecrets(other, privateCredentials(other)));
 });
 
 test("operatorCli: only an isolated bounded builder may write a candidate, never the active selection", () => {
@@ -289,4 +289,13 @@ test("operatorCli: only an isolated bounded builder may write a candidate, never
     { parallelism: 0 }, { freeBytes: builder.freeBytes - 1 }, { logFiles: 0 }, { exclusive: false }])
     assert.throws(() => buildOptions({ ...builder, ...change }, installation, report, "gateway", "/tmp/operator"));
   assert.throws(() => buildOptions(builder, installation, report, "workspace", "/tmp/operator"));
+});
+
+test("operatorCli: duplicate credentials fail before any private secret is mounted", t => {
+  const dir = temporary(t);
+  initEnvironment(dir);
+  const admin = readFileSync(join(dir, "refref_admin"));
+  writeFileSync(join(dir, "refref_app"), admin);
+  assert.throws(() => stageSecrets(dir, privateCredentials(dir)), /Shared credentials/);
+  assert.throws(() => statSync(join(dir, "mounts")), { code: "ENOENT" });
 });

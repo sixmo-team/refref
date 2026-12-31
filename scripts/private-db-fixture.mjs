@@ -7,28 +7,34 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const images = [
-  "REFREF_POSTGRES_SHA256", "REFREF_MIGRATE_SHA256", "REFREF_RUNNER_SHA256",
-  "REFREF_BACKEND_SHA256", "REFREF_GATEWAY_SHA256", "REFREF_ASSETS_SHA256",
-];
+const profiles = {
+  test: { images: ["RUNNER"], roles: ["refref_test_admin", "refref_test"] },
+  private: { images: ["MIGRATE", "BACKEND", "GATEWAY", "ASSETS"], roles: ["refref_admin", "refref_migrator", "refref_app"] },
+  demo: { images: ["DEMO", "DEMO_WEB"], roles: [] },
+  postgres: { images: [], roles: ["refref_admin"] },
+};
 
 // Only the explicitly provisioned offline VM socket is eligible. No default
 // Docker context, credentials, project .env, Compose flags or operator DSNs.
-export function fixture(t, configOnly = false) {
-  if (!configOnly) assert.equal(process.env.REFREF_DB_TEST_VM, "isolated");
-  const scope = openScope(configOnly, process.env.REFREF_DB_TEST_SOCKET, process.env, false);
+export function fixture(t, profile) {
+  if (profile !== "config") assert.equal(process.env.REFREF_DB_TEST_VM, "isolated");
+  const scope = openScope(profile, process.env.REFREF_DB_TEST_SOCKET, process.env);
   t.after(scope.close);
   return scope;
 }
 
 export function openTestRunner(socket, pins) {
-  return openScope(false, socket, pins, true);
+  return openScope("test", socket, pins);
 }
 
-function openScope(configOnly, socket, pins, testOnly) {
+function openScope(profile, socket, pins) {
+  const configOnly = profile === "config";
   if (!configOnly && !/^\/run\/refref-test\/[a-z0-9-]+\.sock$/.test(socket ?? ""))
     throw new Error("Dedicated test engine required");
-  const required = testOnly ? ["REFREF_POSTGRES_SHA256", "REFREF_RUNNER_SHA256"] : images;
+  const { images, roles } = configOnly
+    ? { images: [...profiles.private.images, ...profiles.test.images], roles: [] }
+    : profiles[profile];
+  const required = ["POSTGRES", ...images].map(name => `REFREF_${name}_SHA256`);
   if (!configOnly)
     for (const image of required) assert.match(pins[image] ?? "", /^[a-f0-9]{64}$/);
   const dir = mkdtempSync("/tmp/refref-pg-");
@@ -49,10 +55,8 @@ function openScope(configOnly, socket, pins, testOnly) {
   for (const image of required) env[image] = configOnly ? "a".repeat(64) : pins[image];
   // Compose's local file-backed secrets retain host mode, including inside
   // the mount namespace. Only the owner can traverse this transient directory.
-  const secrets = ["refref_test_admin", "refref_test"];
-  if (!testOnly) secrets.push("refref_admin", "refref_migrator", "refref_app");
   try {
-    for (const role of secrets) {
+    for (const role of roles) {
       const path = join(dir, role);
       writeFileSync(path, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
       chmodSync(path, 0o444); // umask 077; PG 70 and runner 1000 share only the mounted file.
@@ -68,10 +72,10 @@ function openScope(configOnly, socket, pins, testOnly) {
     assert.equal(result.status, 0, String(result.error ?? result.stderr));
     return result.stdout.trim();
   };
-  function compose(profile) {
-    if (profile !== "test" && (testOnly || profile !== "private")) throw new Error("Invalid database profile");
+  function compose(name = profile) {
+    if (!["test", "private"].includes(name) || (!configOnly && name !== profile)) throw new Error("Invalid database profile");
     const id = `rr-${randomUUID()}`;
-    const prefix = ["compose", "--env-file", "/dev/null", "-p", id, "-f", `compose.${profile}.yml`];
+    const prefix = ["compose", "--env-file", "/dev/null", "-p", id, "-f", `compose.${name}.yml`];
     if (!configOnly) cleanup.push(() => {
       for (const [kind, field, remove] of [["container", "ID", ["rm", "-fv"]], ["network", "ID", ["network", "rm"]], ["volume", "Name", ["volume", "rm"]]]) {
         const owned = run([kind, "ls", ...(kind === "container" ? ["-a", "--no-trunc"] : []), "--filter", `label=com.docker.compose.project=${id}`, "--format", `{{.${field}}}`]);
@@ -80,7 +84,7 @@ function openScope(configOnly, socket, pins, testOnly) {
     });
     const startArgs = [...prefix, "up", "--no-build", "--pull", "never", "-d", "--wait", "--wait-timeout", "60", "database"];
     return {
-      config: () => JSON.parse(run([...prefix, "config", "--format", "json"])),
+      config: () => JSON.parse(run([...prefix, "--profile", "*", "config", "--format", "json"])),
       startArgs,
       start() {
         run(startArgs);
