@@ -5,21 +5,22 @@ import { createWorkspaceProject } from "../../coredb/test/tenant-world.js";
 import { joinProgram, partnerTermsFingerprint } from "../src/partner/membership.js";
 
 // Only the disposable cluster's operator connection can admit a version.
-export async function offerFixture(db: DBType, world: TenantWorld, tag: string, firstPaidOnly = false, grant = false) {
+export async function offerFixture(db: DBType, world: TenantWorld, tag: string, firstPaidOnly = false,
+  benefit: "both" | "discount" | "commission" | "grant" = "both") {
   const { workspaceId, projectId } = await createWorkspaceProject(db.$client, tag);
   const issuer = world.users.adminA.userId;
   const programId = `${tag}-offer`, termsId = `${tag}-terms`;
   await db.insert(schema.workspaceMember).values({ workspaceId, userId: issuer, role: "admin" });
   await db.insert(p.projectPolicy).values({ projectId, ingress: "partner", customerKind: "group" });
-  const rules = grant ? [] : [10, 5].map((amount, priority) => ({
+  const rules = benefit === "grant" || benefit === "discount" ? [] : [10, 5].map((amount, priority) => ({
     id: `${tag}-rule-${priority}`, priority, type: "cash", origin: "template" as const,
     config: { schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer", conditions: { firstPaidOnly },
       reward: { type: "cash", amount, unit: "percent", currency: "RUB" } },
   }));
   const economics = { validFrom: null, validUntil: null, eligiblePlans: ["p1"], minMinor: null, combine: "exclude",
-    usage: "oncePerTenantCode", firstPaidOnly, meteroidOfferCode: grant ? null : "ee-benefit",
-    accessGrant: grant ? { closedPlanRef: "closed", benefitTerm: "P1M" } : null,
-    commission: grant ? null : { basis: "payable_amount", rules: rules.map(({ id: ruleId, priority, config }) => ({ ruleId, priority, config })) } };
+    usage: "oncePerTenantCode", firstPaidOnly, buyerOffer: benefit === "both" || benefit === "discount",
+    accessGrant: benefit === "grant" ? { closedPlanRef: "closed", benefitTerm: "P1M" } : null,
+    commission: rules.length ? { basis: "payable_amount", rules: rules.map(({ id: ruleId, priority, config }) => ({ ruleId, priority, config })) } : null };
   const [program] = await db.insert(p.program).values({ projectId, id: programId, name: "Admitted", templateId: "single-sided",
     mode: "offer", status: "active", serverTracking: true, selfService: true, config: { selfService: { termsId } },
     approvedBy: issuer, approvedAt: new Date(), approvedEconomics: economics }).returning();

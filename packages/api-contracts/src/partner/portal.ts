@@ -5,7 +5,7 @@ import {
   type AppsV1Contract, consoleDateSchema as date, count, id, noInput, text,
 } from "../apps/v1/common";
 import { frozenCommissionSchema, inputRefcodeSchema } from "./checkout";
-import { partnerOfferConsent } from "./offer";
+import { partnerOfferTerms } from "./offer";
 import { ownerPayoutContracts } from "./payout-views";
 
 const code = z.object({ codeId: id, code: text, programId: id, isActive: z.boolean() });
@@ -22,7 +22,7 @@ export const portalLegacyEconomics = z.object({
   usage: z.never().optional(), accessGrant: z.never().optional(), buyerOffer: z.never().optional(),
 });
 export const portalTermsSnapshot = z.object({
-  economics: z.union([partnerOfferConsent, portalLegacyEconomics]),
+  economics: z.union([partnerOfferTerms, portalLegacyEconomics]),
   effectiveRules: z.array(z.object({
     id, type: text, priority: z.int().nullable(),
     config: z.object({

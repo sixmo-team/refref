@@ -98,8 +98,7 @@ export function consentEconomics(mode: typeof programs.$inferSelect.mode, econom
   }
   const reviewed = partnerOfferTerms.safeParse(economics);
   if (!reviewed.success) fail("conflict", "Review the offer terms before enrollment.");
-  const { meteroidOfferCode, ...terms } = reviewed.data;
-  return { ...terms, buyerOffer: meteroidOfferCode !== null };
+  return reviewed.data;
 }
 
 export const partnerSettings = admin(consoleContracts["partner.settings"].request.extend(project),

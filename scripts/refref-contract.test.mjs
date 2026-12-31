@@ -529,21 +529,19 @@ if (profile !== undefined) {
   });
 
   test("local post-G: replay only terminal commands and refuse a second new application", async (t) => {
-    const input = {
-      paid: offerFixture("paid"), zero: offerFixture("zero"), closedZero: offerFixture("closedZero"),
-      grant: offerFixture("grant"), release: offerFixture("release"),
-    };
+    const input = { paid: offerFixture("paid"), zero: offerFixture("zero"), release: offerFixture("release") };
     const [paid, refundA, refundB] = [3, 5, 6].map(i => input.paid.steps[i]);
-    const cases = [paid, refundA, refundB, input.zero.steps[3], input.closedZero.steps[3], input.grant.steps[2], input.release.steps[2]];
+    const cases = [paid, refundA, refundB, input.zero.steps[3], input.release.steps[2]];
+
     const credential = ({ scope: { productId, programId } }, action) =>
       ({ projectId: productId, programId, actions: [action], key: id() });
     input.credentials = [credential(input.paid, "settle"), credential(input.paid, "adjust"), credential(input.zero, "settle"),
-      credential(input.closedZero, "settle"), credential(input.grant, "settle"), credential(input.release, "release")];
+      credential(input.release, "release")];
     const { origin, requests } = await listen(t, (req, n) => {
       const grant = input.credentials.find(g => g.key === req.headers["x-api-key"]);
       const action = req.path.split("/").at(-1);
       if (!grant || grant.projectId !== req.body.productId || grant.programId !== req.body.programId ||
-        !grant.actions.includes(action === "grant" ? "settle" : action)) return [403, {}];
+        !grant.actions.includes(action)) return [403, {}];
       if (n > cases.length) return [200, paid.response];
       const { response } = cases[n - 1];
       return [200, action === "release" ? response : { ...response, duplicate: true }];
@@ -556,14 +554,16 @@ if (profile !== undefined) {
       change(credentials);
       await assert.rejects(offerReplays({ ...input, credentials }, origin), /Offer credential/);
     }
+    await assert.rejects(offerReplays({ ...input, zero: offerFixture("closedZero") }, origin), /missing Offer scenario/);
+    await assert.rejects(offerReplays({ ...input, zero: offerFixture("grant") }, origin), /missing Offer scenario/);
     assert.equal(requests.length, 0);
     const receipts = await offerReplays(input, origin);
     assert.deepEqual(receipts, [
       paid.response.applicationId, refundA.response.adjustmentId, refundB.response.adjustmentId,
-      input.zero.steps[3].response.applicationId, input.closedZero.steps[3].response.applicationId,
-      input.grant.steps[2].response.applicationId, input.release.steps[2].response.reservationId,
+      input.zero.steps[3].response.applicationId, input.release.steps[2].response.reservationId,
     ]);
-    assert.deepEqual(requests.map(r => r.path), ["settle", "adjust", "adjust", "settle", "settle", "grant", "release"].map(a => `/tracking/v1/offer/${a}`));
+    const actions = ["settle", "adjust", "adjust", "settle", "release"];
+    assert.deepEqual(requests.map(r => r.path), actions.map(a => `/tracking/v1/offer/${a}`));
     for (const [i, r] of requests.entries()) {
       assert.equal(r.method, "POST");
       assert.equal(r.headers.cookie, undefined);
@@ -583,6 +583,15 @@ if (profile !== undefined) {
       assert.throws(() => verifyOffer(f), /offer/i);
     }
   });
+
+  test("local proof: the benefit is required only when there is no commission or grant", () => {
+    const paid = offerFixture("paid");
+    paid.steps[0].response.buyerOffer = false;
+    assert.equal(verifyOffer(paid).kind, "paid");
+    const zero = offerFixture("zero");
+    zero.steps[0].response.buyerOffer = false;
+    assert.throws(() => verifyOffer(zero), /offer/i);
+  });
 }
 
 function offerFixture(kind) {
@@ -594,7 +603,7 @@ function offerFixture(kind) {
   const terms = {
     codeId, termsId, canonicalCode: code, referrerParticipantId: id(), validFrom: acceptedAt, validUntil: null,
     eligiblePlans: ["standard-v1"], minMinor: null, combine: "allow", usage: "oncePerTenantCode", firstPaidOnly: false,
-    meteroidOfferCode: closed ? null : id(), accessGrant: closed ? { closedPlanRef: id(), benefitTerm: "P1M" } : null,
+    buyerOffer: !closed, accessGrant: closed ? { closedPlanRef: id(), benefitTerm: "P1M" } : null,
     commission: kind === "paid" ? { basis: "payable_amount", rules: [{ ruleId: id(), priority: 1, config: {
       schemaVersion: 1, trigger: { event: "purchase" }, participantType: "referrer",
       reward: { type: "cash", unit: "percent", amount: 10.1, currency: "RUB" },

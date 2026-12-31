@@ -11,27 +11,20 @@ const state = z.enum(["reserved", "bound", "consumed", "released"]);
 const basis = { reservationId: id, applicationId: id, duplicate: z.boolean() };
 
 // Only a publication backed by a separately admitted economic version can be quoted.
-const offer = z.strictObject({
+export const partnerOfferTerms = z.strictObject({
   validFrom: time.nullable(), validUntil: time.nullable(), eligiblePlans: z.array(id).min(1).nullable(),
   minMinor: minorUnitsSchema.nullable(), combine: z.enum(["allow", "exclude", "unknown"]),
-  usage: z.literal("oncePerTenantCode"), firstPaidOnly: z.boolean(),
+  usage: z.literal("oncePerTenantCode"), firstPaidOnly: z.boolean(), buyerOffer: z.boolean(),
   accessGrant: z.strictObject({ closedPlanRef: id, benefitTerm: z.string().regex(/^P[1-9]\d{0,3}[DMY]$/) }).nullable(),
   commission: frozenCommissionSchema.nullable(),
-});
-function validBenefit(t: z.output<typeof offer>, buyerOffer: boolean) {
+}).refine(t => {
   if (t.validFrom && t.validUntil && Date.parse(t.validFrom) >= Date.parse(t.validUntil)) return false;
-  if (t.accessGrant) return !buyerOffer && t.commission === null && t.minMinor === null;
-  if (t.commission === null) return buyerOffer;
+  if (t.accessGrant) return !t.buyerOffer && t.commission === null && t.minMinor === null;
+  if (t.commission === null) return t.buyerOffer;
   return t.commission.basis === "payable_amount" && t.commission.rules.every(({ config }) =>
     config.reward.currency === "RUB" && config.reward.amount > 0 && config.reward.validityDays === undefined &&
     config.reward.minPurchaseAmount === undefined && (config.conditions?.firstPaidOnly ?? false) === t.firstPaidOnly);
-}
-const conflict = "Offer conflicts with reviewed benefit or commission";
-export const partnerOfferTerms = offer.extend({ meteroidOfferCode: id.nullable() })
-  .refine(t => validBenefit(t, t.meteroidOfferCode !== null), conflict);
-// The public rules describe the benefit, not the billing redemption code.
-export const partnerOfferConsent = offer.extend({ buyerOffer: z.boolean() })
-  .refine(t => validBenefit(t, t.buyerOffer), conflict);
+}, "Offer conflicts with reviewed benefit or commission");
 export const partnerOfferResolution = partnerOfferTerms.safeExtend({
   codeId: id, canonicalCode: z.string().regex(/^[a-z0-9]{3,32}$/), referrerParticipantId: id, termsId: id,
 });

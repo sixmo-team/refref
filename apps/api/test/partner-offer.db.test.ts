@@ -48,7 +48,7 @@ it("partner-only: a frozen key, another product and untrusted extra facts never 
   expect((await post("reserve", { ...f.request, productId: "other" })).statusCode).toBe(403);
   expect((await post("reserve", { ...f.request, programId: "other" })).statusCode).toBe(403);
   expect((await post("reserve", { ...f.request, amountDue: 0 })).statusCode).toBe(400);
-  expect((await post("resolve", f.resolve)).json()).toMatchObject({ termsId: f.request.termsId, codeId: f.a.codeId });
+  expect((await post("resolve", f.resolve)).json()).toMatchObject({ termsId: f.request.termsId, codeId: f.a.codeId, buyerOffer: true });
 });
 
 it("lostResponse: strict money, one complete ACK, and no new intake once disabled", async () => {

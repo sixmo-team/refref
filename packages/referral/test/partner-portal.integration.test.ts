@@ -40,7 +40,7 @@ function run<K extends PortalOperation>(userId: string | null, key: K, input: un
 }
 
 it.each([true, false])("shows the reviewed offer to the publisher, applicant and accepted owner (grant: %s)", async grant => {
-  const f = await offerFixture(db, world, grant ? "access" : "discount", true, grant);
+  const f = await offerFixture(db, world, grant ? "access" : "discount", true, grant ? "grant" : "both");
   const { productId: projectId, programId, termsId } = f.request;
   const actor = { workspaceId: f.key.grant.workspaceId, id: f.key.issuedBy, kind: "user" as const };
   const scope = { projectId, programId };
@@ -54,7 +54,7 @@ it.each([true, false])("shows the reviewed offer to the publisher, applicant and
   expect(settings).toMatchObject({ current: true, termsId, economics });
   const rules = await run(null, "rules", { termsId });
   expect(rules).toMatchObject({ termsId, economics });
-  expect(JSON.stringify(rules)).not.toMatch(/meteroidOfferCode|ee-benefit|approvedBy|disposable-approval/);
+  expect(JSON.stringify(rules)).not.toMatch(/offerCode|approvedBy|disposable-approval/i);
   expect(await run(user, "participation", { programId })).toMatchObject({ state: "join", rules });
   const input = { programId, termsId, code: grant ? "access10" : "discount10", acceptRules: true };
   expect(await run(user, "join", { ...input, acceptRules: false })).toBe("invalid");
@@ -109,7 +109,7 @@ it("allows a commission-free buyer offer, but not a missing benefit, paid grant 
     { accessGrant, minMinor: null, buyerOffer: false, commission: { basis: null, rules: [] } }]) {
     expect(parse(patch).success).toBe(false);
   }
-  expect(partnerOfferTerms.safeParse({ ...terms, accessGrant, meteroidOfferCode: "duplicate", minMinor: null }).success).toBe(false);
+  expect(partnerOfferTerms.safeParse({ ...terms, accessGrant, buyerOffer: true, minMinor: null }).success).toBe(false);
 });
 
 it("serializes a reviewed join with publication, keeps the first code and lets only the owner reaccept", async () => {

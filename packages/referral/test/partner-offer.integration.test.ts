@@ -212,7 +212,7 @@ it("racing reservations and invoices: no timeout release or reuse of a closed in
 });
 
 it("closedInvoice: the exact benefit period can consume one final zero invoice instead of a grant", async () => {
-  const { key, scope, request, bind, settle } = await offerFixture(db, world, "closedinvoice", false, true);
+  const { key, scope, request, bind, settle } = await offerFixture(db, world, "closedinvoice", false, "grant");
   const periodStart = "2032-01-31T12:00:00.000Z", periodEnd = "2032-02-29T12:00:00.000Z";
   const { reservationId } = await run(partnerOffer(key, "reserve", { ...request, periodStart }));
   const invoice = { ...bind(reservationId, "0"), periodStart, periodEnd };
@@ -231,7 +231,7 @@ it("closedInvoice: the exact benefit period can consume one final zero invoice i
 });
 
 it("closedPlan: neither a trial, wrong duration nor expired entitlement can consume a code", async () => {
-  const { key, scope, request, bind } = await offerFixture(db, world, "access", false, true);
+  const { key, scope, request, bind } = await offerFixture(db, world, "access", false, "grant");
   const { reservationId } = await run(partnerOffer(key, "reserve", request));
   const input = { ...scope, reservationId, closedPlanRef: "closed", assignmentId: "grant", evidenceId: "plan-assigned",
     startsAt: request.periodStart, endsAt: endsAt(request.periodStart, "P1M") };
@@ -246,4 +246,20 @@ it("closedPlan: neither a trial, wrong duration nor expired entitlement can cons
   expect(await result(partnerOffer(key, "grant", { ...input, reservationId: other.reservationId, customerExternalId: "other",
     startsAt: old, endsAt: endsAt(old, "P1M"), assignmentId: "expired" }))).toBe("conflict");
   expect(await db.$count(p.purchase, eq(p.purchase.projectId, request.productId))).toBe(0);
+});
+
+it.each(["discount", "commission"] as const)("settles and replays a %s-only program on its own terms", async benefit => {
+  const f = await offerFixture(db, world, benefit, false, benefit);
+  const quote = await run(partnerOffer(f.key, "resolve", f.resolve));
+  expect(quote.buyerOffer).toBe(benefit === "discount");
+  expect(quote.accessGrant).toBeNull();
+  const { reservationId } = await run(partnerOffer(f.key, "reserve", f.request));
+  const [reservation] = await db.select().from(p.reservation).where(eq(p.reservation.id, reservationId));
+  expect(reservation?.offer).toEqual(quote);
+  await run(partnerOffer(f.key, "bind", f.bind(reservationId, "1000")));
+  const payment = f.settle(reservationId, "1000");
+  const receipt = await run(partnerOffer(f.key, "settle", payment));
+  expect(receipt.purchase?.rewards.map(r => r.amountMinor)).toEqual(benefit === "discount" ? [] : ["100", "50"]);
+  expect(await run(partnerOffer(f.key, "settle", payment))).toEqual({ ...receipt, duplicate: true });
+  expect(await db.$count(p.commission, eq(p.commission.projectId, f.scope.productId))).toBe(benefit === "discount" ? 0 : 2);
 });

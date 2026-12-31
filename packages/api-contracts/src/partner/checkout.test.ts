@@ -293,3 +293,18 @@ it("validates each acknowledged commission against the exact terms, not just the
   expect(matchesPurchaseAck(request, { ...replay, rewards: [second, { ...first, id: "fixed" }] })).toBe(false);
   expect(matchesPurchaseAck(request, { ...replay, rewards: [first, { ...first, id: "fixed" }] })).toBe(false);
 });
+
+it("resolves a buyer benefit independently of commission and rejects external pricing data", () => {
+  const { response } = partnerOfferContracts.resolve;
+  const terms = {
+    codeId: "code", canonicalCode: "abc123", referrerParticipantId: "owner", termsId: "terms",
+    validFrom: null, validUntil: null, eligiblePlans: null, minMinor: "500", combine: "exclude",
+    usage: "oncePerTenantCode", firstPaidOnly: true, buyerOffer: true, commission: null, accessGrant: null,
+  };
+  expect(response.parse(terms)).toEqual(terms);
+  const commissionOnly = { ...terms, buyerOffer: false, commission: resolution.commission };
+  expect(response.parse(commissionOnly)).toEqual(commissionOnly);
+  for (const change of [{ buyerOffer: false }, { buyerOffer: "true" }, { buyerOffer: undefined },
+    { billingOfferCode: "external" }, { ...commissionOnly, firstPaidOnly: false }])
+    expect(response.safeParse({ ...terms, ...change }).success).toBe(false);
+});

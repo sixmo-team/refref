@@ -96,7 +96,9 @@ async function billingOnly() {
         accept({ status: res.statusCode, headers: res.headers, body }));
     }).on("error", reject).end(method === "POST" ? "{}" : undefined);
   });
-  for (const path of ["/tracking/v1/referrals/resolve", "/tracking/v1/track/purchase"]) {
+  for (const action of ["resolve", "reserve", "bind", "settle", "release", "adjust"]) {
+    const path = `/tracking/v1/offer/${action}`;
+    assert.equal((await send(path, "POST", { host: "foreign.test" })).status, 421);
     assert.equal((await send(path, "GET")).status, 405);
     assert.equal((await send(path, "POST")).status, 401);
     assert.equal((await send(path, "POST", { authorization: "Bearer invalid" })).status, 400);
@@ -105,8 +107,10 @@ async function billingOnly() {
     assert.equal(JSON.parse(response.body).message, "Invalid API key");
     assert.ok(!response.headers["set-cookie"] && !response.headers["access-control-allow-origin"]);
   }
-  for (const path of ["/", "/health", "/api/auth/get-session", "/tracking/v1/track/signup", "/tracking/v1/track/purchase?x=1"])
-    assert.equal((await send(path, "POST")).status, 404);
+  for (const path of ["/", "/health", "/api/auth/get-session", "/tracking/v1/track/signup", "/tracking/v1/track/purchase",
+    "/tracking/v1/referrals/resolve", "/tracking/v1/offer/grant", "/tracking/v1/offer/resolve?x=1",
+    "/tracking/v1/offer/bind/", "/tracking/v1/offer/%73ettle", "/tracking/v1/offer//reserve", "/tracking/v1/offer/other"])
+    assert.equal((await send(path, "POST", { "x-api-key": randomUUID() })).status, 404, path);
   await assert.rejects(fetch("http://127.0.0.3:4310/"), error => error.cause?.code === "ECONNREFUSED");
 }
 

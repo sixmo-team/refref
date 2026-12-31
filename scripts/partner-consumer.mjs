@@ -257,8 +257,8 @@ export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
     return [step.request, step.response];
   }
   const [preview, terms] = take("resolve", "code applyAt planVersion periodStart",
-    "codeId canonicalCode referrerParticipantId termsId validFrom validUntil eligiblePlans minMinor combine usage firstPaidOnly meteroidOfferCode accessGrant commission");
-  const { codeId, termsId, accessGrant, meteroidOfferCode } = terms;
+    "codeId canonicalCode referrerParticipantId termsId validFrom validUntil eligiblePlans minMinor combine usage firstPaidOnly buyerOffer accessGrant commission");
+  const { codeId, termsId, accessGrant, buyerOffer } = terms;
   require([codeId, termsId, terms.referrerParticipantId, preview.planVersion].every(opaque) &&
     /^[a-z0-9]{3,32}$/.test(terms.canonicalCode) && terms.canonicalCode === preview.code.trim().toLowerCase() &&
     terms.usage === "oncePerTenantCode" && typeof terms.firstPaidOnly === "boolean" &&
@@ -267,8 +267,8 @@ export function verifyOffer({ scope, expectedPurchase, expectedGrant, steps }) {
     [preview.applyAt, preview.periodStart].every(value =>
       (terms.validFrom === null || (instant(terms.validFrom) && Date.parse(terms.validFrom) <= Date.parse(value))) &&
       (terms.validUntil === null || (instant(terms.validUntil) && Date.parse(value) < Date.parse(terms.validUntil)))) &&
-    (meteroidOfferCode === null || opaque(meteroidOfferCode)) &&
-    (accessGrant === null || (meteroidOfferCode === null && terms.commission === null && terms.minMinor === null &&
+    typeof buyerOffer === "boolean" && (buyerOffer || accessGrant !== null || terms.commission !== null) &&
+    (accessGrant === null || (!buyerOffer && terms.commission === null && terms.minMinor === null &&
       exact(accessGrant, "closedPlanRef benefitTerm") && Object.values(accessGrant).every(opaque) &&
       /^P[1-9]\d{0,3}[DMY]$/.test(accessGrant.benefitTerm))));
   const [intent, reservation] = take("reserve", "checkoutId codeId termsId applyAt planVersion periodStart consentId paidHistory historyEvidenceId", "reservationId state termsId");
@@ -581,7 +581,7 @@ export async function offerReplays(f, target) {
   check(target === admitted || local(target), "Offer target must be loopback");
   const origin = target === admitted ? "http://127.0.0.1:3001" : target;
   const receipts = [];
-  const kinds = ["paid", "zero", "closedZero", "grant", "release"];
+  const kinds = ["paid", "zero", "release"];
   const { credentials } = f;
   check(!Object.hasOwn(f, "key") && Array.isArray(credentials) && credentials.every(c =>
     exact(c, "projectId programId actions key") && typeof c.key === "string" && /^[!-~]+$/.test(c.key) &&
@@ -592,14 +592,13 @@ export async function offerReplays(f, target) {
   for (const kind of kinds) {
     const scenario = f[kind];
     const ack = verifyOffer(scenario);
-    check((kind === "release" ? ack.state === "released" : ack.kind === (kind === "closedZero" ? "zero" : kind)) &&
-      (ack.kind !== "zero" || Boolean(scenario.steps[0].response.accessGrant) === (kind === "closedZero")) &&
+    check(scenario.steps[0].response.accessGrant === null &&
+      (kind === "release" ? ack.state === "released" : ack.kind === kind) &&
       (kind !== "paid" || scenario.steps.filter(s => s.action === "adjust").length === 2), "missing Offer scenario");
     for (const { action, request: input, response } of scenario.steps) {
-      if (!["settle", "adjust", "grant", "release"].includes(action) || response.duplicate) continue;
-      const permission = action === "grant" ? "settle" : action;
+      if (!["settle", "adjust", "release"].includes(action) || response.duplicate) continue;
       const matches = credentials.filter(c => c.projectId === input.productId && c.programId === input.programId &&
-        c.actions.includes(permission));
+        c.actions.includes(action));
       check(matches.length === 1, "missing or ambiguous Offer credential");
       commands.push({ action, input, response, key: matches[0].key });
     }

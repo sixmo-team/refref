@@ -2298,6 +2298,8 @@ components:
           const: oncePerTenantCode
         firstPaidOnly:
           type: boolean
+        buyerOffer:
+          type: boolean
         accessGrant:
           anyOf:
             - type: object
@@ -2415,13 +2417,6 @@ components:
                 - rules
               additionalProperties: false
             - type: "null"
-        meteroidOfferCode:
-          anyOf:
-            - type: string
-              minLength: 1
-              maxLength: 200
-              pattern: \S
-            - type: "null"
         codeId:
           type: string
           minLength: 1
@@ -2448,9 +2443,9 @@ components:
         - combine
         - usage
         - firstPaidOnly
+        - buyerOffer
         - accessGrant
         - commission
-        - meteroidOfferCode
         - codeId
         - canonicalCode
         - referrerParticipantId
