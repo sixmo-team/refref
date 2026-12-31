@@ -224,13 +224,24 @@ export function evidenceFor(dir, candidate, decisions) {
 }
 
 const scenarioKey = row => [row.feature, row.sourceSuite, row.case].join('\t');
-const reference = load('parity');
-const required = new Map(reference.map(r => [scenarioKey(r), register(r)]));
-const features = new Set(reference.map(r => r.feature));
-const dispositions = load('port-map');
-const choices = new Map(dispositions.map(r => [r.path, register(r)]));
+
+// Test reporting also uses this module in source exports without the merge archives.
+let inventoryIndex;
+function baseline() {
+  if (inventoryIndex) return inventoryIndex;
+  const reference = load('parity');
+  const dispositions = load('port-map');
+  inventoryIndex = {
+    reference, dispositions,
+    required: new Map(reference.map(r => [scenarioKey(r), register(r)])),
+    features: new Set(reference.map(r => r.feature)),
+    choices: new Map(dispositions.map(r => [r.path, register(r)])),
+  };
+  return inventoryIndex;
+}
 
 export function checkMap(rows, trees, phase, proof) {
+  const { features, choices } = baseline();
   const errors = [], seen = new Set();
   for (const row of rows) {
     const {path, decision, test, target} = row;
@@ -251,6 +262,7 @@ export function checkMap(rows, trees, phase, proof) {
 }
 
 export function checkParity(rows, phase, proof) {
+  const { required } = baseline();
   const unseen = new Map(required), errors = [];
   for (const row of rows) {
     const key = scenarioKey(row);
@@ -272,6 +284,7 @@ export function checkParity(rows, phase, proof) {
 // Validate the anchors themselves, not just the hash of the list pointing at them.
 // This proves reachability of source and test files, never that a case passed.
 export function checkTraceability(trees, present = path => lstatSync(join(root, path), {throwIfNoEntry: false})?.isFile(), matrices = {}) {
+  const { reference, features, dispositions } = baseline();
   const anchors = new Map(), targets = new Set(), suites = new Set(), errors = new Set();
   for (const [prefix, name] of [['feature', 'matrix'], ['selfhost', 'selfhost']]) {
     const doc = `2026-12-26-refref-${name}.md`;
@@ -325,6 +338,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     verifySourceEvidence(dir, candidate);
     proof = {profile, files: blobs('HEAD'), verify: evidenceFor(dir, candidate, decisions)};
   }
+  const { reference, dispositions, features, required } = baseline();
   const map = proof ? load('port-map', dir) : dispositions;
   const parity = proof ? load('parity', dir) : reference;
   const errors = [...checkMap(map, trees, phase, proof), ...checkParity(parity, phase, proof),

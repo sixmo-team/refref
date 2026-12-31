@@ -1,4 +1,4 @@
-8098ee159554342f360515f23e49c62b24e258d70f10f9e1e4b62c5bf98e80e3
+49010d6adfd377d2db1340b8ed69549eaa089fb2270ac45b3a27959d35694b91
 rows	tests	reason
 2	.:59,.:75,.:86,.:97,.:122	Reject a changed parent, mode, auto-merge or unexpected path. Check real candidate separately with checkIntegration.
 3,107	.:43,.:58,.:66,.:119	Only approved complete sources without private material can be served and observed. Publication itself needs external verification.
@@ -78,7 +78,7 @@ rows	tests	reason
 74	.:48,.:95,.:176,.:201,.:227,.:262	Isolated site export supports local navigation, documentation search, approved article import and explicitly consented contact and subscriptions.
 75	.:8@vm,apps/e2e/sanity/tests/site.spec.ts:48,apps/e2e/sanity/tests/acme.spec.ts:467@vm,apps/api/test/asset-delivery.test.mjs:471@vm,scripts/loopback.integration.test.mjs:282	Keyboard focus and escape, narrow light/dark views, independent shopper contexts and WebView token renewal exercise actual clients.
 76	.:382,.:434,.:570,.:591,scripts/local-source.integration.test.mjs:367@vm,scripts/dev.test.mjs:302	Reject lock, toolchain, graph and hook changes before install; two clean offline VM builds compare deployed entry points and all three OpenAPI projections.
-77	.:38@vm,scripts/profiles.test.mjs:76,scripts/profiles.test.mjs:109,apps/api/test/asset-delivery.test.mjs:473@vm,scripts/gateway-probes.test.mjs:129*2	TLS gateway exercises host routing, CSP, preflight and asset headers; rendered Compose isolates the billing bridge and exposes only the gateway. Requires private VM.
+77	.:38@vm,scripts/profiles.test.mjs:76,scripts/profiles.test.mjs:109,apps/api/test/asset-delivery.test.mjs:473@vm,scripts/gateway-probes.test.mjs:133*2	TLS gateway exercises host routing, CSP, preflight and asset headers; rendered Compose isolates the billing bridge and exposes only the gateway. Requires private VM.
 78	.:11*3@vm,scripts/private-db.integration.test.mjs:45@vm	Disposable PG reaches a measured disk breach without stopping a separate healthy cluster; app DDL fails on the migrated copy.
 79	.:114,apps/api/test/partner-embed.db.test.ts:328,apps/api/test/partner-access.db.test.ts:118,apps/api/test/partner-offer.db.test.ts:54,scripts/gateway.integration.test.mjs:38@vm	IP, widget subject/project, merchant and billing buckets do not consume unrelated key or project budgets; the gateway serves static assets under protected throttling.
 80	.:156*3@vm,.:203*3@vm,.:222*3@vm,.:223*3@vm,scripts/isolation.test.mjs:48,scripts/isolation.test.mjs:68,apps/e2e/sanity/tests/autonomy.spec.ts:54*3@vm,apps/e2e/sanity/tests/private-usage.spec.ts:16*3@vm,scripts/log-privacy.test.mjs:5,scripts/log-privacy.test.mjs:49	Isolated VM traces cover workloads, DNS, HTTP, browser and worker recipients; unknown attempts, missed probes and raw identifiers invalidate evidence.
@@ -135,9 +135,9 @@ rows	tests	reason
 132	.:45@vm,.:112@vm	Wrong database, marker or DSN cannot redirect cleanup or drop another live run; private durability stays on/on and disposable test settings off/off.
 133	.:103,.:124,scripts/runtime.integration.test.mjs:41@vm,.:302	Exposed or aliased secrets are refused; racing CLI bootstraps and down/up retain one verified owner record, login and credentials on the disposable private engine.
 134	.:41@vm,scripts/dev.test.mjs:147,scripts/dev.test.mjs:213,scripts/private-stack.test.mjs:251	All four builder contexts exclude private canaries and reject insufficient resources; interrupt on a dedicated BuildKit VM preserves active digests and unrelated PID. Independent layer/cache inspection is external.
-135	.:38@vm,scripts/profiles.test.mjs:11,scripts/profiles.test.mjs:76,scripts/profiles.test.mjs:109,apps/api/test/partner-resolve.db.test.ts:75,apps/api/test/partner-purchase.db.test.ts:120,scripts/gateway-probes.test.mjs:129*2	Private TLS ingress and approved gateway-only bridge; resolve and purchase require the correct authority and grant before parsing. Billing interface probe requires isolation.
-136	.:9,.:38@vm,scripts/public-profile.test.mjs:77,scripts/public-profile.test.mjs:91,scripts/profiles.test.mjs:132,scripts/gateway-probes.test.mjs:129*2	Second origin set binds classic hosts explicitly; mismatched domains and demo links outside the configured Refer/store origins are refused.
-137	.:129*2	Take the disposable database down and back up: gateway and Refer stay live; Core and API return 503 with no diagnostics, then 200.
+135	.:38@vm,scripts/profiles.test.mjs:11,scripts/profiles.test.mjs:76,scripts/profiles.test.mjs:109,apps/api/test/partner-resolve.db.test.ts:75,apps/api/test/partner-purchase.db.test.ts:120,scripts/gateway-probes.test.mjs:133*2	Private TLS ingress and approved gateway-only bridge; resolve and purchase require the correct authority and grant before parsing. Billing interface probe requires isolation.
+136	.:9,.:38@vm,scripts/public-profile.test.mjs:77,scripts/public-profile.test.mjs:91,scripts/profiles.test.mjs:132,scripts/gateway-probes.test.mjs:133*2	Second origin set binds classic hosts explicitly; mismatched domains and demo links outside the configured Refer/store origins are refused.
+137	.:133*2	Take the disposable database down and back up: gateway and Refer stay live; Core and API return 503 with no diagnostics, then 200.
 138	.:38@vm,scripts/log-privacy.test.mjs:49,scripts/autonomy.integration.test.mjs:156*3@vm	TLS gateway rejects oversized POST with 413 and protected bursts with 429 independently of static requests; request templates and isolated log evidence exclude secret markers.
 139	.:5,apps/webapp/src/lib/env.test.ts:17,scripts/public-profile.test.mjs:55,scripts/public-profile.test.mjs:91,scripts/profiles.test.mjs:44,scripts/profiles.test.mjs:98,apps/auth/src/magic-link.test.tsx:128*28,packages/auth/test/api-keys.integration.test.ts:1051,packages/auth/test/api-keys.integration.test.ts:1039,packages/auth/test/api-keys.integration.test.ts:1512	Auth and Console share public method flags; Core enforces closed signup, mismatched private builds are rejected and demo explicitly enables registration.
 140	.:44*2@vm,scripts/isolation.test.mjs:89,apps/core/test/mail.node.test.mjs:63,apps/core/test/mail.node.test.mjs:87,apps/core/test/mail.test.ts:130*5,apps/e2e/sanity/tests/autonomy.spec.ts:93*3@vm,packages/auth/test/mail.node.test.mjs:6	Only the approved TLS relay and mailbox see the action, with no private capture or downgrade on invalid certificates.
@@ -245,8 +245,8 @@ rows	tests	reason
 246	.:144,.:248,apps/api/test/partner-resolve.db.test.ts:109	Only F accepts reviewed minor checkout and replays the full ACK. Direct or mixed facts cannot create a fallback sale.
 247	.:122,apps/api/test/partner-embed.db.test.ts:106	Unauthenticated malformed input gets 401, wrong media type 415 and widget preflight does not allow credentials.
 248	.:303*3,.:371,scripts/gateway.integration.test.mjs:38@vm	Every documented method resolves on the advertised profile; a disconnected PostgreSQL check gives a bounded 503.
-249	.:21,.:53,apps/refer/test/partner-redirect.test.ts:6,scripts/gateway.integration.test.mjs:38@vm,scripts/autonomy.integration.test.mjs:120*2@vm,scripts/gateway-probes.test.mjs:129*2	Classic and partner paths use the canonical abc target until disabled; native matching distinguishes case and host constraints prevent fallback. Gateway and historical stand cover both classic origins.
-250	.:21,.:53,packages/referral/test/partner-landing.test.ts:15,apps/refer/test/partner-redirect.test.ts:6,scripts/gateway.integration.test.mjs:38@vm,scripts/gateway-probes.test.mjs:129*2	Native /r/alice selects project r and records the vanity click. Former product vanity keeps an approved query and hash without identity or arbitrary destination overrides.
+249	.:21,.:53,apps/refer/test/partner-redirect.test.ts:6,scripts/gateway.integration.test.mjs:38@vm,scripts/autonomy.integration.test.mjs:120*2@vm,scripts/gateway-probes.test.mjs:133*2	Classic and partner paths use the canonical abc target until disabled; native matching distinguishes case and host constraints prevent fallback. Gateway and historical stand cover both classic origins.
+250	.:21,.:53,packages/referral/test/partner-landing.test.ts:15,apps/refer/test/partner-redirect.test.ts:6,scripts/gateway.integration.test.mjs:38@vm,scripts/gateway-probes.test.mjs:133*2	Native /r/alice selects project r and records the vanity click. Former product vanity keeps an approved query and hash without identity or arbitrary destination overrides.
 251	.:81,.:123,.:314,apps/api/test/widget-secret-rotation.db.test.ts:148	Cross-profile, stale and foreign credentials fail. Only classic returns a flat link; native exposes status and scoped nested data.
 252	.:123,.:159,.:272,.:295	Concurrent first initialization makes one binding, referral and award; late codes, absent design and failed issuance cannot rebind the subject.
 253	.:123,.:244,apps/api/test/widget-secret-rotation.db.test.ts:148	Disabled newer codes do not hide an eligible older code. B returns a root URL, F uses /r and native without landing shares just a code.
@@ -282,7 +282,7 @@ rows	tests	reason
 284	.:128,apps/e2e/sanity/tests/acme.spec.ts:579*2@vm	Provider guides point to manual fulfillment; only confirmed storage changes the balance and cash remains unfulfilled.
 285	.:78,.:128,.:227	Guides and anchors resolve locally, Paddle explains the server contract and newsletters require explicit consent.
 286	.:128,apps/e2e/sanity/tests/autonomy.spec.ts:93*3@vm	Site distinguishes rewards from automatic payments and verifies that portal signup grants no merchant workspace access.
-287	.:11,apps/e2e/sanity/tests/site.spec.ts:142,apps/api/test/classic-wire.db.test.ts:303*3,scripts/gateway-probes.test.mjs:180	Compare the three served YAML files against every rendered method, address, access rule and operation body. Also check the no-spec fallback and reject cross-profile routes.
+287	.:11,apps/e2e/sanity/tests/site.spec.ts:142,apps/api/test/classic-wire.db.test.ts:303*3,scripts/gateway-probes.test.mjs:184	Compare the three served YAML files against every rendered method, address, access rule and operation body. Also check the no-spec fallback and reject cross-profile routes.
 288	apps/e2e/sanity/tests/site.spec.ts:176,.:12	Empty blog activates ordered posts, local image, TOC and Back; invalid fragment cannot replace the snapshot.
 289	.:12	Paginated object listing imports both prefixes only after manifest approval; dry run and invalid admission make zero calls.
 290	.:12	Broken pagination, duplicate objects, byte or digest mismatch retain last good release; scoped cleanup leaves unrelated files.
@@ -1941,7 +1941,7 @@ rows	tests	reason
 5487	.:6,.:14,.:29,.:45,packages/referral/test/codes.integration.test.ts:75,packages/referral/test/codes.integration.test.ts:92*4,packages/referral/test/codes.integration.test.ts:102	One bounded stream spends draws on filtered candidates and retries; mixed case, raw 64/65 and canonical 3/32 boundaries, unsafe Unicode and the F dictionary are enforced.
 5488	.:104	Two people racing for a chosen code leave one owner, code, notification and acceptance; the loser receives a conflict, not a substitute.
 5489	.:5,packages/referral/test/codes.integration.test.ts:122	Mixed-case historical vanity keys at 3, 50, 51 and 10 characters stay readable by product independently of global code creation.
-5490	.:6,scripts/gateway-probes.test.mjs:129*2	Spoofed forwarding headers cannot cross the native host boundary; classic request 101 gets throttled.
+5490	.:6,scripts/gateway-probes.test.mjs:133*2	Spoofed forwarding headers cannot cross the native host boundary; classic request 101 gets throttled.
 5491	.:21	Only the exact historical product resolves its active code; disabled, untrusted or contact-bearing links cannot redirect and never produce native touches.
 5492	.:15	The destination includes only one canonical code and safe shop query/hash; credentials, contacts, competing referral parameters and untrusted targets fail closed.
 5493	.:45,.:86,.:128	The Worker strips query and credentials on canonical F binding reads; Node separates U, F and B, validators follow bytes, and binding failures do not redirect.
@@ -1986,7 +1986,7 @@ rows	tests	reason
 5535	.:148	Both offline installed root distributions and the classic subpath type-check and execute in isolated ESM and CJS hosts.
 5536	.:26*2,.:50	Independent reproducible private versions track the approved bytes; direct bindings, maps, symlinks, private declarations and substituted native bundles are excluded.
 5537	.:38@vm	Reserved ingest paths get gateway denial while adjacent ingest42 routes return the distinct native and classic Refer missing-code errors.
-5538	.:129*2	Seed ingest42 independently on native and classic stores, assert 307 with matching handoff or refcode; block the exact ingest path.
+5538	.:133*2	Seed ingest42 independently on native and classic stores, assert 307 with matching handoff or refcode; block the exact ingest path.
 5539	.:471@vm	Invalid or empty origins retain the handoff; capture refuses 307/308 and foreign iOS light, dark and icon requests.
 5540	.:143,.:204,packages/attribution-script/src/classic/index.test.ts:76	First owner wins in both UMD orders with at most one exchange; consent changes, restart and observer recovery do not duplicate fields.
 5541	.:246	Synchronous form reassignment, late action changes and shadow submit overrides leave the foreign HTTP body free of attribution.
@@ -2203,7 +2203,7 @@ rows	tests	reason
 6054-6055	.:54	An early restoration follows its own debit before the next refund, preserving the 300, 1000 and 400 minor balance sequence without reordering an already-later receipt.
 6056-6057	.:113	Application order follows stored receipt order rather than provider time or generated IDs, including parked credits.
 6058-6060	.:127	An early debit cannot hold the wrong program; a known foreign invoice refuses the adjustment.
-6061	.:9,scripts/gateway-probes.test.mjs:129*2	The billing upstream authority comes from the admitted partner profile including its port, not a caller-selected target.
+6061	.:9,scripts/gateway-probes.test.mjs:133*2	The billing upstream authority comes from the admitted partner profile including its port, not a caller-selected target.
 6062	.:72@vm,scripts/gateway.integration.test.mjs:38@vm	Isolated H billing authority is reachable on the private alias only.
 6063-6064	.:431,.:465,.:531	Use the agreed payable basis and original receipt identities for replays and separate adjustment calls.
 6065	.:144	Invalid or colliding server origins fail before transmission; redirects and incomplete receipts never count as delivery.
